@@ -9,11 +9,11 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-23 (after #50).
+updated 2026-12-24.
 
 ## Pull requests
 
-#1 to #50 are merged (#47 went in through #48). Since 23 Dec 2026 the lead agent merges pull requests
+#1 to #58 are merged (#47 went in through #48). Since 23 Dec 2026 the lead agent merges pull requests
 itself, with a merge commit, once each has had its adversarial review, its high-severity security
 findings are fixed and CI passes; it tells you after each merge. You may still review or merge any
 open pull request yourself. No pull request waits for you now.
@@ -47,6 +47,15 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
 - **Renew the agents' Claude token each year.** `claude setup-token` makes one that lasts a year, and nothing in the
   lab warns you (no code reads a `claude_token` key, and the `claude_token.expiring` ping is never sent). The test
   lab's token was made on 17 Dec 2026, so renew it before 17 Dec 2027 (`docs/user/setup.qmd`, step 4).
+
+- **Set up the dead-man's switch (D-160, built in #58); optional, off until you create the file.** Healthchecks.io is your
+  choice of 24 Dec 2026: it expects a request from the lab every minute and alerts you when they stop, which no check inside
+  `serve` can do when `serve` itself has died. The lab sends nothing until `private/<lab>/secrets/heartbeat_url` exists
+  (mode 600, one `https` URL). The steps are in `docs/user/heartbeat_setup.md`.
+
+- **Read the Q-TEST-1 review.** The independent reviewer's notes for you alone are in
+  `<pa>/private/owner_review/Q-TEST-1_review.md`. Q-TEST-1 (the test lab's hidden cases, D-161) is closed once you have read them;
+  nothing else waits on it.
 
 - **Answer the open questions** in `docs/notes/questions/open.md` that need you (none on 23 Dec 2026). The build
   decides the others and records each answer in `answered.md`.

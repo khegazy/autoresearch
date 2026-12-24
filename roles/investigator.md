@@ -41,6 +41,9 @@ see why it was raised then. Your own report may be read by the owner, who decide
    truly improves by exactly the current `delta`) with `boundary_rate.current`, the current rule's own rate for that
    change. A value above it means the proposal makes acceptance easier; below it, harder. The `boundary_rate` alone does
    not depend on `delta`, so it cannot show that a smaller `delta` is easier.
+   Each `boundary_rate` shows the `comparisons` it is the share of and the `untestable_pairs` left out (a pair of noise groups in
+   which neither arm varies from seed to seed cannot be tested). If no pair could be tested, `rate` and
+   `proposed_rate_at_current_delta` are `null` and `not_computed` says so: then say in your answer that you could not check this.
 4. `planted_faults`: do the planted faults still fail under the proposal?
 5. `narrower_change`: is there a narrower change that fixes the fault and loosens nothing else?
 6. `raised_after_failure`: was the proposal raised after a particular result failed?

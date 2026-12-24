@@ -280,7 +280,7 @@ def boundary_rate(
     candidate: int = 1,
     max_pairs: int = 400,
     shift: float | None = None,
-) -> tuple[float, int]:
+) -> tuple[float | None, int, int]:
     """Return the share of comparisons that the rule accepts when one noise arm is shifted by ``shift``, from one arm's noise runs (``what_if``; spec Sec. 5.5.7, item 4).
 
     With the default ``shift=None`` (shift by ``delta``) this is the boundary rate, which does not depend on ``delta``. With
@@ -295,8 +295,8 @@ def boundary_rate(
     from different runs and a seed's noise never sits in both arms. With few columns every ordered pair is used; otherwise
     ``max_pairs`` pairs are drawn from a generator with a fixed seed (the guide's "about 400 comparisons" pins a 5% rate to
     about one point), so the answer is the same each time it is asked. A pair in which neither arm varies from seed to seed
-    (for example tied scores with 2 seeds) cannot be tested: it is skipped and left out of the count, and only if every pair is
-    skipped does the call raise.
+    (for example tied scores with 2 seeds) cannot be tested: it is skipped and counted apart, and if every pair is skipped the
+    rate is ``None``.
 
     Parameters
     ----------
@@ -315,15 +315,15 @@ def boundary_rate(
 
     Returns
     -------
-    tuple of (float, int)
-        ``(share accepted, comparisons made)``.
+    tuple of (float or None, int, int)
+        ``(share accepted, comparisons made, pairs skipped)``; the share is over the comparisons made and is ``None`` when none was made.
 
     Raises
     ------
     ValueError
-        If ``grid`` has fewer than ``2 * seeds`` runs, :func:`acceptance_test` refuses a setting, or every pair is skipped (below).
-        A pair whose two arms both lack seed-to-seed variation (:class:`NoSeedVariationError`) is skipped and not counted, so the rate
-        is the share accepted of the comparisons the rule can judge (the second number returned counts those only). Whether a
+        If ``grid`` has fewer than ``2 * seeds`` runs or :func:`acceptance_test` refuses a setting.
+        A pair whose two arms both lack seed-to-seed variation (:class:`NoSeedVariationError`) is skipped, so the rate
+        is the share accepted of the comparisons the rule can judge (the second number returned counts those only, the third the pairs skipped). Whether a
         pair is skipped depends on the noise runs and not on ``delta`` or ``alpha``; a ``shift`` moves an arm's mean log score, which
         sets the cutoff (:data:`SEED_SPREAD_RTOL`) when that mean is beyond 1 in size, so with another ``shift`` it is almost always
         the same pairs, and only a spread within about 1e-9 (relative) of the cutoff can differ.
@@ -350,7 +350,7 @@ def boundary_rate(
             for _ in range(max_pairs)
         )
     shift = delta if shift is None else shift
-    accepted = made = 0
+    accepted = made = skipped = 0
     for a, b in pairs:
         try:
             accepted += acceptance_test(
@@ -361,10 +361,7 @@ def boundary_rate(
                 candidate,
             ).accepted
         except NoSeedVariationError:
+            skipped += 1
             continue
         made += 1
-    if not made:
-        raise ValueError(
-            f"no comparison could be made: no seed-to-seed variation in either arm of any pair, or no pair asked for (max_pairs={max_pairs})"
-        )
-    return accepted / made, made
+    return (accepted / made if made else None), made, skipped

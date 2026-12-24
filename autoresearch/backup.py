@@ -299,7 +299,7 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     BackupError
         If a root is not a folder.
     ValueError
-        If ``backups`` is a link, is not yours, or has a group or other permission bit.
+        If ``backups`` is a link, is not yours, or has a group or other permission bit, or its parent folder is not yours or others can write in it.
     OSError
         If a write fails (a full disk or an exceeded quota); the partial folder is removed.
     """
@@ -310,11 +310,15 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     final, partial = backups / date, backups / f"{date}.partial"
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
     check_private(
-        backups, folder=True
-    )  # backups hold credentials; the folder is the owner's alone; no root: the folder is expected on CFS, outside the private repository (not checked)
+        backups, folder=True, private_parent=True
+    )  # backups hold credentials; the folder is the owner's alone and so is its parent (nobody else may rename it); it is expected on CFS, outside the private repository
     if final.exists():
         raise FileExistsError(f"{final} exists; one backup a day")
-    for stale in [*backups.glob("*.partial"), *backups.glob("*.pruning")]:
+    for stale in [
+        *backups.glob("*.partial"),
+        *backups.glob("*.pruning"),
+        *backups.glob("*.restoring"),
+    ]:
         shutil.rmtree(stale)
     previous = (list_backups(backups) or [None])[-1]
     before = read_backup(backups / previous, verify=False).files if previous else {}
@@ -422,7 +426,11 @@ def restore(
     Steps:
 
     1. The backup is read and every file checked against its manifest; a backup that is
-       missing, has no manifest or differs from it is refused before anything changes.
+       missing, has no manifest or differs from it is refused before anything changes. Every
+       file to put back is then copied to ``<backups>/<date>.restoring`` and its SHA-256
+       checked again (the backup could change after the first check); a mismatch is refused
+       with the live lab untouched. This needs about twice the restored size free on the file
+       system of ``backups`` (the staging copy, then ``lost/`` for what is replaced).
     2. The live files are compared with the backup's. In the chosen scope, a file whose bytes
        differ, one that is not in the backup, and one that the backup has and the live tree
        lacks are listed, with sizes, times and, for ``events.jsonl``, the events written since.
@@ -462,8 +470,8 @@ def restore(
     BackupError
         If the backup is not whole, ``date`` has no backup, or a name in ``only`` matches nothing.
     ValueError
-        If ``backups`` is a link, is not yours, or others can open it: anyone who could write
-        there could plant files that the restore copies into the lab.
+        If ``backups`` is a link, is not yours, or others can open it, or its parent folder is not yours or others can write in it:
+        anyone who could write there could plant files that the restore copies into the lab. A file whose copy differs from the manifest's SHA-256 is refused (:class:`BackupError`) before anything in the live lab changes.
     """
     if (
         dt.date.fromisoformat(date).isoformat() != date
@@ -475,8 +483,8 @@ def restore(
             f"no complete backup of {date} in {backups}; complete ones: {list_backups(backups) or 'none'}"
         )
     check_private(
-        backups, folder=True
-    )  # no root: the backup folder is expected on CFS, outside the private repository (not checked)
+        backups, folder=True, private_parent=True
+    )  # as in ``backup``: the folder and its parent are the owner's alone
     manifest = read_backup(folder)
     for name in only:
         _relative(name)
@@ -551,6 +559,25 @@ def restore(
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         notebook_since = {"error": str(error)}
 
+    staging = (
+        backups / f"{date}.restoring"
+    )  # a private copy of every file to put back, checked before the live lab is touched
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(mode=0o700)
+    try:
+        for item in [*lost["changed"], *lost["restored"]]:
+            name = item["path"]
+            (staging / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _copy(folder / name, staging / name, wanted[name].mode)
+            if (
+                sha256_file(staging / name) != wanted[name].sha256
+            ):  # the backup changed after step 1 read it
+                raise BackupError(f"{name} in {folder} differs from the manifest: nothing in the lab was changed; the backup is not whole")  # fmt: skip
+    except (
+        BaseException
+    ):  # a full disk, a quota, an interrupt: no full-size folder is left behind
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S_%fZ")
     lost_folder = backups / "lost" / stamp
     lost_folder.parent.mkdir(mode=0o700, exist_ok=True)
@@ -589,9 +616,15 @@ def restore(
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
         temporary.unlink(missing_ok=True)
-        _copy(folder / name, temporary, wanted[name].mode)
+        _copy(staging / name, temporary, wanted[name].mode)
+        if (
+            sha256_file(temporary) != wanted[name].sha256
+        ):  # a fault between the staging folder and the lab
+            temporary.unlink()
+            raise BackupError(f"{name} differs from the manifest after it was copied into the lab; the restore is not finished (the record says completed false): run the same restore again")  # fmt: skip
         temporary.replace(target)
         _fsync_folder(target.parent)
+    shutil.rmtree(staging)
     record["completed"] = True
     write_durable(
         lost_folder / "record.json", json.dumps(record, indent=1) + "\n", 0o600

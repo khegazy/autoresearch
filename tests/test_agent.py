@@ -6,6 +6,7 @@ import json
 import os
 import pwd
 import re
+import stat
 import uuid
 from pathlib import Path
 
@@ -305,6 +306,19 @@ def test_write_env_file_refuses_a_folder_others_can_open(tmp_path):
         write_env_file(tmp_path / "link" / "e.env", {"THE_LAB_PASSWORD": "x"})
 
 
+def test_env_files_in_a_sockets_folder_that_is_a_link_are_refused(lab):
+    """``<sockets>/env`` is a real folder here, but ``<sockets>`` is a link: the file is refused when written and when launched (``root`` is the sockets folder)."""
+    (lab / "real" / "env").mkdir(parents=True, mode=0o700)
+    (lab / "sockets").symlink_to(lab / "real")
+    with pytest.raises(ValueError, match="real folder"):
+        write_env_file(lab / "sockets" / "env" / "e.env", {"THE_LAB_PASSWORD": "x"})
+    write_env_file(
+        lab / "real" / "env" / "e.env", {"THE_LAB_PASSWORD": "x"}
+    )  # the same file by its real path is fine
+    with pytest.raises(ValueError, match="real folder"):
+        command(lab, env_file=lab / "sockets" / "env" / "e.env")
+
+
 def test_managed_settings(tmp_path):
     folder = tmp_path / "claude-code"
     write_managed_settings(folder, site_hook=tmp_path / "guard.py")
@@ -391,6 +405,68 @@ def test_the_tool_servers_start_limit_is_shorter_than_the_idle_wait():
     """A slow but healthy tool server lists its tools before its agent counts as idle, so ``Control.wake`` never restarts
     a session whose tools are still starting (D-112): Claude Code's limit must stay below ``IDLE_SECONDS``."""
     assert MCP_TIMEOUT_MS / 1000 < IDLE_SECONDS
+
+
+def test_check_private_with_private_parent_refuses_a_parent_of_another_user_or_one_others_can_write(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "parent" / "backups"
+    folder.parent.mkdir(mode=0o700)
+    folder.mkdir(mode=0o700)
+    assert check_private(folder, folder=True, private_parent=True) == folder
+    (tmp_path / "parent").chmod(0o755)  # read and search are allowed
+    assert check_private(folder, folder=True, private_parent=True) == folder
+    (tmp_path / "parent").chmod(0o720)
+    with pytest.raises(ValueError, match="chmod go-w"):
+        check_private(folder, folder=True, private_parent=True)
+    (tmp_path / "parent").chmod(0o700)
+    real = Path.stat
+
+    def other_owner(self, **kwargs):  # the parent, seen as another user's
+        info = real(self, **kwargs)
+        return os.stat_result(
+            (
+                info.st_mode,
+                info.st_ino,
+                info.st_dev,
+                info.st_nlink,
+                info.st_uid + 1,
+                *tuple(info)[5:],
+            )
+        )
+
+    monkeypatch.setattr(Path, "stat", other_owner)
+    with pytest.raises(ValueError, match="folder of yours"):
+        check_private(folder, folder=True, private_parent=True)
+    monkeypatch.undo()
+
+    def seen_as(mode, uid):  # the parent, with another mode and owner
+        def fake(self, **kwargs):
+            info = real(self, **kwargs)
+            if self != folder.parent:
+                return info
+            return os.stat_result(
+                (mode, info.st_ino, info.st_dev, info.st_nlink, uid, *tuple(info)[5:])
+            )
+
+        return fake
+
+    for uid in (
+        os.getuid(),
+        0,
+    ):  # a sticky, world-writable folder of yours or of root's: nobody else can rename an entry of yours
+        monkeypatch.setattr(Path, "stat", seen_as(stat.S_IFDIR | 0o1777, uid))
+        assert check_private(folder, folder=True, private_parent=True) == folder
+    monkeypatch.setattr(
+        Path, "stat", seen_as(stat.S_IFDIR | 0o1777, os.getuid() + 1)
+    )  # sticky but of another user
+    with pytest.raises(ValueError, match="folder of yours"):
+        check_private(folder, folder=True, private_parent=True)
+    monkeypatch.setattr(
+        Path, "stat", seen_as(stat.S_IFDIR | 0o777, os.getuid())
+    )  # world-writable without the sticky bit
+    with pytest.raises(ValueError, match="sticky"):
+        check_private(folder, folder=True, private_parent=True)
 
 
 def test_check_private_with_a_root_refuses_a_file_outside_it_and_a_link_between(

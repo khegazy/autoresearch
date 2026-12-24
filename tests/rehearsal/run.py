@@ -431,6 +431,14 @@ def job_charges(ctx: Ctx, job: str) -> list[float]:
 def serve_record(ctx: Ctx, required: bool = True) -> dict | None:
     """The lock record of a live ``serve`` of this instance, checked against ``/proc/<pid>/cmdline``; None if none runs and not ``required``."""
     status, record = lock_status(ctx.state)
+    try:  # a serve that ended after the lock was read is gone: reading its cmdline then raises ProcessLookupError (CI, 24 Dec 2026)
+        words = (
+            Path(f"/proc/{record['pid']}/cmdline").read_bytes().split(b"\0")
+            if status == "alive"
+            else []
+        )
+    except OSError:
+        status = "stale"  # as ``lock_status`` names a lock whose process is gone
     if status != "alive":
         if ctx.dry_run and required:
             return {"pid": 99999999, "sockets": "<sockets>"}
@@ -439,7 +447,6 @@ def serve_record(ctx: Ctx, required: bool = True) -> dict | None:
                 f"no lab manager of this host runs (lock: {status}); run `start` first"
             )
         return None
-    words = Path(f"/proc/{record['pid']}/cmdline").read_bytes().split(b"\0")
     if not {b"autoresearch.lab_manager", b"serve", str(ctx.private).encode()} <= set(
         words
     ):

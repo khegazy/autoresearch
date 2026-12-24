@@ -392,6 +392,9 @@ class Lab:
             "lab_manager": {"stop_grace_minutes": 0.02, "admission_min_free_gib": 0, **lab_manager},
             **({"backup": backup} if backup else {}),
         }))  # fmt: skip
+        self.private.chmod(
+            0o700
+        )  # a real private repository is the owner's alone; the backup folder's parent must not be group-writable (this login node's umask is 007)
         secrets = self.private / "secrets"
         secrets.mkdir(mode=0o700, exist_ok=True)
         (secrets / "thelab_admin").write_text(f"{ADMIN[0]}:{ADMIN[1]}\n")
@@ -1085,12 +1088,21 @@ def make_control(
     """Make ``agent_ids`` (started unless ``start`` is false) and a ``Control`` over them, with a fake clock."""
     from autoresearch.control import Control, UsageConfig
     from autoresearch.durable import JsonlLog
+    from autoresearch.sessions import role_of
 
     sessions = lab.sessions(**sessions_overrides)
     for agent_id in agent_ids:
         sessions.create(agent_id)
         if start:
             sessions.start(agent_id)
+            # The fake claude writes its transcript, then claude_run.json, a moment after the container runs. A transcript with
+            # no conversation entry dates the last turn by its file time (``Sessions.last_turn``), so one written late on a busy
+            # machine would start a new idle spell between two calls of a test (CI, 24 Dec 2026).
+            scripted = sessions.config.scripted.get(agent_id.split("-")[0]) or sessions.config.scripted.get(role_of(agent_id))  # fmt: skip
+            if (
+                not scripted and sessions.config.agent_command is None
+            ):  # only the default command is the fake claude
+                wait_for(lambda a=agent_id: (sessions.work_dir(a) / "home" / "claude_run.json").exists(), f"{agent_id}'s claude to start")  # fmt: skip
     lab.sync_registry()
     rig = Rig(None, sessions, FakeClock(), requests=lab.requests)
     rig.control = Control(

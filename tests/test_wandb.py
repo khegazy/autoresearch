@@ -504,6 +504,19 @@ def test_a_key_file_whose_mode_changes_after_the_start_fails_the_pass_without_a_
     )
 
 
+def test_a_scratch_folder_that_is_a_link_fails_the_pass_without_a_child(
+    tmp_path, uploads, caplog
+):
+    lab = make_lab(tmp_path)
+    trial(lab, 0)
+    (tmp_path / "linked").symlink_to(lab.root)
+    lab.sub.root = (
+        tmp_path / "linked"
+    )  # the lab's scratch folder reached through a link: ``root`` of the W&B folder check
+    assert upload_pass(lab) == set() and uploads.requests == [] and lab.sub.uploader is None  # fmt: skip
+    assert lab.sub.upload_failures == 1 and "real folder" in caplog.text
+
+
 @pytest.mark.parametrize(
     "key_file",
     ["/etc/passwd", "../outside", "secrets/../../outside", "", ".hidden/key"],

@@ -174,8 +174,8 @@ def self_check(
 
         def newest_backup() -> str:
             dates = list_backups(
-                check_private(lab.paths.backup_dir, folder=True)
-            )  # no root: the folder is expected on CFS, outside the private repository (not checked)
+                check_private(lab.paths.backup_dir, folder=True, private_parent=True)
+            )  # the folder is expected on CFS, outside the private repository: its parent must be the owner's alone to write
             if not dates:
                 raise FileNotFoundError(
                     f"no complete backup in {lab.paths.backup_dir} yet; serve writes one after backup.time"

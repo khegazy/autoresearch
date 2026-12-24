@@ -487,14 +487,15 @@ def test_the_boundary_rate_is_the_rule_level_on_noise_with_a_known_answer():
     rng = np.random.default_rng(1)
     delta, alpha, seeds = 0.05, 0.2, 4
     grid = np.exp(rng.normal(0.0, 0.1, size=(3, 40)))
-    rate, made = boundary_rate(grid, delta, alpha, seeds, candidate=1)
-    assert made == 400
+    rate, made, skipped = boundary_rate(grid, delta, alpha, seeds, candidate=1)
+    assert made == 400 and skipped == 0
     assert (
         abs(rate - candidate_level(alpha, 1) * 0.84) < 0.04
     )  # Welch holds its level; with 4 seeds the rate is about 0.84 of it (acceptance.py, Notes)
     assert boundary_rate(grid, delta, alpha, seeds, candidate=1) == (
         rate,
         made,
+        0,
     )  # deterministic
     with pytest.raises(ValueError, match="2 x seeds"):
         boundary_rate(grid[:, :5], delta, alpha, seeds)
@@ -512,14 +513,39 @@ def test_a_pair_with_no_seed_variation_in_both_arms_is_skipped_and_not_counted()
     for shift in (None, 0.0, 0.3):
         used = delta if shift is None else shift
         expected = [acceptance_test(grid[:, list(b)] * np.exp(-used), grid[:, list(a)], delta, alpha, 1).accepted for a, b in pairs]  # fmt: skip
-        assert boundary_rate(grid, delta, alpha, seeds, shift=shift) == (sum(expected) / 4, 4)  # fmt: skip
+        assert boundary_rate(grid, delta, alpha, seeds, shift=shift) == (sum(expected) / 4, 4, 2)  # fmt: skip
     tied = np.exp(np.array([[-1.0, -1.0, -1.0, -1.0]]))
-    with pytest.raises(ValueError, match="no seed-to-seed variation"):
-        boundary_rate(tied, delta, alpha, seeds)
-    with pytest.raises(ValueError, match="no comparison could be made"):
-        boundary_rate(
-            grid, delta, alpha, seeds, max_pairs=0
-        )  # no pair asked for: not an UnboundLocalError
+    assert boundary_rate(tied, delta, alpha, seeds) == (None, 0, 6)  # every pair untestable: no rate, no division by zero  # fmt: skip
+    assert boundary_rate(grid, delta, alpha, seeds, max_pairs=0) == (
+        None,
+        0,
+        0,
+    )  # no pair asked for
+
+
+def test_what_if_skips_a_degenerate_noise_pair_and_reports_it(lab):
+    """Eight noise runs, the even ones tied and the odd ones tied, 4 seeds: the two ordered pairs (evens | odds) and (odds | evens) cannot be tested, the other 68 can."""
+    noise_runs(lab, values=(0.5, 0.6) * 4)
+    _, _, agent = study(lab)
+    result = lab.call(agent, "what_if", trials=arm_runs(lab))
+    assert result["ok"]
+    assert result["boundary_rate"]["current"]["comparisons"] == 68
+    assert result["boundary_rate"]["current"]["untestable_pairs"] == 2
+    assert 0.0 <= result["boundary_rate"]["current"]["rate"] <= 1.0
+    assert 0.0 <= result["proposed_rate_at_current_delta"] <= 1.0
+
+
+def test_what_if_reports_plainly_when_no_noise_pair_can_be_tested(lab):
+    """Tied noise runs: no pair varies from seed to seed in either arm, so there is no rate; the call still answers, with no division by zero."""
+    noise_runs(lab, values=(0.5,) * 8)
+    _, _, agent = study(lab)
+    result = lab.call(agent, "what_if")
+    assert result["ok"]
+    for name in ("current", "proposed"):
+        got = result["boundary_rate"][name]
+        assert (got["rate"], got["comparisons"], got["untestable_pairs"]) == (None, 0, 70)  # fmt: skip
+        assert "no rate" in got["not_computed"]
+    assert result["proposed_rate_at_current_delta"] is None
 
 
 def test_the_rate_at_the_current_delta_shows_a_smaller_delta_is_easier_and_the_boundary_rate_does_not():

@@ -334,9 +334,11 @@ class Investigator:
 
         Returns, for visible trials, their scores and whether the rule would accept them as one arm against as many noise runs (``against_noise_runs``),
         under the current and the given parameters; the boundary rates of both (the rule's level when the second arm is better by exactly ``delta``,
-        which does not depend on ``delta``); ``proposed_rate_at_current_delta`` (the share of comparisons the proposed rule accepts when the
+        which does not depend on ``delta``), each with the ``comparisons`` it is the share of and the ``untestable_pairs`` left out: a pair of
+        noise groups in which neither arm varies from seed to seed cannot be tested, and when every pair is untestable the rate is ``None`` and
+        ``not_computed`` says why; ``proposed_rate_at_current_delta`` (the share of comparisons the proposed rule accepts when the
         change truly improves by exactly the current ``delta``: above ``boundary_rate.current`` the proposal makes acceptance easier, below
-        it harder); and ``owner_only``, how many distinct existing candidates you named (that count
+        it harder; ``None`` when no pair could be tested); and ``owner_only``, how many distinct existing candidates you named (that count
         depends on the names alone, so no number of calls tells you a hidden score or when a hidden run ended).
         """
         sub, trials = self.sub, self.trials
@@ -374,10 +376,12 @@ class Investigator:
         )  # kept for the study's ``owner_only_candidates``
         try:
             cases, noise = trials.noise_grid(problem)
-            out["boundary_rate"] = {name: dict(zip(("rate", "comparisons"), boundary_rate(noise, p["delta"], p["alpha"], p["seeds"]), strict=True)) for name, p in (("current", current), ("proposed", proposed))}  # fmt: skip
+            rates = {name: boundary_rate(noise, p["delta"], p["alpha"], p["seeds"]) for name, p in (("current", current), ("proposed", proposed))}  # fmt: skip
             out["proposed_rate_at_current_delta"] = boundary_rate(noise, proposed["delta"], proposed["alpha"], proposed["seeds"], shift=current["delta"])[0]  # fmt: skip
         except ValueError as error:
             raise Refusal("invalid", str(error)) from None
+        # ``not_computed`` only when pairs were skipped and none tested: ``boundary_rate(..., max_pairs=0)`` is (None, 0, 0), a call this one never makes
+        out["boundary_rate"] = {name: dict(zip(("rate", "comparisons", "untestable_pairs"), r, strict=True)) | ({"not_computed": "no rate: no pair of noise runs varies from seed to seed in either arm"} if r[2] and not r[1] else {}) for name, r in rates.items()}  # fmt: skip
         for t in a.trials:
             if not self.flow.names(t):
                 raise Refusal("not_found", f"no trial {t}")

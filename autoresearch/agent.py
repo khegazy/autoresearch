@@ -217,7 +217,12 @@ def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
     return image
 
 
-def check_private(path: Path, folder: bool = False, root: Path | None = None) -> Path:
+def check_private(
+    path: Path,
+    folder: bool = False,
+    root: Path | None = None,
+    private_parent: bool = False,
+) -> Path:
     """Return ``path`` if it is a regular file (or, with ``folder``, a folder) of yours that only you can open.
 
     Checked with ``lstat``, so a link is refused rather than followed. Used for every secret
@@ -225,13 +230,18 @@ def check_private(path: Path, folder: bool = False, root: Path | None = None) ->
     folder an env file is made in. With ``root`` (a lab's private repository, ``<pa>/private/<lab>``, or ``<pa>/private`` for the Claude token),
     every folder from ``root`` down to ``path`` must be a real folder too: a ``secrets`` folder that is a link
     to a folder anyone can list would otherwise pass. The parents above ``root`` may be links (the home path of a site goes through one).
+    With ``private_parent`` the folder holding ``path`` (followed, so give a resolved parent) must be yours and not writable by group or
+    others (read is allowed), or have the sticky bit and belong to you or to root: whoever can write in it can otherwise rename ``path``
+    and put a folder of their own in its place.
 
     Raises
     ------
     ValueError
         If the path is a link or of another kind, belongs to another user, or has any group
         or other permission bit (mode 600 for a file, 700 for a folder); or, with ``root``, if it is not
-        under ``root`` or a folder between ``root`` and it (``root`` included) is a link or not a folder.
+        under ``root`` or a folder between ``root`` and it (``root`` included) is a link or not a folder; or, with
+        ``private_parent``, if the folder holding it belongs to another user or group or others can write in it (unless it is sticky and
+        yours or root's).
     FileNotFoundError
         If it does not exist.
     """
@@ -247,6 +257,17 @@ def check_private(path: Path, folder: bool = False, root: Path | None = None) ->
         for parent in (p for p in path.parents if root in (p, *p.parents)):
             if not stat.S_ISDIR(parent.lstat().st_mode):
                 raise ValueError(f"{parent} must be a real folder, not a link")
+    if private_parent:
+        info = path.parent.stat()
+        if not (
+            info.st_mode & stat.S_ISVTX and info.st_uid in (0, os.getuid())
+        ):  # a sticky folder lets nobody else rename an entry of yours
+            if info.st_uid != os.getuid():
+                raise ValueError(
+                    f"{path.parent} must be a folder of yours: someone else could replace {path.name}"
+                )
+            if info.st_mode & 0o022:
+                raise ValueError(f"{path.parent} must not be writable by group or others, unless it has the sticky bit, or they could replace {path.name} with their own folder: run `chmod go-w {path.parent}`")  # fmt: skip
     return path
 
 
@@ -329,8 +350,8 @@ def write_env_file(path: Path, variables: Mapping[str, str]) -> None:
         If ``path`` exists.
     """
     check_private(
-        path.parent, folder=True
-    )  # no root: env files live in the sockets folder, which ``start`` makes under /tmp, outside the private repository
+        path.parent, folder=True, root=path.parent.parent
+    )  # env files live in ``<sockets>/env``: the root is the sockets folder, made by ``start`` under /tmp, outside the private repository
     lines = []
     for key, value in variables.items():
         if key not in SECRET_NAMES or not value or re.search(r"[\r\n\0]", value):
@@ -585,8 +606,8 @@ def agent_run_command(
         raise ValueError(f"agent_flags must set the agent network and nothing that "
                          f"weakens the wall: {agent_flags}")  # fmt: skip
     check_private(
-        env_file
-    )  # no root: the env file is in the sockets folder under /tmp, outside the private repository (see ``write_env_file``)
+        env_file, root=env_file.parent.parent
+    )  # the root is the sockets folder, as in ``write_env_file``
     standin = clone is None
     prompt = prompt or (STANDIN_PROMPT if standin else FIRST_PROMPT)
     if not prompt.strip() or "\0" in prompt:
