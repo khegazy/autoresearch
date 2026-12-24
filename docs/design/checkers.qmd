@@ -127,7 +127,7 @@ specification; the choices are D-140, D-141 and D-142.
    `propose_change` (postdoc; files the approval with the report attached, or withdraws), `what_if` (investigator) and, in
    `flow_tools.py`, `reply_request(dissent: true)`.
 2. **`what_if`.** For visible trials it returns what R-VIEW allows: scores, `against_noise_runs` (the given trials tested as one arm against the noise runs under the given rule
-   parameters; not a candidate's verdict), the boundary rate of the current and the proposed rule, and `proposed_rate_at_current_delta` (how often
+   parameters; not a candidate's verdict), the boundary rate of the current and the proposed rule (each with the `comparisons` it is the share of and the `untestable_pairs` skipped, pairs of noise groups in which neither arm varies from seed to seed; `rate: null` with `not_computed` when none could be tested), and `proposed_rate_at_current_delta` (how often
    the proposed rule accepts a change that truly improves by the current delta; both come from `acceptance.boundary_rate` on the problem's noise runs). For candidates it returns only
    `owner_only: n`, the number of existing candidate ids in that call. `patch: true` makes a `WI-<n>` job (`state/what_if/WI-<n>/job.json`);
    `hidden: true` files a `hidden_patch_run` approval that only the owner decides. `run: WI-<n>` alone returns the results once released.
