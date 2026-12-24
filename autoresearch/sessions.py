@@ -952,13 +952,15 @@ class Sessions:
         """Start the agent's session: new (``--session-id``) or resumed (``--resume``), with a first message.
 
         Steps, each before the next: (1) admission: free memory must be at least
-        ``admission_min_free_gib``; (2) decide new or resumed from whether Claude's transcript
+        ``admission_min_free_gib``; (2) check the token and write the mode-600 env file; (3) end any
+        session or container of this name (one that a crashed lab manager left, or the one a restart replaces), so that
+        no old ``claude`` can still write its transcript; (4) decide new or resumed from whether Claude's transcript
         ``home/.claude/projects/*/<session id>.jsonl`` exists (a yes or no only; nothing in
         the home is read), because ``--session-id`` on an existing session and ``--resume`` on
-        a missing one are both errors; (3) write the mode-600 env file and build the command
+        a missing one are both errors; (5) build the command
         with :func:`autoresearch.agent.agent_run_command`, which refuses a tampered record's
-        values before anything changes; (4) write the record (``running``); (5) end any
-        session or container of this name that a crashed lab manager left; (6) start the tmux
+        values (the old session is then already ended, and the watchdog revives it); (6) write the
+        record (``running``); (7) start the tmux
         session with the container as its command, retrying podman's transient
         network-helper failure, and delete the env file once the container runs (or the
         start failed).
@@ -985,7 +987,7 @@ class Sessions:
             If free memory is below the limit; nothing was changed.
         ValueError
             If the record's state cannot start (``replaced``), or an argument is refused by
-            ``agent_run_command`` (a tampered record); nothing was started.
+            ``agent_run_command`` (a tampered record); nothing was started (the old session, if any, is already ended; the watchdog revives it).
         SessionStartError
             If the container did not come up in :data:`START_ATTEMPTS` tries.
         ResumeRecordError
@@ -1002,9 +1004,6 @@ class Sessions:
                 )
             model, name = self.agents.model_for(agent_id), self.session_name(agent_id)
             work, standin = self.work_dir(agent_id), role_of(agent_id) == "standin"
-            resume = any(
-                (work / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")
-            )
             env_file = self.sockets / "env" / f"{agent_id}.env"
             script = self.config.scripted.get(
                 agent_id.split("-")[0]
@@ -1110,6 +1109,17 @@ class Sessions:
                     work / "home", Path(STANDIN_DESK if standin else WORK_DIR)
                 )
                 write_env_file(env_file, {"CLAUDE_CODE_OAUTH_TOKEN": token, **secret})
+                # End any session or container of this name (a crashed lab manager's, or the one this start replaces) before
+                # deciding, so that no old ``claude`` can write its transcript after the decision (``--session-id`` of a session
+                # that exists is refused: "already in use").
+                self.idle_since.pop(agent_id, None)
+                self.tools_listed.discard(agent_id)
+                self.end(agent_id)
+                resume = any(
+                    (work / "home").glob(
+                        f".claude/projects/*/{record.session_id}.jsonl"
+                    )
+                )
                 argv = agent_run_command(
                     image=self.agents.image, name=name, agent_id=agent_id, model=model.model,
                     effort=model.effort, session_id=record.session_id, resume=resume,
@@ -1135,12 +1145,8 @@ class Sessions:
                         started_at=record.started_at or utc_now(), restarts=record.restarts + resume,
                         **stop,
                     )  # fmt: skip
-                # End a session or container left by a crashed lab manager, then launch. On
-                # failure the record must not claim a session that is not there.
-                self.idle_since.pop(agent_id, None)
-                self.tools_listed.discard(agent_id)
+                # Launch. On failure the record must not claim a session that is not there.
                 try:
-                    self.end(agent_id)
                     if refused:  # fails like any container that did not come up: the owner's log has the reason, an event must not say that this slot is scripted
                         logger.error(
                             "%s: its scripted role file is refused: %s",

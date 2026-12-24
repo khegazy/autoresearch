@@ -279,8 +279,18 @@ def readable(rig, tmp_path) -> dict[str, str]:
         for p in rig.p.notebook.rglob("*")
         if p.is_file() and ".git" not in p.parts
     }
-    texts["notebook history"] = git(
-        rig.p.notebook, "log", "-p", "--all", "--format=%H %ct %s"
+    # Git's ``index <hash>..<hash> <mode>`` lines are left out. Their ``..`` and hex digits can read as a number with a leading
+    # point, e.g. ``..4180e0f`` is ``.4180e0`` (mantissa .4180, exponent 0) = 0.4180, and the matcher accepts every rounding (3 to 17
+    # figures, and as a percentage) of each of the ~10^2 hidden values, so a random hash chanced on one (seen once). The lines hold
+    # object names, never a number a note could carry; the lines that carry a note's text (``+``, ``-``, context) stay. What
+    # remains cannot match by chance: a hash (``%H``) or time (``%ct``) has no point, so a number in it is an integer, a
+    # number of 3 or more figures is then 100 or more, and every form of a hidden value of this lab is below 100.
+    texts["notebook history"] = "\n".join(
+        line
+        for line in git(
+            rig.p.notebook, "log", "-p", "--all", "--format=%H %ct %s"
+        ).splitlines()
+        if not line.startswith("index ")
     )
     texts["messages"] = json.dumps(rig.p.api.posts)
     texts |= {

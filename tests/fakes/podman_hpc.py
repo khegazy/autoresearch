@@ -9,7 +9,8 @@ readable when the container starts), writes ``containers/<name>.json``, starts t
 follows ``agent`` (the fake ``claude``, found on ``PATH`` next to this script) with the home and
 clone mounts as ``HOME`` and working folder, and removes the record when the command ends or
 the process is signalled. Control files: ``fail_next`` (a count of starts that fail with
-podman's transient network-helper error) and ``fail_always`` (text of a permanent failure).
+podman's transient network-helper error) and ``fail_always`` (text of a permanent failure), ``delay`` (seconds before a start) and
+``rm_delay`` (seconds before ``rm`` signals the container).
 Like the real one (measured on Perlmutter), a start that fails in the network helper first
 creates the container, which exists in state ``created`` for a moment before ``--rm`` removes it.
 """
@@ -23,19 +24,15 @@ import sys
 import time
 from pathlib import Path
 
+from process_alive import (
+    alive,
+)  # written next to this program by ``conftest.write_fake``
+
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ["SCRATCH"]) / "fake_podman"
 CREATED_S = 0.3  # how long a container whose start fails exists in state "created"
 # The form podman prints in a tmux pane (measured 2026-12-15): the netlink line alone.
 TRANSIENT = "netlink: Unexpected sequence number (0 != 35)"
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def save(name, info):
@@ -108,12 +105,23 @@ def run(args):
         "command": command,
         "env_file_mode": oct(os.stat(env_file).st_mode & 0o777),
     }
+    child, signalled = None, []
+
+    def stop(
+        *_,
+    ):  # a signal that comes before the command runs (``podman rm`` right after ``ps`` says "running") must not leave it behind
+        signalled.append(True)
+        if child is not None:
+            child.terminate()
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
     save(name, info)
     child = subprocess.Popen(
         command, env=env, cwd=volumes.get("/work", volumes["/home/agent"])
     )
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, lambda *a: child.terminate())
+    if signalled:
+        child.terminate()
     status = child.wait()
     (ROOT / "containers" / f"{name}.json").unlink(missing_ok=True)  # --rm
     return status
@@ -150,6 +158,10 @@ def main(argv):
         return 0
     if argv[0] == "rm":
         name, wait = argv[-1], int(argv[argv.index("--time") + 1])
+        if (
+            ROOT / "rm_delay"
+        ).exists():  # a slow ``rm``: the container goes on for a while after ``rm`` is called
+            time.sleep(float((ROOT / "rm_delay").read_text()))
         info = record(name)
         if info is not None:
             os.kill(info["pid"], signal.SIGTERM)

@@ -31,6 +31,7 @@ from helpers import (
     ROOMY,
     Clock,
     make_phase1,
+    orphans_go_to_init,
     submit,
     wait_for,
     write_case_set,
@@ -1029,8 +1030,9 @@ def test_the_clean_up_after_a_crash_removes_what_the_dead_serve_left(
     for n, proc in sleepers.items():
         (Path(podman) / "fake_podman" / "containers" / f"{n}.json").write_text(json.dumps({"pid": proc.pid, "status": "running"}))  # fmt: skip
     # an orphaned reader child (its parent is gone) and one that has a live parent
-    orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in rread.CHILD) + " >/dev/null 2>&1 </dev/null & disown"])  # fmt: skip
-    orphan.wait()
+    with orphans_go_to_init():  # the worker would adopt it, and ``clean_after_crash`` looks for the orphans of process 1
+        orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in rread.CHILD) + " >/dev/null 2>&1 </dev/null & disown"])  # fmt: skip
+        orphan.wait()
     try:
         lab.sub.clean_after_crash()
         for n, removed in names.items():
@@ -1120,20 +1122,21 @@ def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
     argv = [sys.executable, "-I", "-c", "import time; time.sleep(300)"]
     monkeypatched = rread.CHILD
     rread.CHILD = argv
+    live = subprocess.Popen(argv, start_new_session=True)
     try:
-        orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in argv) + " >/dev/null 2>&1 </dev/null & echo $!"], stdout=subprocess.PIPE, text=True)  # fmt: skip
-        pid = int(orphan.communicate()[0])
-        live = subprocess.Popen(argv, start_new_session=True)
-        stat = Path(f"/proc/{pid}/stat")
-        deadline = time.monotonic() + 10
-        while (
-            (  # the shell has exited: the first child's parent becomes init (or a subreaper), a moment later
-                parent := int(stat.read_text().rpartition(")")[2].split()[1])
-            )
-            != 1
-            and time.monotonic() < deadline
-        ):
-            time.sleep(0.05)
+        with orphans_go_to_init():  # the worker would adopt it, and ``clean_after_crash`` looks for the orphans of process 1
+            orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in argv) + " >/dev/null 2>&1 </dev/null & echo $!"], stdout=subprocess.PIPE, text=True)  # fmt: skip
+            pid = int(orphan.communicate()[0])
+            stat = Path(f"/proc/{pid}/stat")
+            deadline = time.monotonic() + 10
+            while (
+                (  # the shell has exited: the first child's parent becomes init (or a subreaper), a moment later
+                    parent := int(stat.read_text().rpartition(")")[2].split()[1])
+                )
+                != 1
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
         if parent != 1:
             os.kill(pid, signal.SIGKILL)
             pytest.skip(

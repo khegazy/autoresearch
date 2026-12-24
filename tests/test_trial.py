@@ -1317,7 +1317,7 @@ def test_a_podman_kill_that_hangs_is_given_up_and_tried_again_at_the_next_check(
     slow = lab["code"].parent / "slow"
     slow.mkdir()
     (slow / "podman-hpc").write_text(
-        f'#!/bin/sh\nif [ "$1" = kill ] && [ ! -e {slow}/seen ]; then touch {slow}/seen; sleep 5; fi\nexec {real} "$@"\n'
+        f'#!/bin/sh\nif [ "$1" = kill ] && [ ! -e {slow}/seen ]; then touch {slow}/seen; sleep 5 & echo $! > {slow}/sleeper; wait; fi\nexec {real} "$@"\n'
     )  # the first kill hangs (in a child that holds the pipes, if there are any)
     (slow / "podman-hpc").chmod(0o755)
     folder = make_trial(lab, overrides={"sleep": 60})
@@ -1331,6 +1331,10 @@ def test_a_podman_kill_that_hangs_is_given_up_and_tried_again_at_the_next_check(
     thread.join(timeout=30)
     assert not thread.is_alive() and time.monotonic() - began < 3
     assert "took more than" in capfd.readouterr().err
+    with contextlib.suppress(
+        ProcessLookupError
+    ):  # the ``sleep`` outlived its shell, which the supervisor killed; end it, so no process outlives the test
+        os.kill(int((slow / "sleeper").read_text()), signal.SIGKILL)
 
 
 def test_what_a_trial_writes_in_its_last_interval_is_measured_after_the_step_ends(

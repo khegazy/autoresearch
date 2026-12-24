@@ -969,7 +969,7 @@ cannot be derived (review L1):
 | --- | --- |
 | Agent id, role | The folder name; the role is the id's prefix (Section 0) |
 | Container name, clone, home | `<lab>--<agent id>` (Section 1.1); `agents/<agent id>/clone` and `/home` (Section 1.2) |
-| New session or resumed one | Whether Claude Code's transcript `home/.claude/projects/*/<session_id>.jsonl` exists: `--session-id` of an existing session and `--resume` of a missing one both fail (measured with Claude Code 2.1.336 in print mode; D-029) |
+| New session or resumed one | Whether Claude Code's transcript `home/.claude/projects/*/<session_id>.jsonl` exists: `--session-id` of an existing session and `--resume` of a missing one both fail (measured with Claude Code 2.1.336 in print mode; D-029). The check is made after any old session or container of the agent is ended, so an old `claude` cannot write its transcript after it (D-164) |
 | Problem, approach | The approach notes whose `student` is the agent |
 | Last submitted trial | The run records |
 
