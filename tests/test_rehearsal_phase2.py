@@ -37,6 +37,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_manager import _lab_tools
 from autoresearch.library import Library
+from autoresearch.proxy import ROLE_SETS
 from autoresearch.records import (
     Audit,
     Intent,
@@ -46,7 +47,7 @@ from autoresearch.records import (
     Review,
     list_records,
 )
-from autoresearch.sessions import MIRROR_MOUNT
+from autoresearch.sessions import MIRROR_MOUNT, role_of
 
 from helpers import (
     GIT_IDENTITY,
@@ -86,7 +87,7 @@ CONFIG = {
         "poisson_pinn": {**WORK, "max_steps": 40000, "seconds_per_step": 0.0035},
         "poisson_tests": {**WORK, "overridable": ["tests.*"], "steps_key": "tests.rounds", "max_steps": 1, "seconds_per_step": 120},
     },
-    "budget": {**SUBMISSION_LAB["budget"], "approval": {"per_trial": 0.5, "per_batch": 0.12, "per_student": 8}, "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10}},
+    "budget": {**SUBMISSION_LAB["budget"], "approval": {"per_trial": 0.5, "per_batch": build_roles.APPROVAL_PER_BATCH, "per_student": 8}, "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10}},
     "acceptance": {**SUBMISSION_LAB["acceptance"], "seeds": 2},
     "evaluation": {"noise_seeds": 4, "noise_run": {"template": "poisson_pinn", "steps": 2000}, "overfit_gap": 1.0},
     "project": {**SUBMISSION_LAB["project"], "test_paths": ["poisson1d/tests/test_*.py"]},
@@ -100,6 +101,18 @@ PROJECT = {
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True, env={**os.environ, **GIT_IDENTITY}).stdout.strip()  # fmt: skip
+
+
+def fake_messages(role: str, method: str, path: str) -> dict:
+    """What the proxy does with a message route: ``MESSAGES`` in a role's set allows every method, ``MESSAGES:read`` only GET, no entry none (a 403 naming the method used)."""
+    modes = [
+        entry.partition(":")[2]
+        for entry in ROLE_SETS[role]
+        if entry.startswith("MESSAGES")
+    ]
+    if not modes or (modes == ["read"] and method != "GET"):
+        raise RuntimeError(f"the lab answered 403: route: {method} {path} is not allowed for role {role}")  # fmt: skip
+    return {"messages": []}
 
 
 class Chain2(Chain):
@@ -237,7 +250,7 @@ class Chain2(Chain):
 
         def request(method, path, body=None):
             if path.startswith("/api/v1/messages"):
-                return {"messages": []}
+                return fake_messages(role_of(who), method, path)
             status, answer = self.lab.route(proxy, method, path, body)
             if status != 200:
                 raise RuntimeError(f"the lab answered {status}")
@@ -300,7 +313,10 @@ class Chain2(Chain):
                 git(repo, "archive", "-o", tar, run.commit)
                 subprocess.run(["tar", "-xf", tar, "-C", folder], check=True)
                 done = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "poisson1d/tests", "-p", "test_*.py"], cwd=folder, capture_output=True, check=False)  # fmt: skip
-            return done.returncode, {"status": "ok"}
+            return (
+                done.returncode,
+                {"status": "invalid", "invalid_reason": "missing output"},
+            )  # the real run writes no prediction.npy: the trial ends invalid (test_lab.qmd Section 11)
         cases = {c: {"rel_l2": 0.5 * (1 + 0.01 * run.seed)} for c in ("c1", "c2")}
         return 0, {"status": "ok", "cases": cases}
 
@@ -436,6 +452,23 @@ def agent_trial_events(chain):
         for n, e in enumerate(read_jsonl(chain.lab.events.path))
         if e["event"] == "trial.state" and runs[e["subject"]].kind == "agent"
     ]
+
+
+def test_the_fake_message_route_refuses_what_the_proxy_refuses():
+    assert fake_messages("postdoc", "POST", "/api/v1/messages") == {"messages": []}
+    assert fake_messages("skeptic", "GET", "/api/v1/messages?limit=20") == {
+        "messages": []
+    }
+    for role, method in (
+        ("skeptic", "POST"),
+        ("reviewer", "GET"),
+        ("investigator", "GET"),
+    ):
+        with pytest.raises(
+            RuntimeError,
+            match=rf"403: route: {method} /api/v1/messages is not allowed for role {role}",
+        ):
+            fake_messages(role, method, "/api/v1/messages")
 
 
 SITE_ONLY = (
@@ -624,6 +657,9 @@ def test_every_row_of_the_plan_holds_in_one_run_of_the_chain(chain):
         ),
         rounds=1000,
     )
+    assert {"review_test", "skeptic_rerun"} <= {
+        r.kind for r in chain.lab.sub.runs.values()
+    }  # the driver's `phase2` waits for both
     failed = {}
     for name, check in ROWS.items():
         try:

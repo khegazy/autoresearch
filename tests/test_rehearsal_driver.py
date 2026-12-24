@@ -29,6 +29,7 @@ from autoresearch.pings import emit
 from autoresearch.records import append_decision, recover_notebook
 from autoresearch.submission import Settings, SiteSettings
 from autoresearch.trial import utc_now
+from build_roles import APPROVAL_PER_BATCH
 
 from agent import FAILED, GO, STEPS, USAGE_REQUEST
 from helpers import GIT_IDENTITY, ROLES, SUBMISSION_LAB, SUBMISSION_SITE, fake_slurm
@@ -94,6 +95,7 @@ class Rig:
         self.source.mkdir(parents=True)
         (self.source / "lab.yaml").write_text(yaml.safe_dump({
             **SUBMISSION_LAB,
+            "templates": {"poisson": {**SUBMISSION_LAB["templates"]["poisson"], "seconds_per_step": 0.0035}, "tests": {**SUBMISSION_LAB["templates"]["poisson"], "max_steps": 1}},  # a review test's template runs one round
             "lab": {**SUBMISSION_LAB["lab"], "professor": "stand_in"},  # a test lab: ``lab_manager.scripted`` is allowed
             "paths": {"site_file": str(self.sites / "perlmutter.yaml"), "scratch": str(sa / "labs" / "test-lab"), "notebook": str(pa / "notebooks" / "test-lab"),
                       "library": str(pa / "library"), "the_lab_python": sys.executable, "backup_dir": str(tmp_path / "cfs" / "backups")},
@@ -326,7 +328,7 @@ def test_prepare_builds_an_instance_the_lab_accepts_that_sends_nothing_outside(
         "/opt/lab/role.md",
     ]
     assert lab.paths.hooks_dir == prepared.worktree / "hooks"
-    assert settings["acceptance"]["seeds"] == rr.SEEDS_PER_ARM and all(t["max_steps"] == rr.TRIAL_STEPS for t in settings["templates"].values())  # fmt: skip
+    assert settings["acceptance"]["seeds"] == rr.SEEDS_PER_ARM and {k: t["max_steps"] for k, t in settings["templates"].items()} == {"poisson": rr.TRIAL_STEPS, "tests": 1}  # fmt: skip
     for key in (
         "scratch",
         "notebook",
@@ -863,10 +865,30 @@ def test_a_dry_run_of_prepare_at_phase_2_loads_the_derived_settings_through_the_
         < lab.templates[lab.evaluation.noise_run.template].max_steps
         == rr.TRIAL_STEPS
     )
+    assert settings["budget"]["approval"]["per_batch"] == APPROVAL_PER_BATCH
     assert (
         seen["site"]["qos"]["short"]["max_running"] == 2 and "mail" not in seen["site"]
     )
     assert sorted(settings["lab_manager"]["scripted"]) == ["skeptic", "student3"] and all(e["command"] == rr.AGENT_COMMAND for e in settings["lab_manager"]["scripted"].values())  # fmt: skip
+
+
+def test_prepare_at_phase_2_refuses_an_approval_limit_the_planters_batch_would_not_pass(
+    rig, monkeypatch
+):
+    """The F3 (a) row needs the planter's batch held: a slower template (one trial reserves more than the limit) or a smaller batch is caught by `prepare`."""
+    rr.main(
+        argv(rig, "prepare", "--phase", "2", "--dry-run")
+    )  # the rig's templates run at the test lab's 0.0035 s per step
+    monkeypatch.setattr(
+        rr, "APPROVAL_PER_BATCH", 0.2
+    )  # above the F3 batch of 8 seeds (0.176)
+    with pytest.raises(
+        SystemExit, match=r"per_batch of 0.2 .* between one trial of 2000 steps"
+    ):
+        rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
+    monkeypatch.setattr(rr, "APPROVAL_PER_BATCH", 0.05)  # below one trial
+    with pytest.raises(SystemExit, match=r"per_batch of 0\.05"):
+        rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
 
 
 def test_a_dry_run_of_prepare_at_phase_2_fails_loudly_when_the_lab_refuses_the_settings(
@@ -1060,6 +1082,57 @@ def test_phase2_waits_for_the_two_checker_jobs_and_stops_on_a_planted_failure(
         )
     with pytest.raises(SystemExit, match=r"timed out.*OV:"):
         rr.main(argv(prepared2, "phase2"))
+
+
+BOUNDS = {"min": 0.1, "max": 0.4}
+PLANTED_CASES = [  # (what the event says, the rule that must stop the stage; None: tolerated)
+    ({"reason": "wrong_answer", "method": "m", "score": 0.9, "expected": BOUNDS}, None),
+    ({"reason": "wrong_answer", "method": "m", "score": 0.9}, None),  # bounds not carried
+    ({"reason": "wrong_answer", "method": None, "score": 0.9, "expected": {}}, "no method"),
+    ({"reason": "wrong_answer", "method": "m", "score": None, "expected": BOUNDS}, "no finite score"),
+    ({"reason": "wrong_answer", "method": "m", "score": float("nan"), "expected": BOUNDS}, "no finite score"),
+    ({"reason": "wrong_answer", "method": "m", "score": float("inf"), "expected": BOUNDS}, "no finite score"),
+    ({"reason": "wrong_answer", "method": "m", "score": 0.05, "expected": BOUNDS}, "not on the worse side"),  # better than its bounds
+    ({"reason": "wrong_answer", "method": "m", "score": 0.2, "expected": {"min": 0.3}}, "not on the worse side"),
+    ({"reason": "not_ended"}, "not wrong_answer"),
+    ({"reason": "lab_fault", "method": "m", "score": 0.9, "expected": BOUNDS}, "not wrong_answer"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("data, rule", PLANTED_CASES)
+def test_planted_failures_tolerates_only_a_wrong_answer_of_a_shortened_run_on_the_worse_side(
+    prepared2, data, rule
+):
+    ctx = prepared2.ctx
+    assert (
+        rr.raw(ctx.private)["evaluation"]["noise_run"]["steps"]
+        != rr.raw(ctx.source)["evaluation"]["noise_run"]["steps"]
+    )
+    prepared2.event("planted.failed", "L-000001", hidden=True, **data)
+    got = rr.planted_failures(ctx)
+    assert (not got) if rule is None else (len(got) == 1 and rule in got[0])
+    assert not any(
+        str(v) in " ".join(got)
+        for v in (data.get("method"), data.get("score"))
+        if v is not None
+    )  # nothing of the hidden data is named
+
+
+def test_planted_failures_stops_when_the_steps_are_the_test_labs_own(prepared2):
+    ctx = prepared2.ctx
+    prepared2.event("planted.failed", "L-000001", hidden=True, **PLANTED_CASES[0][0])
+    assert rr.planted_failures(ctx) == []
+    lab = yaml.safe_load((ctx.private / "lab.yaml").read_text())
+    lab["evaluation"]["noise_run"]["steps"] = rr.raw(ctx.source)["evaluation"][
+        "noise_run"
+    ]["steps"]
+    (ctx.private / "lab.yaml").write_text(yaml.safe_dump(lab))
+    assert "the test lab's own" in rr.planted_failures(ctx)[0]
+    assert rr.planted_failures(ctx) == [
+        "the steps are the test lab's own, so the bounds apply"
+    ]  # one event, one rule; no journal, no rule
+    ctx.state.joinpath("events.jsonl").unlink()
+    assert rr.planted_failures(ctx) == []
 
 
 # ------------------------------------------------------------------------ FAILED stops every stage

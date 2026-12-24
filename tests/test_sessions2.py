@@ -221,8 +221,13 @@ def test_an_idle_agent_whose_lab_tools_did_not_start_is_started_again(lab, one, 
     one.control.wake()  # its tools started: no news, no nudge
     assert run_calls(lab) == 1
     one.sessions.catch_up_events = lambda agent, after: ["news"]
+    run_file = one.sessions.work_dir(S1) / "home" / "claude_run.json"
+    stamp = run_file.stat().st_mtime_ns
     one.control.wake()  # news: a nudge, whose start clears the listing (the fake Claude's tool server lists nothing)
     wait_for(lambda: run_calls(lab) == 2, "the nudge for the news")
+    wait_for(
+        lambda: run_file.stat().st_mtime_ns > stamp, "the nudged fake claude"
+    )  # its transcript write would end the next idle (D-157 (e))
     assert S1 not in one.sessions.tools_listed
     one.sessions.catch_up_events = lambda agent, after: []
     idle(one, S1)

@@ -32,6 +32,7 @@ from autoresearch import control, rread
 from autoresearch.console import serve_console
 from autoresearch.durable import read_jsonl
 from autoresearch.pings import Channels, PingConfig, Pinger
+from autoresearch.proxy import ROLE_SETS
 from autoresearch.records import (
     Digest,
     Question,
@@ -362,6 +363,10 @@ def test_the_idle_step_makes_no_call_after_the_stop_hook_and_the_restart_reads_t
     with pytest.raises(SystemExit):  # a restart that brings no nudge fails the step
         agent.main(ctx, steps)
     assert "step 13b-nudged" in (other / "home" / "FAILED").read_text()
+
+
+def test_the_roles_the_program_does_not_poll_for_messages_are_those_the_proxy_gives_none():
+    assert set(agent.NO_MESSAGES) == {role for role, routes in ROLE_SETS.items() if not any(r.startswith("MESSAGES") for r in routes)}  # fmt: skip
 
 
 @pytest.mark.parametrize("text", [control.WIND_DOWN_TEXT, control.REPLACE_TEXT])
