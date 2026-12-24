@@ -72,8 +72,14 @@ from autoresearch.sessions import (
     free_memory_gib,
     role_of,
 )
-from autoresearch.submission import DigestConfig, Settings, SiteSettings, Submission
-from autoresearch.trial import podman_env, utc_now, write_durable
+from autoresearch.submission import (
+    DigestConfig,
+    Settings,
+    SiteSettings,
+    Submission,
+    read_planted_methods,
+)
+from autoresearch.trial import override_arg, podman_env, utc_now, write_durable
 from build_roles import (
     APPROVAL_PER_BATCH,
     build_private_role_file,
@@ -1059,24 +1065,38 @@ def restore(ctx: Ctx) -> None:
 def planted_failures(ctx: Ctx) -> list[str]:
     """Name the rule that each ``planted.failed`` event of the journal breaks; an empty list if every event is tolerated.
 
-    The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score cannot
-    be held to its method's bounds (they can only be checked at the acceptance run, with the lab's own steps). What the rehearsal does test is the
-    wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated only if the reason is
-    ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and, if the event carries the
-    bounds, the score is on the worse side of them (lower is better: above ``max``, which an undertrained run gives). Nothing of the
-    event's data (method, score, bounds) is returned: only the rule.
+    The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score says
+    nothing about its method's bounds on either side (D-156): they can only be checked at the acceptance run, with the lab's own steps. What the
+    rehearsal does test is the wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated
+    only if the reason is ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and the
+    planted run's recorded overrides begin with its case's overrides (``hidden/<case_set>/cases.yaml``) followed by its method's
+    (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
+    a run on the wrong case could also score better than expected. Nothing of the event's data (method, score, bounds) or of the files is
+    returned: only the rule.
     """
     steps = lambda folder: raw(folder)["evaluation"]["noise_run"]["steps"]  # noqa: E731
+    failed = events(ctx, "planted.failed")
+    methods = (
+        read_planted_methods(ctx.private, raw(ctx.private)["project"]["case_set"])
+        if failed
+        else {}
+    )
+    made = {run["trial"]: run.get("overrides", []) for run in runs(ctx)}
     rules = []
-    for event in events(ctx, "planted.failed"):
+    for event in failed:
         data = event["data"]
-        score, bounds = data.get("score"), data.get("expected")
+        score = data.get("score")
+        want = (
+            [override_arg(k, v) for k, v in methods[data["method"]].overrides.items()]
+            if data.get("method") in methods
+            else None
+        )
         rule = (
             "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
             else "no method matched the run" if data.get("method") is None
             else "the run has no finite score" if not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score)
             else "the steps are the test lab's own, so the bounds apply" if steps(ctx.private) == steps(ctx.source)
-            else "the score is not on the worse side of the bounds" if bounds is not None and not score > bounds.get("max", math.inf)
+            else "the run's overrides do not begin with its case's followed by its method's" if want is None or made.get(event["subject"], [])[: len(want)] != want
             else None
         )  # fmt: skip
         if rule:
