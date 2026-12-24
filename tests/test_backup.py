@@ -252,6 +252,61 @@ def test_a_restore_refuses_a_copy_that_differs_from_the_manifest(
     assert not (backups / "lost").exists() and not list(backups.glob("*.restoring"))
 
 
+def test_a_failure_while_staging_a_restore_leaves_no_staging_folder_and_the_lab_unchanged(
+    roots, backups, monkeypatch
+):
+    backup(roots, backups, "2026-12-13", keep=3)
+    (roots["visible"] / "messages.json").write_text("changed\n")
+    (roots["hidden"] / "queue.json").write_text("changed\n")
+    live = {
+        p: p.read_bytes() for r in roots.values() for p in r.rglob("*") if p.is_file()
+    }
+    real, count = backup_module._copy, []
+
+    def failing(source, target, mode):
+        count.append(1)
+        if len(count) == 2:  # the second copy into the staging folder: a full disk, say
+            raise OSError(28, "No space left on device")
+        real(source, target, mode)
+
+    monkeypatch.setattr(backup_module, "_copy", failing)
+    with pytest.raises(OSError, match="No space"):
+        restore(roots, backups, "2026-12-13")
+    assert not list(backups.glob("*.restoring")) and not (backups / "lost").exists()
+    assert {p: p.read_bytes() for r in roots.values() for p in r.rglob("*") if p.is_file()} == live  # fmt: skip
+
+
+def test_a_copy_that_changes_on_its_way_into_the_lab_stops_the_restore_with_the_record_unfinished(
+    roots, backups, monkeypatch
+):
+    backup(roots, backups, "2026-12-13", keep=3)
+    (roots["visible"] / "messages.json").write_text("changed\n")
+    real, count = backup_module._copy, []
+
+    def corrupt(source, target, mode):
+        count.append(1)
+        real(source, target, mode)
+        if len(count) == 2:  # the copy from the staging folder into the lab
+            with target.open("ab") as handle:
+                handle.write(b"x")
+
+    monkeypatch.setattr(backup_module, "_copy", corrupt)
+    with pytest.raises(backup_module.BackupError, match="run the same restore again"):
+        restore(roots, backups, "2026-12-13")
+    (record,) = (backups / "lost").glob("*/record.json")
+    assert json.loads(record.read_text())["completed"] is False
+    assert not (roots["visible"] / "messages.json").exists() and not list(roots["visible"].glob("*.tmp.*"))  # fmt: skip
+    monkeypatch.setattr(backup_module, "_copy", real)
+    assert restore(roots, backups, "2026-12-13")["completed"] is True
+
+
+def test_the_next_backup_removes_a_stale_staging_folder(roots, backups):
+    backups.mkdir(mode=0o700)
+    (backups / "2026-12-12.restoring").mkdir(mode=0o700)
+    backup(roots, backups, "2026-12-13", keep=3)
+    assert not list(backups.glob("*.restoring"))
+
+
 # ---------------------------------------------------------------- what is left out of a copy
 
 
@@ -714,6 +769,9 @@ def test_an_interrupted_restore_says_so_and_running_it_again_finishes(
     ).read_text() == '{"next_id": 3, "messages": [1, 2]}\n'
     assert (roots["hidden"] / "queue.json").read_text() == "{}\n"
     assert not list(roots["state"].parent.rglob("*.tmp.*"))
+    assert not list(
+        backups.glob("*.restoring")
+    )  # the staging folder is gone after the rerun
 
 
 def test_the_notebook_commits_since_the_backup_are_listed_and_the_notebook_is_not_changed(

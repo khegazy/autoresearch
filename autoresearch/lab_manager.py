@@ -169,11 +169,13 @@ class LabPaths(_Keys):
         if path.name == "..":
             raise ValueError(f"{path} must name the backup folder, not end in '..'")
         try:
-            return path.parent.resolve() / path.name
-        except (
-            RuntimeError,
-            OSError,
-        ) as error:  # a link loop is a RuntimeError in Python 3.12
+            parent = path.parent.resolve()
+            try:
+                parent.stat()  # a link loop is a RuntimeError from resolve() in Python 3.12, but only an ELOOP here in 3.13
+            except FileNotFoundError:
+                pass  # a missing parent is refused later, by ``start``, with its own message
+            return parent / path.name
+        except (RuntimeError, OSError) as error:
             raise ValueError(
                 f"{path} cannot be resolved ({error}): look for a link loop in the path"
             ) from None

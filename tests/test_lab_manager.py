@@ -1564,13 +1564,19 @@ def test_backup_dir_follows_a_link_above_it_but_not_one_at_its_end(lab):
         load_config(lab.private)
 
 
-def test_a_link_loop_in_backup_dir_is_a_plain_lab_yaml_error(lab):
+def test_a_link_loop_in_backup_dir_is_a_plain_lab_yaml_error(lab, monkeypatch):
     make_lab(lab, "postdoc")
     (lab.private / "a").symlink_to(lab.private / "b")
     (lab.private / "b").symlink_to(lab.private / "a")
     config = yaml.safe_load((lab.private / "lab.yaml").read_text())
     config["paths"]["backup_dir"] = str(lab.private / "a" / "backups")
     (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    with pytest.raises(ValidationError, match="cannot be resolved"):
+        load_config(lab.private)
+    # Python 3.12 raises RuntimeError from ``resolve()`` on a loop; 3.13's non-strict ``resolve()`` is documented not to
+    # raise for one (reasoned from the documentation: only 3.12 is available here), so the validator also calls ``stat``
+    # on the parent, which gives ELOOP on both. Simulate 3.13's ``resolve()`` here:
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)
     with pytest.raises(ValidationError, match="cannot be resolved"):
         load_config(lab.private)
 
