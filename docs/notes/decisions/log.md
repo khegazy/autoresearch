@@ -3410,6 +3410,13 @@ started four threads before the first session's transcript existed, and the D-09
 nudge's fake Claude had written; a nudge in that window is delayed to the next wake, never lost. *Reverse if:* (c) the recount becomes
 cheap enough to need no memory.
 
+**D-158. The live GitHub check of package F passes (the lead, 23 Dec 2026).** `tests/site/test_pulls_site.py` ran twice against the
+test lab's private GitHub repository with the owner's fine-grained token and merge token: a pull request was opened, merged with the
+merge token, polled and fetched back into the lab's `main`, and a second was closed and recorded as `capability_rejected`; every
+throw-away branch was deleted, and the repository's `main` is protected. Two faults were the test's own: `Pulls` checks the token files
+at its start, in the rig's private folder, before the test pointed it at the real ones (placeholders now stand there), and the test
+left its HTTP client open. *Reverse if:* never; rerun it when `pulls.py` changes how it calls GitHub.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

@@ -31,11 +31,6 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
 - **Raise `lab.phase` to 2 for the acceptance run, when the lead tells you.** Do not do it before then: from phase 2 the
   lab refuses to load unless every checker role has a model (D-149), and the opening runs of each problem start at once.
 
-- **Run the live GitHub checks of package F (pull requests), once you have saved both tokens.** They need your
-  fine-grained token and the merge token, on a real repository: `tests/site/test_pulls_site.py` (its header gives the
-  command). It makes and deletes its own throw-away branches and never touches `main`. Also check by hand that `main`
-  of that repository is protected against the lab's token.
-
 - **Home space.** `myquota` showed 79% used on 16 Dec 2026, after you freed 7 GiB (it was 95% on 14 Dec).
   Each lab's private repository and Claude Code's own files live on home, so keep a few GiB of headroom.
 
