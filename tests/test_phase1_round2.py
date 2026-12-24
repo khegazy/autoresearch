@@ -37,6 +37,7 @@ from test_sessions2 import (  # noqa: F401 - fixtures
     S1,
     SCRIPTED,
     idle,
+    idle_wake,
     probe,
     quick,
     run_calls,
@@ -89,21 +90,9 @@ def test_after_three_nudges_without_progress_the_lab_nudges_no_more_and_the_exis
     if watchdog_told:
         rig.control._no_progress.add(S1)
     before = run_calls(lab)
-    run_file = rig.sessions.work_dir(S1) / "home" / "claude_run.json"
-    nudged = [0]
 
     def cycle() -> int:
-        idle(rig, S1)
-        stamp = run_file.stat().st_mtime_ns
-        rig.control.wake()
-        if (
-            (count := run_calls(lab) - before) > nudged[0]
-        ):  # the nudged fake claude writes its transcript, which would end the idleness that ``idle`` made, and then ``claude_run.json``
-            wait_for(
-                lambda: run_file.stat().st_mtime_ns > stamp, "the nudged fake claude"
-            )
-            nudged[0] = count
-        return count
+        return idle_wake(rig, lab, S1) - before
 
     assert [cycle() for _ in range(NUDGES_WITHOUT_PROGRESS)] == [1, 2, 3]
     assert [cycle() for _ in range(3)] == [3, 3, 3]  # no fourth nudge

@@ -504,6 +504,24 @@ def test_the_boundary_rate_is_the_rule_level_on_noise_with_a_known_answer():
     )  # every ordered pair of disjoint groups
 
 
+def test_a_pair_with_no_seed_variation_in_both_arms_is_skipped_and_not_counted():
+    """Four runs, 2 seeds, runs 0 and 1 tied and runs 2 and 3 tied: the pairs (0 1 | 2 3) and (2 3 | 0 1) cannot be tested, the other four can."""
+    grid = np.exp(np.array([[-1.0, -1.0, -1.1, -1.1], [-2.0, -2.0, -2.1, -2.1]]))
+    delta, alpha, seeds = 0.05, 0.9, 2
+    pairs = [((0, 2), (1, 3)), ((1, 3), (0, 2)), ((0, 3), (1, 2)), ((1, 2), (0, 3))]
+    for shift in (None, 0.0, 0.3):
+        used = delta if shift is None else shift
+        expected = [acceptance_test(grid[:, list(b)] * np.exp(-used), grid[:, list(a)], delta, alpha, 1).accepted for a, b in pairs]  # fmt: skip
+        assert boundary_rate(grid, delta, alpha, seeds, shift=shift) == (sum(expected) / 4, 4)  # fmt: skip
+    tied = np.exp(np.array([[-1.0, -1.0, -1.0, -1.0]]))
+    with pytest.raises(ValueError, match="no seed-to-seed variation"):
+        boundary_rate(tied, delta, alpha, seeds)
+    with pytest.raises(ValueError, match="no comparison could be made"):
+        boundary_rate(
+            grid, delta, alpha, seeds, max_pairs=0
+        )  # no pair asked for: not an UnboundLocalError
+
+
 def test_the_rate_at_the_current_delta_shows_a_smaller_delta_is_easier_and_the_boundary_rate_does_not():
     """Log-normal noise (sd 0.02), alpha 0.05, 4 seeds, a change truly better by the current delta 0.05: delta 0.01 accepts it far more often, delta 0.1 less."""
     rng = np.random.default_rng(2)

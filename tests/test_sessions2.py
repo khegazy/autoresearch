@@ -56,6 +56,22 @@ def idle(rig, agent, seconds=1000.0):
         os.utime(path, (when, when))  # the turn's last write came before its Stop hook
 
 
+def idle_wake(rig, lab, agent) -> int:
+    """Make ``agent`` idle, run ``Control.wake`` and return how many containers were started so far (:func:`run_calls`).
+
+    A nudge starts a new fake Claude, which writes its transcript, and then ``claude_run.json``, a moment after the container
+    exists. That write would end the idleness that the next :func:`idle` makes (a turn began since the Stop hook), and the
+    nudge of the next wake would, correctly, wait for the one after. So a nudge is waited for until its fake Claude has written.
+    """
+    idle(rig, agent)
+    run_file = rig.sessions.work_dir(agent) / "home" / "claude_run.json"
+    stamp, started = run_file.stat().st_mtime_ns, run_calls(lab)
+    rig.control.wake()
+    if run_calls(lab) > started:
+        wait_for(lambda: run_file.stat().st_mtime_ns > stamp, "the nudged fake claude")
+    return run_calls(lab)
+
+
 @pytest.fixture
 def quick(monkeypatch):
     """A session is idle at once once its Stop hook has allowed a stop (the real wait is five minutes)."""
@@ -219,9 +235,10 @@ def test_an_idle_agent_whose_lab_tools_did_not_start_is_started_again(lab, one, 
 
 
 @pytest.fixture
-def standin(lab, tmp_path):
+def standin(lab):
     """The stand-in started with its fake Claude: ``(rig, home, inbox)``."""
-    password = tmp_path / "standin_password"
+    password = lab.private / "secrets" / "standin_console_password"
+    password.parent.mkdir(mode=0o700, exist_ok=True)
     password.write_text("x")
     password.chmod(0o600)
     (lab.root / "roles" / "standin.md").write_text("role")

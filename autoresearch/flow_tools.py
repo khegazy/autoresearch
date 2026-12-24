@@ -698,6 +698,9 @@ class FlowTools:
         self.sub, self.trials, self.view, self.messenger = sub, trials, view, messenger
         self.professor_typed = professor_typed
         self._threads: set[int] | None = None  # the lab-managed threads, for the proxy
+        self._settled: set[tuple[str, str, int, int]] = (
+            set()
+        )  # (student, problem, node-hours, trials) of replaced shares already at what was spent
 
     def tools(self) -> list[Tool]:
         """Return the tools of this class for :func:`autoresearch.lab_tools.make_handler`."""
@@ -2983,6 +2986,12 @@ class FlowTools:
         successor. The lab's own run records decide (:meth:`~autoresearch.submission.Submission.spent` counts the student's
         runs), so no agent computes or adds hours. Each part (node-hours, trials) is lowered whenever it is above what was spent and
         never raised, whatever the other part is; a share at or below what was spent is left alone, which makes the step repeat-safe.
+        Counting what a student spent reads every run, so a share found at or below it is remembered in memory (with its two
+        numbers, so a raised share is looked at again) and not counted again at each step; after a restart it is found once more.
+        It is remembered only if the charge of every run of the student on the problem is final
+        (:meth:`~autoresearch.submission.Submission.charge_is_final`): a trial that failed is charged its reserved size until its job ends,
+        and what the student spent may then fall (a measured charge, or a lab fault that is not charged to the student), so the share is
+        lowered again.
         The student's record says ``replaced`` as soon as its wind-down begins, so the step also waits for the wind-down's marker
         (``state/agents/<id>/wind_down``, :meth:`~autoresearch.sessions.Sessions.wind_down_file`) to go: the student may still finish a step.
         The ``budget.allocated`` event to the postdoc is emitted before the decision, so a crash between them repeats the news
@@ -2992,12 +3001,15 @@ class FlowTools:
         busy = {r.student for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in IN_FLIGHT}  # fmt: skip
         for path in sorted((sub.notebook / "problems").glob("P-*/problem.md")):
             for student, share in sub.allocations(path.parent.name).items():
-                if student in busy or not (share["node_hours_milli"] or share["trials"]) or sub.agent_state(student) != "replaced" or (sub.state_dir / "agents" / student / "wind_down").exists():  # fmt: skip
+                key = (student, path.parent.name, share["node_hours_milli"], share["trials"])  # fmt: skip
+                if key in self._settled or student in busy or not (share["node_hours_milli"] or share["trials"]) or sub.agent_state(student) != "replaced" or (sub.state_dir / "agents" / student / "wind_down").exists():  # fmt: skip
                     continue
                 used, count = sub.spent(student=student, problem=path.parent.name)
                 change = {"problem": path.parent.name, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
                 freed, freed_trials = share["node_hours_milli"] - change["node_hours_milli"], share["trials"] - change["trials"]  # fmt: skip
                 if not (freed or freed_trials):
+                    if all(sub.charge_is_final(t) for t, r in sub.runs.items() if (r.student, r.problem) == (student, change["problem"])):  # fmt: skip
+                        self._settled.add(key)
                     continue
                 emit(sub.events, "budget.allocated", change["problem"], f"{student} was replaced: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:.3f} node-hours and {change['trials']} trials it spent, and {freed / 1000:.3f} node-hours and {freed_trials} trials can be given to its successor", data={"agent": "postdoc"})  # fmt: skip
                 append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=student, value=change)  # fmt: skip

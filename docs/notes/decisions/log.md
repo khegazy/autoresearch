@@ -3396,6 +3396,20 @@ score is finite, the steps were shortened and the score is on the worse side of 
 rehearsal therefore checks the planted check's wiring, and the range parts of T1 and T2 are checked only at the acceptance run, at the
 lab's own steps (test_lab.qmd Section 9a). *Reverse if:* a rehearsal can afford planted runs at the lab's own steps.
 
+**D-157. The second batch of small fixes (the lead, 23 Dec 2026).** (a) `Sessions` checks the stand-in's password file against the
+lab's private repository, the parent of `state`, not against a root taken from the file's own path; the other callers without a root
+name a folder outside the private repository (backups on CFS, env files under /tmp, W&B in scratch, the rehearsal's role files). The
+Claude token's root is still taken from its path, which one place in `serve` builds; not changed. (b) `acceptance.boundary_rate` skips
+a pair of noise groups in which neither arm varies from seed to seed (`NoSeedVariationError`, a `ValueError`) and refuses with a plain
+`ValueError` if no pair could be judged; the real acceptance decision skips nothing. (c) `FlowTools.lower_replaced_shares` remembers a
+settled share in memory, keyed by student, problem and both share numbers, only when `Submission.charge_is_final` holds for every run of
+that student on the problem: a failed trial is charged its reserved size until its job ends, and what the student spent can then fall,
+so the share must be lowered again (found by the review). `Submission.charges` and `charge_is_final` share one rule. (d) The
+investigator's site fixture takes its statistic and bound from the decision's own grid. (e) Two CI flakes were the tests': the race test
+started four threads before the first session's transcript existed, and the D-096 nudge test idled the student before the previous
+nudge's fake Claude had written; a nudge in that window is delayed to the next wake, never lost. *Reverse if:* (c) the recount becomes
+cheap enough to need no memory.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
