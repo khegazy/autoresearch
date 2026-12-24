@@ -3383,6 +3383,19 @@ acceptance rate at zero improvement instead; the review measured it at 0 under b
 so the rate is the lab's own addition. It uses no candidate score and no hidden run. *Reverse if:* the owner prefers the investigator
 to reason about delta unaided.
 
+**D-156. The Phase 2 site rehearsal (J6) passes with the public planter; what it can and cannot check (the lead, 23 Dec 2026).** The
+rehearsal ran at the site on the debug queue and passed OV, F1, F2, F3 (a), F4 and F5 on its seventh attempt (12 Slurm jobs, under 0.1
+node-hours; about 0.5 node-hours over all seven). The six earlier failures were all faults of the driver or its in-process fakes, none of
+the lab's: scripted reviewers and investigators polled the message route their role lacks; `prepare` raised the review-test template's
+`max_steps` to 2000; the scripted reviewer did not accept a review test's `invalid` state (D-149); the job and node-hour bounds were Phase
+1's; `per_batch` was inherited, so the F3 batch was not held (now `build_roles.APPROVAL_PER_BATCH`, checked by `prepare` against the
+lab's own `quote` of one trial and of the F3 batch); and the scripted skeptic never reran a trial. The fakes now refuse what the proxy
+refuses. The rehearsal runs noise and planted runs for `NOISE_STEPS` (200), far fewer than the test lab's own, so a planted score cannot
+be held to its method's bounds: the driver tolerates a `planted.failed` only when its reason is `wrong_answer`, a method matched, the
+score is finite, the steps were shortened and the score is on the worse side of the bounds; anything else stops the stage. The
+rehearsal therefore checks the planted check's wiring, and the range parts of T1 and T2 are checked only at the acceptance run, at the
+lab's own steps (test_lab.qmd Section 9a). *Reverse if:* a rehearsal can afford planted runs at the lab's own steps.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
