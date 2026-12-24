@@ -24,11 +24,6 @@ from test_rehearsal_driver import (  # noqa: F401  (fixtures)
     stage_that,
 )
 
-# Each test shows a defect found in review (D-160, round 2); strict, so a fix turns it into a failure to remove the mark.
-pytestmark = pytest.mark.xfail(
-    strict=True, reason="D-160 review, round 2: a defect not yet fixed"
-)
-
 MINUTE = 60
 
 

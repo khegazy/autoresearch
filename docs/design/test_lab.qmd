@@ -252,13 +252,13 @@ finished stops and names it. If the login node is lost, run `start` on another n
 
 **A failed stage pauses the lab; a lease ends a forgotten one (D-160).** A stage after `start` that fails for any reason (a failed check, another error, Ctrl-C or SIGTERM) first calls the lab's own `pause --hold-queue`,
 which ends every session and keeps every record, then writes `<root>/driver/<stage>.failed.json` and exits non-zero. A rerun of that stage calls `resume` first only if the marker says `paused: true` (the driver's own pause) and a lab manager is running; otherwise it prints why it does not resume
-(the lab was paused by someone else, the pause failed, or `serve` is down, which a stage such as `flow` starts again) and goes on. It removes the marker, so "rerun goes on from where it stopped" still holds
+(the lab was paused by someone else, the pause failed, or `serve` is down, which a stage such as `flow` starts again) and goes on. The marker stays while the lab is not resumed and goes after a resume or a stage that went through, so "rerun goes on from where it stopped" still holds
 (the `recover` stage's own `resume` is only for its usage pause, case 3). A lab that is paused already when a stage fails (the owner's pause, the usage rule's or the stall rule's) keeps that pause and its cause: the marker says `paused: false`. With `--alert-private <the test lab's private folder>` the driver also posts one message to that lab's `secrets/slack_webhook`:
 `[rehearsal] <stage> FAILED: <first line of the error>; the lab is paused; it is cleaned up at <time> UTC unless a stage is run again.` The text holds only the stage, the first line of the error after `show`
 (replaced by a pointer to the marker if it names a hidden run) and the deadline. A failed post is printed and never hides the stage's own failure. Without the flag nothing is posted, and the instance itself still never pings (`validate_instance`).
 Every stage after `prepare` starts a lease if none runs: one detached process (`setsid`; its pid is in `driver/lease.pid`) that sleeps until the time in `driver/deadline.json`, then runs `cleanup` without `--remove-root`. The deadline is 3 hours after the
 newest stage began and moves to 3 hours after each wait of a stage that succeeded, so the lease ends only a lab that makes no progress (the file is written atomically). The lease reads it again at every look (once a minute; a file it cannot read is tried again at the next look),
-and it stops, doing nothing, when `cleanup` has ended it or the lab's folder is gone. `cleanup` reads the lease's pid before it removes anything and ends the lease process.
+and it stops, doing nothing, when `cleanup` has ended it or the lab's folder is gone. It cleans up only if `lease.pid` names it, so a lease started by hand with a passed deadline does nothing. `cleanup` reads the lease's pid before it removes anything and ends the lease process.
 
 **Stopping early.** `run cleanup` at any time ends everything of the rehearsal and nothing else. It never uses `pkill`,
 `scancel -u`, `podman-hpc rm -a` or `tmux kill-server`.

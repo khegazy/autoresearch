@@ -1088,15 +1088,16 @@ def planted_failures(ctx: Ctx) -> list[str]:
     planted run's recorded overrides begin with its case's overrides (``hidden/<case_set>/cases.yaml``) followed by its method's
     (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
     a run on the wrong case could also score better than expected. Nothing of the event's data (method, score, bounds) or of the files is
-    returned: only the rule.
+    returned: only the rule. A file that cannot be read raises :class:`StageError` with the kind of the fault (the exception's ``kind``,
+    which holds no name, or its class), never its text, which may quote a method, a case or a line of the file; no other read here
+    can raise a text that holds hidden material (the events, the run records and ``lab.yaml`` raise only their key or position).
     """
     steps = lambda folder: raw(folder)["evaluation"]["noise_run"]["steps"]  # noqa: E731
     failed = events(ctx, "planted.failed")
-    methods = (
-        read_planted_methods(ctx.private, raw(ctx.private)["project"]["case_set"])
-        if failed
-        else {}
-    )
+    try:  # a fault names methods and cases (a hidden event) or quotes the file: only the kind of fault goes on
+        methods = read_planted_methods(ctx.private, raw(ctx.private)["project"]["case_set"]) if failed else {}  # fmt: skip
+    except Exception as error:
+        raise StageError(f"planted.yaml or the case set cannot be read: {getattr(error, 'kind', type(error).__name__)}") from None  # fmt: skip
     made = {run["trial"]: run.get("overrides", []) for run in runs(ctx)}
     rules = []
     for event in failed:
@@ -1319,6 +1320,7 @@ def lease(ctx: Ctx) -> None:
         ctx.root / "driver" / "lease.pid",
         ctx.root / "driver" / "deadline.json",
     )
+    ours = lambda: pid.exists() and pid.read_text().strip() == str(os.getpid())  # noqa: E731
     while True:
         if not (ctx.private.is_dir() and deadline.exists()):
             return print("lease: the lab is gone; stopping", flush=True)
@@ -1338,8 +1340,12 @@ def lease(ctx: Ctx) -> None:
         if left <= 0:
             break
         time.sleep(min(left, LEASE_POLL_S))
-        if not pid.exists() or pid.read_text().strip() != str(os.getpid()):
+        if not ours():
             return print("lease: ended by cleanup; stopping", flush=True)
+    if not ours():  # one started by hand, or one whose pid file was never written, must not clean up at once
+        return print(
+            "lease: lease.pid does not name this process; stopping", flush=True
+        )
     print("lease: the deadline passed; running cleanup", flush=True)
     cleanup(ctx)
 
@@ -1503,6 +1509,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--private-scenarios belongs to `prepare --phase 2`")
     ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root, alert_private=args.alert_private and args.alert_private.resolve(), phase=args.phase, private_scenarios=args.private_scenarios and args.private_scenarios.resolve())  # fmt: skip
     stage, before = args.stage, PREDECESSOR.get(args.stage)
+    failed = ctx.root / "driver" / f"{stage}.failed.json"
     try:
         if (ctx.private / "lab.yaml").exists() and stage not in ("prepare", "cleanup"):
             ctx.phase = raw(ctx.private)["lab"].get(
@@ -1525,18 +1532,16 @@ def main(argv: list[str] | None = None) -> None:
                 ctx
             ):  # the dead-man's switch before the stage: a failed stage must not leave a lab with no end
                 launch_lease(ctx)
-            if (
-                failed := ctx.root / "driver" / f"{stage}.failed.json"
-            ).exists():  # a rerun after a failure
+            if failed.exists():  # a rerun after a failure
                 if json.loads(failed.read_text()).get("paused") and serve_record(
                     ctx, required=False
                 ):
                     lab_cli(
                         ctx, "resume"
                     )  # the driver's own pause, and a lab manager to end it
-                else:
+                    failed.unlink()
+                else:  # the marker stays, so that a later rerun still knows the pause is the driver's
                     print(f"rerun of {stage}: not resuming, because the failed run did not pause the lab itself or no lab manager runs now; the stage goes on from the records")  # fmt: skip
-                failed.unlink()
     except (
         StageError,
         LockHeld,
@@ -1552,6 +1557,10 @@ def main(argv: list[str] | None = None) -> None:
         info = STAGES[stage](ctx) or {}
         if stage not in ("cleanup", "lease"):
             marker(ctx, stage, **info)
+            if not ctx.dry_run:
+                failed.unlink(
+                    missing_ok=True
+                )  # the rerun went through: the marker is no longer needed
     except BaseException as error:  # a StageError, any other error, Ctrl-C or SIGTERM
         if stage not in (*NO_LEASE_STAGES, "start") and not ctx.dry_run:
             abort(ctx, stage, error)

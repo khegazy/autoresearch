@@ -582,6 +582,8 @@ class Control:
         The id of a request in which the postdoc holds a student, or ``""`` (:meth:`~autoresearch.lab_view.LabView.held`), :meth:`idle`.
     over_limit : Callable[[str], str | None]
         Why a checker must stop, ``limit_reached`` or ``budget_review``, or ``None`` (:meth:`~autoresearch.checkers.Checkers.over_limit`), :meth:`end_checkers`.
+    checking : Callable[[str], bool]
+        Whether a checker has an open assignment (one made and no record written yet): only such a checker is at work for the stall clock (:meth:`idle`).
 
     Attributes
     ----------
@@ -606,8 +608,9 @@ class Control:
         held: Callable[[str], str] = lambda student: "",
         evaluating: Callable[[str], bool] = lambda student: False,
         over_limit: Callable[[str], str | None] = lambda agent: None,
+        checking: Callable[[str], bool] = lambda agent: True,
     ) -> None:
-        self.over_limit = over_limit
+        self.over_limit, self.checking = over_limit, checking
         self._ending: set[str] = set()  # checkers :meth:`end_checkers` is stopping now
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
@@ -643,7 +646,11 @@ class Control:
         self._stall = (
             -1.0,
             0.0,
-        )  # the start of the last stall spell that raised ``lab.stalled``, and when its first one went out (L2)
+            0.0,
+        )  # the start of the last stall spell that raised ``lab.stalled``, when its first one went out and when its last one did (L2)
+        self._guard_logged: dict[
+            str, float
+        ] = {}  # when a failed check of ``idle`` (``in_flight``, a checker's limit) was last logged: once an hour each
         self._pause_at: float | None = (
             None  # when the lab pauses itself if nothing changes (``_stall_check``), for the idle pings' text
         )
@@ -1551,9 +1558,13 @@ class Control:
         # A checker that works inside its assignment is work too (three 90-minute reviews in a row on 24 Dec 2026 ran while the lab was
         # called idle); ``over_limit`` ends it at its own ``max_minutes``, so a hung checker cannot hold the clock off for ever (D-160).
         # After the students: a failure here must not silence ``agent.idle``.
-        if self.in_flight() or any(r.state == "running" and role_of(a) in CHECKER_ROLES and not self.over_limit(a) for a, r in records.items()):  # fmt: skip
+        # A check that fails counts as no work, so that the pings still go out; the failure is logged (once an hour for each).
+        if self._guarded(now, "in_flight", self.in_flight) or any(r.state == "running" and role_of(a) in CHECKER_ROLES and self._guarded(now, a, lambda a=a: self.checking(a) and not self.over_limit(a)) for a, r in records.items()):  # fmt: skip
             self._busy_at = now
         self._running_since = {a: self._running_since.get(a, now) for a in active}
+        self._stall_check(
+            now, list(active)
+        )  # first: its pause time is this cycle's, for the text below
         # A spell is new only when it starts later than the last one reported: a student that stops running must not start one
         since = max([self._busy_at, *active.values()])
         pause_hours = config.stall_pause_hours
@@ -1571,7 +1582,20 @@ class Control:
             self._lab_idle_reported, self._idle_sent["lab"] = since, now
             idle_for = f"{config.lab_idle_minutes:g} minutes: no trial or evaluation is in flight and no student has had a turn" if new else f"{(now - since) / 3600:.1f} hours (reminded every {config.idle_repeat_minutes:g} minutes); {ends}"  # fmt: skip
             emit(self.events, "lab.idle", "lab", f"the lab has been idle for {idle_for}", data={})  # fmt: skip
-        self._stall_check(now, list(active))
+
+    def _guarded(self, now: float, key: str, check: Callable[[], object]) -> object:
+        """Return ``check()``, or ``None`` if it raises: the failure is logged with the class of the error (never its text), once an hour for each ``key``."""
+        try:
+            return check()
+        except Exception as error:
+            if now - self._guard_logged.get(key, -3600.0) >= 3600:
+                self._guard_logged[key] = now
+                logger.error(
+                    "idle: the check of %s failed (%s); counted as no work",
+                    key,
+                    type(error).__name__,
+                )
+            return None
 
     def _stall_since(
         self, now: float, running: list[str], *, fresh: bool = False
@@ -1610,16 +1634,27 @@ class Control:
             self._pause_at = None  # nothing runs, or something was in flight lately: the notebook is not read
             return
         since = self._stall_since(now, running)
+        repeat, half = (
+            config.idle_repeat_minutes * 60,
+            (pause_hours or STALL_PAUSE_HOURS) * 1800,
+        )
+        due = lambda start: (  # noqa: E731
+            now - start >= half
+            and (start != self._stall[0] or now - self._stall[2] >= repeat)
+        )
+        if due(
+            since
+        ):  # a warning goes out only on a reading of the notebook made now: the cached one may predate a checkpoint
+            since = self._stall_since(now, running, fresh=True)
         first = (
             self._stall[1] if self._stall[0] == since else now
         )  # when this spell's first ``lab.stalled`` went out
-        half = (pause_hours or STALL_PAUSE_HOURS) * 1800
         self._pause_at = (
             max(since + pause_hours * 3600, first + half) if pause_hours else None
         )
-        if now - since >= half and (since != self._stall[0] or now - self._idle_sent.get("stalled", 0.0) >= config.idle_repeat_minutes * 60):  # fmt: skip
+        if due(since):
             ends = f"the lab pauses in {max(self._pause_at - now, 0) / 3600:.1f} hours unless work starts" if pause_hours else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"  # fmt: skip
-            self._stall, self._idle_sent["stalled"] = (since, first), now
+            self._stall = (since, first, now)
             emit(self.events, "lab.stalled", "lab", f"nothing in flight and no student progress for {(now - since) / 3600:.1f} hours; {ends}", data={})  # fmt: skip
         if self._pause_at and now >= self._pause_at and self._stall[0] == since and self._stall_since(now, running, fresh=True) == since:  # fmt: skip
             self._busy_at = (

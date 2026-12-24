@@ -3020,3 +3020,36 @@ def test_a_checker_past_its_own_limit_no_longer_holds_the_stall_clock_off(lab):
     rig.control.idle()
     cycles(rig, 4.5)
     assert read_pause(rig.sessions.state) is not None
+
+
+def test_a_checker_with_no_open_assignment_is_no_work_and_a_failing_in_flight_is_no_work(
+    lab, caplog
+):
+    """D-160 review: ``checking`` says whether a checker has an open assignment; a failing ``in_flight`` is logged (the class, once an hour) and counted as nothing in flight."""
+    rig = make_control(lab, POSTDOC, S1, "reviewer-RV-001")
+    configure(rig, stall_pause_hours=4)
+    rig.control.checking = lambda agent: False
+    rig.control.idle()
+    cycles(rig, 2.5)
+    assert len(rig.events("lab.stalled")) == 1  # the idle reviewer holds nothing off
+
+    def broken():
+        raise OSError("the notebook says SECRET")
+
+    rig.control.in_flight = broken
+    with caplog.at_level("ERROR"):
+        cycles(rig, 3)
+    assert read_pause(rig.sessions.state) is not None  # not silenced, not held off
+    logged = [r.getMessage() for r in caplog.records if "in_flight" in r.getMessage()]
+    assert 1 <= len(logged) <= 3 and all(
+        "OSError" in m and "SECRET" not in m for m in logged
+    )
+
+
+def test_the_lab_idle_text_gives_this_cycles_pause_time(lab):
+    rig = make_control(lab, POSTDOC, S1)
+    configure(rig, stall_pause_hours=4)
+    rig.control.idle()
+    cycles(rig, 3)
+    last = rig.events("lab.idle")[-1]["summary"]
+    assert "idle for 2.5 hours" in last and "pauses in 1.5 hours" in last

@@ -1599,6 +1599,28 @@ def test_a_rerun_resumes_only_the_drivers_own_pause_and_only_with_a_lab_manager_
     )
 
 
+def test_a_rerun_with_serve_down_keeps_the_failed_marker_until_a_resume_or_a_success(
+    started, monkeypatch
+):
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: None)
+    with pytest.raises(SystemExit):
+        rr.main(
+            argv(started, "flow")
+        )  # serve is down: no resume, and the stage fails again
+    assert (
+        rr.marked(started.ctx, "flow.failed")["paused"] is True
+    )  # D-160 review: still the driver's pause
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: {"pid": 1})
+    stage_that(monkeypatch, "flow", lambda ctx: None)
+    rr.main(argv(started, "flow"))
+    assert started.lab_commands[-1] == ("resume",) and not rr.marked(
+        started.ctx, "flow.failed"
+    )
+
+
 def test_a_failed_stage_leaves_a_pause_that_is_there_already_and_a_rerun_does_not_end_it(
     started, monkeypatch, capsys
 ):
@@ -1784,18 +1806,44 @@ def test_the_lease_stops_without_cleaning_up_when_it_was_ended_or_the_lab_is_gon
     folder = ctx.root / "driver"
     (folder / "deadline.json").write_text(json.dumps({"deadline": time.time() + 3600}))
     (folder / "lease.pid").write_text(f"{os.getpid()}\n")
-    monkeypatch.setattr(rr, "LEASE_POLL_S", 0.05)
     monkeypatch.setattr(rr, "cleanup", lambda c: called.append(1))
-    if how == "pid file removed":
-        threading.Timer(0.1, lambda: (folder / "lease.pid").unlink()).start()
-    elif how == "pid file names another process":
-        threading.Timer(0.1, lambda: (folder / "lease.pid").write_text("1\n")).start()
+    change = {
+        "pid file removed": lambda: (folder / "lease.pid").unlink(),
+        "pid file names another process": lambda: (folder / "lease.pid").write_text(
+            "1\n"
+        ),
+    }.get(how)
+    now = [1000.0]
+
+    def sleep(
+        seconds,
+    ):  # the change happens while the lease sleeps; no clock of the machine is involved
+        now[0] += seconds
+        change()
+
+    if change:
+        monkeypatch.setattr(rr, "time", types.SimpleNamespace(time=lambda: now[0], sleep=sleep, strftime=time.strftime, gmtime=time.gmtime, monotonic=time.monotonic))  # fmt: skip
+        (folder / "deadline.json").write_text(json.dumps({"deadline": 1000.0 + 3600}))
     elif how == "lab folder gone":
         shutil.rmtree(ctx.private)
     else:
         (folder / "deadline.json").unlink()
     rr.lease(ctx)
     assert called == [] and "stopping" in capsys.readouterr().out
+
+
+def test_a_lease_run_by_hand_with_a_passed_deadline_does_not_clean_up_at_once(
+    started, monkeypatch, capsys
+):
+    ctx, called = started.ctx, []
+    ctx.state.mkdir(parents=True, exist_ok=True)
+    folder = ctx.root / "driver"
+    (folder / "deadline.json").write_text(json.dumps({"deadline": 1.0}))
+    monkeypatch.setattr(rr, "cleanup", lambda c: called.append(1))
+    rr.lease(ctx)  # no lease.pid
+    (folder / "lease.pid").write_text("1\n")
+    rr.lease(ctx)  # a pid file of another process
+    assert called == [] and "does not name this process" in capsys.readouterr().out
 
 
 def test_cleanup_ends_the_lease_process_and_removes_its_pid_file(prepared):
