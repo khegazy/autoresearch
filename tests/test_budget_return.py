@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from autoresearch.durable import read_jsonl
+from autoresearch.flow_tools import FlowTools
 from autoresearch.records import Problem, read_decisions
 from autoresearch.submission import SubmitTrial
 
@@ -77,3 +78,25 @@ def test_a_share_is_kept_while_the_replaced_student_is_winding_down(tmp_path):
         "node_hours_milli": 0,
         "trials": 0,
     }
+
+
+def test_a_settled_share_is_not_counted_again_at_each_step_and_is_found_again_after_a_restart(tmp_path, monkeypatch):  # fmt: skip
+    lab = replaced_with_a_trial_in_flight(tmp_path)
+    end_job(lab, "e1")
+    for _ in range(5):
+        lab.sub.step()
+    counted = []
+    real = lab.sub.spent
+    monkeypatch.setattr(lab.sub, "spent", lambda **where: counted.append(where) or real(**where))  # fmt: skip
+    lab.flow.step()  # lowers the share
+    lab.flow.step()  # finds the lowered share at what was spent
+    assert len(counted) == 2
+    for _ in range(3):
+        lab.flow.step()
+    assert len(counted) == 2, "a settled share is counted again"
+    restarted = FlowTools(lab.sub, lab.tools, lab.view, lab.flow.messenger)
+    restarted.step()  # memory is gone: counted once more, nothing changes
+    restarted.step()
+    assert len(counted) == 3
+    assert lab.sub.allocations(PROBLEM)[STUDENT] == {"problem": PROBLEM, "node_hours_milli": 17, "trials": 1}  # fmt: skip
+    assert len([d for d in read_decisions(lab.sub.decisions.path) if d.by == "lab_manager" and d.target == STUDENT]) == 1  # fmt: skip
