@@ -211,6 +211,7 @@ class ScriptedAgent(BaseModel):
         ValueError
             If it fails any of these. The text names the file: it is for the owner, never for an event.
         """
+        # no root: a scripted role file lies outside the private repository, in a folder of its own (the rehearsal's ``<root>/scripted``)
         check_private(self.role_file.parent, folder=True)
         check_private(self.role_file)
         real = self.role_file.resolve()
@@ -1019,8 +1020,8 @@ class Sessions:
                 )  # the console and relay sockets are made here
                 (work / "inbox").mkdir(mode=0o700, exist_ok=True)
                 mounts = {"/lab/notebook": self.mounts["/lab/notebook"], "/run/lab/standin": self.sockets / "standin", "/lab/inbox": work / "inbox"}  # fmt: skip
-                # root: ``Sessions`` holds no private path; the file is ``<private>/secrets/standin_console_password`` (``console.draw_standin_password``), so two parents up is the private repository
-                secret = {"STANDIN_CONSOLE_PASSWORD": check_private(self.standin_password, root=self.standin_password.parent.parent).read_text().strip()}  # fmt: skip
+                # root: the lab's private repository, the parent of ``state`` (``<private>/state``); the file is ``<private>/secrets/standin_console_password`` (``console.draw_standin_password``)
+                secret = {"STANDIN_CONSOLE_PASSWORD": check_private(self.standin_password, root=self.state.parent).read_text().strip()}  # fmt: skip
             else:
                 mounts, secret = (
                     self.mounts,

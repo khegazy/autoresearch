@@ -219,9 +219,10 @@ def test_an_idle_agent_whose_lab_tools_did_not_start_is_started_again(lab, one, 
 
 
 @pytest.fixture
-def standin(lab, tmp_path):
+def standin(lab):
     """The stand-in started with its fake Claude: ``(rig, home, inbox)``."""
-    password = tmp_path / "standin_password"
+    password = lab.private / "secrets" / "standin_console_password"
+    password.parent.mkdir(mode=0o700, exist_ok=True)
     password.write_text("x")
     password.chmod(0o600)
     (lab.root / "roles" / "standin.md").write_text("role")

@@ -13,6 +13,7 @@ import pytest
 from autoresearch.agent import (
     MCP_TIMEOUT_MS,
     agent_run_command,
+    check_private,
     write_env_file,
     write_first_run_state,
     write_managed_settings,
@@ -390,3 +391,22 @@ def test_the_tool_servers_start_limit_is_shorter_than_the_idle_wait():
     """A slow but healthy tool server lists its tools before its agent counts as idle, so ``Control.wake`` never restarts
     a session whose tools are still starting (D-112): Claude Code's limit must stay below ``IDLE_SECONDS``."""
     assert MCP_TIMEOUT_MS / 1000 < IDLE_SECONDS
+
+
+def test_check_private_with_a_root_refuses_a_file_outside_it_and_a_link_between(
+    tmp_path,
+):
+    """The contract of ``root``: the file lies under it, and every folder from it down is a real folder."""
+    root, other = tmp_path / "private", tmp_path / "other"
+    for folder in (root / "secrets", other):
+        folder.mkdir(parents=True, mode=0o700)
+    inside, outside = root / "secrets" / "key", other / "key"
+    for path in (inside, outside):
+        path.write_text("x")
+        path.chmod(0o600)
+    assert check_private(inside, root=root) == inside
+    with pytest.raises(ValueError, match="not inside"):
+        check_private(outside, root=root)
+    (root / "linked").symlink_to(other)
+    with pytest.raises(ValueError, match="real folder"):
+        check_private(root / "linked" / "key", root=root)
