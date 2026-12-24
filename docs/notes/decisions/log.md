@@ -3417,6 +3417,18 @@ throw-away branch was deleted, and the repository's `main` is protected. Two fau
 at its start, in the rig's private folder, before the test pointed it at the real ones (placeholders now stand there), and the test
 left its HTTP client open. *Reverse if:* never; rerun it when `pulls.py` changes how it calls GitHub.
 
+**D-159. Slack pings work, and agent text goes as plain text (the lead, 24 Dec 2026).** The owner made an incoming webhook
+and saved it in the test lab's `secrets/slack_webhook`; the test lab now sends the owner's normal pings to Slack and urgent ones
+to Slack and email. Two messages were posted through the real webhook with `slack_payload`: one held a bare `https://` address,
+the other an `@here` passed through `show(..., "slack")`. Slack answered HTTP 200 `ok` to both, and the owner saw both as plain
+text, with no link, no preview card and no mention. That meets the condition of Q-PING-1 (the owner's option (a)), so
+`pings.slack_code_spans` is `false`, its default in code, and the specification now says so. Slack's documentation had suggested
+a bare address would become a link (`records.qmd` Section 7); it did not. The setup guide (step 13) now gives the Slack-side
+steps, including Slack's newer **Pick features** path. Two traps met: Slack offered to set up a coding agent and a Bolt project,
+which the lab does not need, and the saved file came out mode 660, which the lab refuses, so the guide says to check for 600.
+*Reverse if:* a Slack change makes links or mentions of agent text; then set `slack_code_spans: true`. Not tested: `@channel`
+and named mentions.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
