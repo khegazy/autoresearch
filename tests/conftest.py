@@ -14,11 +14,15 @@ import contextlib
 import gc
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import weakref
 from pathlib import Path
 
 import autoresearch.rread as rread
@@ -32,10 +36,16 @@ from helpers import (
     ADMIN,
     FAKES,
     GIT_IDENTITY,
+    SUBREAPER,
     THE_LAB_PYTHON,
     build_lab,
-    processes_under,
+    child_subreaper,
+    descendants,
 )
+
+INFRASTRUCTURE = re.compile(
+    r"multiprocessing\.(resource_tracker|forkserver)"
+)  # Python's helpers of this worker, not a test's
 
 
 @pytest.fixture(autouse=True)
@@ -67,19 +77,73 @@ def fake_rread_child(request, monkeypatch):
         child.close()
 
 
+def pytest_report_header():
+    """Say at the top of the run when the leftover-process check cannot run (the run is not on Linux)."""
+    return (
+        None
+        if SUBREAPER
+        else "no leftover-process check: it needs Linux (prctl PR_SET_CHILD_SUBREAPER and /proc)"
+    )
+
+
 @pytest.fixture(scope="session", autouse=True)
-def no_process_outlives_the_tests(tmp_path_factory):
+def no_process_outlives_the_tests():
     """Fail the run (this worker's, under xdist) if a process that a test started is still alive at the end; kill it first.
 
-    Such a process is found by ``processes_under`` this run's temporary folder. The ``lab`` fixture
-    ends its own fakes after each test, so what is left here is a test's helper that nothing ended.
+    The worker becomes a child subreaper (``prctl(PR_SET_CHILD_SUBREAPER)``, Linux; ``man 2 prctl``), so every process
+    a test started, however deeply and however its command line reads (``/tmp/ar-t*`` sockets only, an ``rread`` child),
+    is a descendant of the worker even after its parent ended; ``descendants`` lists them at the end. The ``lab`` fixture
+    ends its own fakes after each test, so what is left here is a test's helper that nothing ended. Python's own helper
+    processes of this worker (``INFRASTRUCTURE``) are not a test's, and only a process found here is killed.
+
+    Adopted orphans that end stay zombies until their (now) parent waits, and a test that polls ``os.kill(pid, 0)`` or a
+    fake's ``alive`` would see them as alive: a thread of this fixture waits for them every 10 ms. A zombie that is a
+    ``subprocess.Popen`` child of this worker is left to its ``Popen``: its return code is the owner's to read, and a test
+    may keep it a zombie on purpose.
     """
-    yield
-    left = processes_under(tmp_path_factory.getbasetemp())
-    for pid, _ in left:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-    assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:200]}" for pid, line in left)  # fmt: skip
+    if not SUBREAPER:
+        yield
+        return
+    child_subreaper(True)
+    popens: weakref.WeakValueDictionary[int, subprocess.Popen] = (
+        weakref.WeakValueDictionary()
+    )
+    popen_init, stop = subprocess.Popen.__init__, threading.Event()
+
+    def tracked_init(self, *args, **kwargs):
+        popen_init(self, *args, **kwargs)
+        popens[self.pid] = self
+
+    def reap():
+        while not stop.wait(0.01):
+            with contextlib.suppress(ChildProcessError):  # no child at all
+                if zombie := os.waitid(
+                    os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT
+                ):
+                    popen = popens.get(zombie.si_pid)
+                    if (
+                        popen is None or popen.returncode is not None
+                    ):  # not a ``Popen`` child (or its pid is reused)
+                        os.waitpid(zombie.si_pid, os.WNOHANG)
+
+    reaper = threading.Thread(target=reap, daemon=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(subprocess.Popen, "__init__", tracked_init)
+        reaper.start()
+        yield
+    stop.set()
+    reaper.join()
+    left: dict[int, str] = {}
+    for _ in range(3):  # a killed process's own children are adopted too: look again
+        found = {pid: line for pid, (state, line) in descendants().items() if state != "Z" and not INFRASTRUCTURE.search(line)}  # fmt: skip
+        if not found:
+            break
+        left |= found
+        for pid in found:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.1)
+    assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left.items())  # fmt: skip
 
 
 def write_fake(folder: Path, name: str, source: str) -> None:

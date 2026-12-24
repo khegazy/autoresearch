@@ -1114,12 +1114,15 @@ def test_a_killed_serve_leaves_no_lifecycle_lock_after_the_lab_files_are_written
 
 
 def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
-    from helpers import gone
+    from helpers import child_subreaper, gone
 
     lab = make_lab(tmp_path)
     argv = [sys.executable, "-I", "-c", "import time; time.sleep(300)"]
     monkeypatched = rread.CHILD
     rread.CHILD = argv
+    child_subreaper(
+        False
+    )  # conftest.py made this worker adopt orphans; the lab looks for those of process 1
     try:
         orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in argv) + " >/dev/null 2>&1 </dev/null & echo $!"], stdout=subprocess.PIPE, text=True)  # fmt: skip
         pid = int(orphan.communicate()[0])
@@ -1143,6 +1146,7 @@ def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
         wait_for(lambda: gone(pid), "the orphaned child to end", 10)
         assert live.poll() is None
     finally:
+        child_subreaper(True)
         rread.CHILD = monkeypatched
         live.kill()
         live.wait()

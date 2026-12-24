@@ -8,6 +8,7 @@ the tree (this folder's and ``scorer/``'s), pytest imports both under the module
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import importlib.util
 import json
 import os
@@ -107,6 +108,52 @@ def processes_under(folder: Path) -> list[tuple[int, str]]:
             any(key in word for word in words) or (cwd + b"/").startswith(key)
         ):
             found.append((int(entry.name), b" ".join(words).decode(errors="replace")))
+    return found
+
+
+SUBREAPER = (
+    sys.platform == "linux"
+)  # ``child_subreaper`` and ``descendants`` need Linux (``prctl``, ``/proc``)
+
+
+def child_subreaper(on: bool) -> None:
+    """Make this process a child subreaper or not (``prctl(PR_SET_CHILD_SUBREAPER)``, ``man 2 prctl``): an orphaned descendant is then adopted by it, not by process 1.
+
+    ``conftest.no_process_outlives_the_tests`` turns it on for the whole run; a test that needs an orphan to go to process 1 turns it off and back on.
+    """
+    if ctypes.CDLL(None, use_errno=True).prctl(
+        36, int(on), 0, 0, 0
+    ):  # 36: PR_SET_CHILD_SUBREAPER, linux/prctl.h
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER) failed")
+
+
+def descendants() -> dict[int, tuple[str, str]]:
+    """``{pid: (state, command line)}`` of every process that descends from this one, read from ``/proc/<pid>/stat`` (Linux).
+
+    Once this process is a child subreaper (``conftest.py``), an orphaned descendant, however far it was
+    started and whatever its command line names, is adopted by it and so is found here. ``state`` is the
+    letter of ``/proc/<pid>/stat`` (``Z``: a zombie, which has ended and has no command line).
+    """
+    children: dict[int, list[int]] = {}
+    seen: dict[int, tuple[str, str]] = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:  # a process that has just ended, or another user's (its stat is readable, its command line may not be)
+            state, parent = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:2]
+            line = (
+                (entry / "cmdline")
+                .read_bytes()
+                .replace(b"\0", b" ")
+                .decode(errors="replace")
+            )
+        except OSError:
+            continue
+        children.setdefault(int(parent), []).append(int(entry.name))
+        seen[int(entry.name)] = (state, line.strip())
+    found, todo = {}, [os.getpid()]
+    while todo:
+        for pid in children.get(todo.pop(), []):
+            found[pid] = seen[pid]
+            todo.append(pid)
     return found
 
 
