@@ -88,7 +88,7 @@ MISSING = object()
 NO_MESSAGES = (
     "reviewer",
     "investigator",
-)  # roles whose proxy routes hold no ``MESSAGES`` (``autoresearch.proxy.ROLE_SETS``): a read is a 403
+)  # roles whose proxy routes hold no ``MESSAGES`` (``autoresearch.proxy.ROLE_SETS``): a read is a 403. The lab's wind-down reaches a real reviewer or investigator through ``/wait``, which these programs do not call, so they never answer a wind-down: that matters only on an owner stop, a usage limit or a restart.
 TICK_S = 30  # between the news, wind-down and usage checks of an agent that is parked or waiting
 RETRY_S, PATIENCE_S = (
     10,

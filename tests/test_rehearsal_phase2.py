@@ -103,6 +103,18 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True, env={**os.environ, **GIT_IDENTITY}).stdout.strip()  # fmt: skip
 
 
+def fake_messages(role: str, method: str, path: str) -> dict:
+    """What the proxy does with a message route: ``MESSAGES`` in a role's set allows every method, ``MESSAGES:read`` only GET, no entry none (a 403 naming the method used)."""
+    modes = [
+        entry.partition(":")[2]
+        for entry in ROLE_SETS[role]
+        if entry.startswith("MESSAGES")
+    ]
+    if not modes or (modes == ["read"] and method != "GET"):
+        raise RuntimeError(f"the lab answered 403: route: {method} {path} is not allowed for role {role}")  # fmt: skip
+    return {"messages": []}
+
+
 class Chain2(Chain):
     """The chain of ``test_rehearsal`` over a lab of phase 2 with checkers, a library and a project in git; ``fixture`` is conftest's ``lab``."""
 
@@ -238,9 +250,7 @@ class Chain2(Chain):
 
         def request(method, path, body=None):
             if path.startswith("/api/v1/messages"):
-                if not any(r.startswith("MESSAGES") for r in ROLE_SETS[role_of(who)]):
-                    raise RuntimeError(f"the lab answered 403: route: GET {path} is not allowed for role {role_of(who)}")  # fmt: skip
-                return {"messages": []}
+                return fake_messages(role_of(who), method, path)
             status, answer = self.lab.route(proxy, method, path, body)
             if status != 200:
                 raise RuntimeError(f"the lab answered {status}")
@@ -442,6 +452,23 @@ def agent_trial_events(chain):
         for n, e in enumerate(read_jsonl(chain.lab.events.path))
         if e["event"] == "trial.state" and runs[e["subject"]].kind == "agent"
     ]
+
+
+def test_the_fake_message_route_refuses_what_the_proxy_refuses():
+    assert fake_messages("postdoc", "POST", "/api/v1/messages") == {"messages": []}
+    assert fake_messages("skeptic", "GET", "/api/v1/messages?limit=20") == {
+        "messages": []
+    }
+    for role, method in (
+        ("skeptic", "POST"),
+        ("reviewer", "GET"),
+        ("investigator", "GET"),
+    ):
+        with pytest.raises(
+            RuntimeError,
+            match=rf"403: route: {method} /api/v1/messages is not allowed for role {role}",
+        ):
+            fake_messages(role, method, "/api/v1/messages")
 
 
 SITE_ONLY = (
