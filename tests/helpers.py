@@ -304,8 +304,11 @@ class Lab:
         folder = self.podman / "fake_podman" / "containers"
         names = []
         for file in sorted(folder.glob("*.json")) if folder.exists() else []:
-            if not gone(json.loads(file.read_text())["pid"]):
-                names.append(file.stem)
+            with contextlib.suppress(
+                FileNotFoundError
+            ):  # a container that ended (``--rm``) since the listing
+                if not gone(json.loads(file.read_text())["pid"]):
+                    names.append(file.stem)
         return names
 
     def container(self, name: str) -> dict:
