@@ -402,12 +402,24 @@ alert. Without a `pings` section nothing is sent, and the console still shows wh
 ::: {.callout-note collapse="true" title="Exact steps"}
 1. For email, keep the `mail` block in the site file (step 5), and list `email` in `pings.audiences` of `lab.yaml`.
    The example does this.
-2. For Slack, make an incoming webhook in Slack, then save its address, which must start with `https://`.
-   ```bash
-   (umask 077; cat > ~/projects/autoresearch/private/<lab>/secrets/slack_webhook)
-   ```
-   Paste the address, press Enter, then press Ctrl-D. Then set `pings.slack: true` in `lab.yaml` and list `slack`
-   in the audiences, for example `owner: {normal: [slack], urgent: [slack, email]}`.
+2. For Slack, make an incoming webhook (Slack, "Sending messages using incoming webhooks",
+   <https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks>, read 24 Dec 2026).
+   1. Make the channel the pings should go to.
+   2. At <https://api.slack.com/apps>, click **Create New App**, choose **Pick features**, then **Continue**, and
+      give the app a name and your workspace. If Slack then offers to set up a coding agent or a Bolt project,
+      skip it: the lab needs only the webhook.
+   3. On the app's settings page (`https://api.slack.com/apps/<app id>/incoming-webhooks`), switch
+      **Activate Incoming Webhooks** on, click **Add New Webhook to Workspace**, pick the channel and click
+      **Authorize**. A workspace that restricts apps may need an admin's approval first.
+   4. Copy the address under **Webhook URLs for Your Workspace**. It starts with `https://hooks.slack.com/` and
+      holds a secret, so do not paste it anywhere else. Save it:
+      ```bash
+      (umask 077; cat > ~/projects/autoresearch/private/<lab>/secrets/slack_webhook)
+      ```
+      Paste the address, press Enter, then press Ctrl-D. `stat -c %a` on the file must print `600`; if it does
+      not, run `chmod 600` on it.
+   5. Set `pings.slack: true` in `lab.yaml` and list `slack` in the audiences, for example
+      `owner: {normal: [slack], urgent: [slack, email]}`.
 3. The lab refuses to start if a listed channel is not set up, or if `mail.owner` is not a well-formed address.
 4. Commit `lab.yaml` again. Pings arrive in batches, by default every 15 minutes (`pings.batch_minutes`).
 

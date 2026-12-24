@@ -1124,6 +1124,8 @@ what is the old cap?")
   was tested.
 - **Your answer (14 Dec 2026, verbatim):** "Option a"
 - **Recorded as:** `pings.slack_code_spans` = `true` until a test with your real webhook shows `parse: none` is honoured.
+- **Outcome (24 Dec 2026):** the test passed with the owner's real webhook: a bare address and an `@here` stayed
+  plain text with no preview (D-159). The setting is now `false`, its default in code.
 
 ## Q-BACKUP-1. Should the nightly backups also be copied off Perlmutter?
 
