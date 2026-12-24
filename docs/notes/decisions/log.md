@@ -3502,14 +3502,17 @@ owner can write (the lead, 24 Dec 2026; batch 3, tools).** *What:* `acceptance.b
 the noise pairs the rule could judge, with the number judged and the number skipped, and a null rate when none could
 be judged; `what_if` shows each boundary rate as `{rate, comparisons, untestable_pairs}` and adds `not_computed` when
 pairs were skipped and none judged (with `acceptance.seeds: 2` and tied test noise, every pair can be untestable, and the
-call used to refuse). `acceptance_test` still raises `NoSeedVariationError`: that is the acceptance rule. `paths.backup_dir`
-is resolved once when `lab.yaml` is loaded, and `backup`, `restore`, `start` and the self-check require the folder that
-holds it to be the owner's and not group- or world-writable (`check_private(..., private_parent=True)`), because anyone
-who can write that folder can put a backup folder of their own in place of the owner's. `restore` checks each copied
-file's SHA-256 against the manifest before it replaces anything. The env-file and W&B scratch checks now pass a root.
+call used to refuse). `acceptance_test` still raises `NoSeedVariationError`: that is the acceptance rule. The parent folders
+of `paths.backup_dir` are resolved once when `lab.yaml` is loaded (the backup folder itself must still not be a link),
+and `backup`, `restore`, `start` and the self-check require the folder that holds it to be the owner's and not group- or
+world-writable, unless it has the sticky bit and belongs to the owner or root (`check_private(..., private_parent=True)`),
+because anyone who can rename entries in that folder can put a backup folder of their own in place of the owner's.
+`restore` copies every file into a staging folder and checks its SHA-256 against the manifest before anything in the lab
+changes. The env-file and W&B scratch checks now pass a root.
 *Why:* an automated security review and an adversarial review of the first version, which tested only that the parent
 was not a link: that refused a `$HOME/...` path (home is a link on Perlmutter) and missed the writable parent. Reviewed
-adversarially (no high or medium findings in the first version; the three low ones and the security finding are fixed).
+adversarially twice (first no high or medium findings, then 1 medium and 3 low on the fix round; all fixed, with the
+automated security finding).
 *Not covered:* a group-writable folder two levels up. *Reverse if:* a site where the owner's backup parent must be
 group-writable; then document the risk and make the parent rule a setting.
 
