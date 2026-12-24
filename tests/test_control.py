@@ -2778,11 +2778,19 @@ def test_the_repeat_interval_is_a_setting(two):
     assert len(two.events("lab.idle")) == 2
 
 
+def cycles(rig, hours, *, step=0.5):
+    """Advance the rig's clock by ``hours`` in steps of ``step`` hours, calling ``idle`` after each (the lab calls it every 30 seconds)."""
+    for _ in range(round(hours / step)):
+        rig.clock.advance(step * HOUR)
+        rig.control.idle()
+
+
 def test_a_stalled_lab_raises_lab_stalled_at_half_the_time_and_pauses_at_the_whole_time(
     two,
 ):
     """L2: nothing in flight and no student progress for ``stall_pause_hours``: urgent ``lab.stalled`` at half, ``pause`` (cause ``stalled``) at the whole time."""
     configure(two, stall_pause_hours=4)
+    two.control.idle()  # the lab sees the students running
     two.clock.advance(2 * HOUR - 60)
     two.control.idle()
     assert not two.events("lab.stalled")
@@ -2803,75 +2811,75 @@ def test_a_stalled_lab_raises_lab_stalled_at_half_the_time_and_pauses_at_the_who
         "stalled",
     )
     assert two.events("lab.paused")[-1]["data"]["cause"] == "stalled"
-    assert len(two.events("lab.stalled")) == 1
 
 
-def test_a_lab_with_stall_pause_hours_null_warns_at_two_hours_and_never_pauses(two):
-    two.clock.advance(2 * HOUR + 60)
+def test_a_lab_with_stall_pause_hours_null_warns_at_two_hours_repeats_and_never_pauses(
+    two,
+):
     two.control.idle()
+    cycles(two, 2.5)
     (stalled,) = two.events("lab.stalled")
     assert "does not pause itself" in stalled["summary"]
-    for _ in range(30):
-        two.clock.advance(HOUR)
-        two.control.idle()
-    assert read_pause(two.sessions.state) is None and states(two)[S1][0] == "running"
+    cycles(two, 30)
+    assert (
+        len(two.events("lab.stalled")) > 20 and read_pause(two.sessions.state) is None
+    )  # D-160 review: a busy but stuck lab is reminded every hour
+    assert states(two)[S1][0] == "running"
 
 
 def test_a_lab_with_work_in_flight_is_never_paused_by_the_stall_rule(two):
     configure(two, stall_pause_hours=4)
     busy = [True]
     two.control.in_flight = lambda: busy[0]
-    for _ in range(12):
-        two.clock.advance(HOUR)
-        two.control.idle()
+    cycles(two, 12)
     assert not two.events("lab.stalled") and read_pause(two.sessions.state) is None
     busy[0] = False  # the trial ended: the clock starts here, not hours back
     two.control.idle()
-    two.clock.advance(3 * HOUR)
-    two.control.idle()
+    cycles(two, 3.5)
     assert read_pause(two.sessions.state) is None
-    two.clock.advance(HOUR + 60)
-    two.control.idle()
+    cycles(two, 1)
     assert read_pause(two.sessions.state) is not None
 
 
 def test_a_students_progress_restarts_the_stall_clock(two):
     configure(two, stall_pause_hours=4)
-    two.clock.advance(3 * HOUR)
     two.control.idle()
+    cycles(two, 3)
     two.progress[S1] = two.clock.now  # a checkpoint
-    two.clock.advance(
-        3 * HOUR + 3540
-    )  # 59 minutes short of 4 hours since the checkpoint
-    two.control.idle()
-    assert read_pause(two.sessions.state) is None
-    two.clock.advance(120)
-    two.control.idle()
-    assert read_pause(two.sessions.state) is not None
+    waited = 0
+    while read_pause(two.sessions.state) is None and waited < 24:
+        cycles(two, 0.5)
+        waited += 1
+    assert (
+        8 <= waited <= 9
+    )  # 4 hours after the checkpoint (the warning at 2 hours comes first), not 1 hour after the start
 
 
 def test_a_resume_restarts_the_stall_clock_and_the_warning_can_come_again(two):
     configure(two, stall_pause_hours=4)
-    two.clock.advance(4 * HOUR + 60)
     two.control.idle()
+    cycles(two, 4.5)
     assert read_pause(two.sessions.state) is not None
+    warned = len(
+        two.events("lab.stalled")
+    )  # at 2, 3 and 4 hours: the warning repeats every hour
     two.control.resume()  # at once, before the next cycle looked at the pause: the old stall time must not count
     assert states(two)[S1][0] == "running"
     two.control.idle()
     two.control.idle()
     assert read_pause(two.sessions.state) is None
-    two.clock.advance(2 * HOUR + 60)
-    two.control.idle()
+    cycles(two, 2.5)
     assert (
-        len(two.events("lab.stalled")) == 2 and read_pause(two.sessions.state) is None
+        len(two.events("lab.stalled")) > warned
+        and read_pause(two.sessions.state) is None
     )
-    two.clock.advance(2 * HOUR)
-    two.control.idle()
+    cycles(two, 2)
     assert read_pause(two.sessions.state) is not None
 
 
 def test_a_pause_of_the_owner_that_ends_hours_later_does_not_count_as_a_stall(two):
     configure(two, stall_pause_hours=4)
+    two.control.idle()
     two.control.pause()
     two.clock.advance(10 * HOUR)
     two.control.idle()  # the cycle looks at a paused lab every 30 seconds
@@ -2995,3 +3003,20 @@ def test_a_failing_heartbeat_is_logged_once_an_hour_without_the_url_and_stops_no
         two.control.cycle()
     assert len([r for r in caplog.records if "heartbeat" in r.getMessage()]) == 2
     assert "SECRET-TOKEN" not in caplog.text
+
+
+def test_a_checker_past_its_own_limit_no_longer_holds_the_stall_clock_off(lab):
+    """D-160 review: a running reviewer is work for the stall clock, but only while ``over_limit`` (its ``max_minutes``) is None."""
+    rig = make_control(lab, POSTDOC, S1, "reviewer-RV-001")
+    configure(rig, stall_pause_hours=4)
+    limit = [None]
+    rig.control.over_limit = lambda agent: limit[0]
+    rig.control.idle()
+    cycles(rig, 6)
+    assert read_pause(rig.sessions.state) is None and not rig.events(
+        "lab.stalled"
+    )  # the reviewer works
+    limit[0] = "limit_reached"  # it hangs past its limit
+    rig.control.idle()
+    cycles(rig, 4.5)
+    assert read_pause(rig.sessions.state) is not None

@@ -52,7 +52,7 @@ import httpx
 import yaml
 from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name
 from autoresearch.backup import backup_roots, list_backups
-from autoresearch.control import Reading
+from autoresearch.control import Reading, read_pause
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.lab_manager import (
     PUBLIC_REPO,
@@ -324,6 +324,8 @@ def expect(
         try:
             if value := condition():
                 print(f"ok: {what}", flush=True)
+                if stop_on_failed:  # a wait that succeeded is progress: the lease's deadline moves on (not in the clean-up, which ends the lease)
+                    extend_lease(ctx)
                 return value
         except StageError as error:  # a command that fails now (a busy squeue) may work at the next look
             problem = error
@@ -875,8 +877,6 @@ def validate_instance(ctx: Ctx) -> None:
 def start(ctx: Ctx) -> dict:
     """Step 1: ``autoresearch start``, then the lock, the four containers, the restart event and the stand-in's materials."""
     validate_instance(ctx)
-    if not ctx.dry_run and not lease_pid(ctx):  # the dead-man's switch first: a failed start must not leave a lab with no end
-        launch_lease(ctx)
     if not serve_record(ctx, required=False):
         lab_cli(ctx, "start")
     record = expect(ctx, "serve holds the lock", lambda: serve_record(ctx, required=False), 2)
@@ -1232,6 +1232,7 @@ def cleanup(ctx: Ctx) -> None:
     if lock_status(ctx.state)[0] == "other_host":
         raise StageError(f"serve runs on another login node ({ctx.state / 'serve.lock'} names it): run cleanup there, where its containers, tmux server and sockets are")  # fmt: skip
     sockets = sockets_of(ctx) or (Path("<sockets>") if ctx.dry_run else None)
+    watcher = lease_pid(ctx)  # before ``--remove-root`` removes the pid file
     if record := serve_record(ctx, required=False):
         try:  # winds the agents down; a lab that does not answer within run's 300 s must not keep its jobs and containers alive
             lab_cli(ctx, "stop", check=False)
@@ -1271,8 +1272,8 @@ def cleanup(ctx: Ctx) -> None:
             raise StageError(f"{ctx.root} has no {ctx.root / 'driver' / 'preflight.json'}: it is not a root this rehearsal made; remove it by hand after checking")  # fmt: skip
         shutil.rmtree(ctx.root)
         print(f"removed {ctx.root} (it held a copy of the hidden case set)")
-    if (pid := lease_pid(ctx)) and pid != os.getpid():  # the lease's own cleanup is the end of the lease
-        run(ctx, ["kill", "-TERM", str(pid)])
+    if watcher and watcher != os.getpid():  # the lease's own cleanup is the end of the lease
+        run(ctx, ["kill", "-TERM", str(watcher)])
     if not ctx.dry_run:
         (ctx.root / "driver" / "lease.pid").unlink(missing_ok=True)
     print("cleanup done")
@@ -1296,12 +1297,22 @@ def launch_lease(ctx: Ctx) -> None:
     (ctx.root / "driver" / "lease.pid").write_text(f"{child.pid}\n")
 
 
+def extend_lease(ctx: Ctx, *, new: bool = False) -> None:
+    """Move the lease's deadline to :data:`LEASE_HOURS` from now (atomically: the lease may read the file at any moment); with ``new`` also when there is no deadline yet; never in a dry run."""
+    path = ctx.root / "driver" / "deadline.json"
+    if not ctx.dry_run and (new or path.exists()):
+        due = time.time() + LEASE_HOURS * 3600
+        write_durable(path, json.dumps({"deadline": due, "utc": time.strftime("%Y-%m-%d %H:%M", time.gmtime(due))}), 0o600)  # fmt: skip
+
+
 def lease(ctx: Ctx) -> None:
     """The harness's dead-man's switch (D-160): sleep until the time in ``driver/deadline.json``, then run :func:`cleanup` (without ``--remove-root``).
 
-    ``start`` launches it, detached, and writes its pid to ``driver/lease.pid``; every stage that begins moves the deadline forward to
-    :data:`LEASE_HOURS` after its own start (:func:`main`). It reads the deadline again at every look, so a move is seen at once, and
-    it stops, doing nothing, when ``lease.pid`` no longer names it (``cleanup`` ended it) or the lab's folder is gone.
+    Every stage after ``prepare`` starts it if it is not running (:func:`main`), detached, with its pid in ``driver/lease.pid``.
+    The deadline moves to :data:`LEASE_HOURS` after the start of each stage and after each wait of a stage that succeeded
+    (:func:`expect`), so the lease ends only a lab that makes no progress. The lease reads the deadline again at every look
+    (a file it cannot read now is tried again at the next look) and stops, doing nothing, when ``lease.pid`` no longer names it
+    (``cleanup`` ended it) or the lab's folder is gone.
     Ref: the same idea as a job's time limit, e.g. SchedMD, ``sbatch --time``, https://slurm.schedmd.com/sbatch.html.
     """
     pid, deadline = (
@@ -1309,9 +1320,21 @@ def lease(ctx: Ctx) -> None:
         ctx.root / "driver" / "deadline.json",
     )
     while True:
-        if not (ctx.state.is_dir() and deadline.exists()):
+        if not (ctx.private.is_dir() and deadline.exists()):
             return print("lease: the lab is gone; stopping", flush=True)
-        left = json.loads(deadline.read_text())["deadline"] - time.time()
+        try:
+            left = json.loads(deadline.read_text())["deadline"] - time.time()
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as problem:  # unreadable at this moment: look again at the next wake
+            print(
+                f"lease: the deadline file could not be read ({type(problem).__name__}); trying again",
+                flush=True,
+            )
+            left = LEASE_POLL_S
         if left <= 0:
             break
         time.sleep(min(left, LEASE_POLL_S))
@@ -1325,18 +1348,28 @@ def abort(ctx: Ctx, stage: str, error: BaseException) -> None:
     """A stage failed after ``start``: pause the lab with its own ``pause --hold-queue``, write ``driver/<stage>.failed.json``, and post one Slack message if ``--alert-private`` is given.
 
     The pause ends every session and holds the job queue but keeps every record for the diagnosis, and a rerun of the stage
-    first calls ``resume`` (:func:`main`), so a pause, unlike a teardown, keeps "rerun goes on from where it stopped". A pause
-    that fails (``serve`` is gone) is reported, not raised: the lease still ends the lab. The Slack message is the one place
+    first calls ``resume`` if this pause was the driver's own (:func:`main`), so a pause, unlike a teardown, keeps "rerun goes
+    on from where it stopped". A lab that is paused already (the owner's, the usage rule's or the stall rule's) keeps its pause
+    and its cause: the marker says ``paused: false``, so a rerun does not end it. A pause that fails (``serve`` is gone) is
+    reported, not raised: the lease still ends the lab. The Slack message is the one place
     that could carry hidden material, so it holds the stage name, the first line of the error after ``show`` (a line that names a
     hidden run is replaced by a pointer to the marker) and the lease's deadline, nothing else. A failed post is
     printed, never raised, and never shows the webhook.
     """
     text = str(error) or type(error).__name__
-    paused = True
+    paused, state = True, "paused"
     try:
-        lab_cli(ctx, "pause", "--hold-queue")
-    except (StageError, RuntimeError, OSError) as problem:
-        paused = False
+        if existing := read_pause(
+            ctx.state
+        ):  # not ours to end, and its cause must stay
+            paused, state = (
+                False,
+                f"already paused ({existing.cause}); the driver left it",
+            )
+        else:
+            lab_cli(ctx, "pause", "--hold-queue")
+    except (StageError, RuntimeError, OSError, ValueError) as problem:
+        paused, state = False, "NOT paused (the pause failed)"
         print(f"the lab could not be paused: {problem}", file=sys.stderr)
     marker(ctx, f"{stage}.failed", error=text[:2000], paused=paused)
     if not ctx.alert_private:
@@ -1348,7 +1381,7 @@ def abort(ctx: Ctx, stage: str, error: BaseException) -> None:
         else show(first, "slack")
     )
     when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(json.loads((ctx.root / "driver" / "deadline.json").read_text())["deadline"]))  # fmt: skip
-    message = f"[rehearsal] {stage} FAILED: {first}; the lab is {'paused' if paused else 'NOT paused (the pause failed)'}; it is cleaned up at {when} UTC unless a stage is run again."  # fmt: skip
+    message = f"[rehearsal] {stage} FAILED: {first}; the lab is {state}; it is cleaned up at {when} UTC unless a stage is run again."  # fmt: skip
     try:  # the one place a rehearsal may ping, and only when the owner names the test lab's folder
         hook = (
             check_private(
@@ -1390,13 +1423,14 @@ STAGES = {
     "restore": restore,
     "phase2": phase2,
     "cleanup": cleanup,
+    "lease": lease,
 }
 NO_LEASE_STAGES = (
     "preflight",
     "prepare",
     "cleanup",
     "lease",
-)  # these neither move the lease deadline, nor pause the lab on failure, nor resume it on a rerun (``start``, which launches the lease, does not pause either)
+)  # these neither start the lease nor move its deadline, nor pause the lab on failure, nor resume it on a rerun (``start`` has no lab to pause yet)
 
 
 def terminate(signum: int, frame: object) -> None:
@@ -1407,7 +1441,7 @@ def terminate(signum: int, frame: object) -> None:
 def main(argv: list[str] | None = None) -> None:
     """Run one stage: skip it if finished, stop if the stage before it has not finished, mark it when it ends."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("stage", choices=[*STAGES, "lease"])
+    parser.add_argument("stage", choices=STAGES)
     parser.add_argument(
         "--root",
         type=Path,
@@ -1486,18 +1520,22 @@ def main(argv: list[str] | None = None) -> None:
                 f"run `{before}` first (no {ctx.root / 'driver' / (before + '.json')})"
             )
         if stage not in NO_LEASE_STAGES and not ctx.dry_run:
-            (ctx.root / "driver" / "deadline.json").write_text(
-                json.dumps(
-                    {
-                        "deadline": (due := time.time() + LEASE_HOURS * 3600),
-                        "utc": time.strftime("%Y-%m-%d %H:%M", time.gmtime(due)),
-                    }
-                )
-            )  # the lease's deadline moves to 3 hours from now
+            extend_lease(ctx, new=True)  # three hours from now
+            if not lease_pid(
+                ctx
+            ):  # the dead-man's switch before the stage: a failed stage must not leave a lab with no end
+                launch_lease(ctx)
             if (
                 failed := ctx.root / "driver" / f"{stage}.failed.json"
-            ).exists():  # a rerun after a failure: ``abort`` paused the lab
-                lab_cli(ctx, "resume")
+            ).exists():  # a rerun after a failure
+                if json.loads(failed.read_text()).get("paused") and serve_record(
+                    ctx, required=False
+                ):
+                    lab_cli(
+                        ctx, "resume"
+                    )  # the driver's own pause, and a lab manager to end it
+                else:
+                    print(f"rerun of {stage}: not resuming, because the failed run did not pause the lab itself or no lab manager runs now; the stage goes on from the records")  # fmt: skip
                 failed.unlink()
     except (
         StageError,
@@ -1511,7 +1549,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if stage not in NO_LEASE_STAGES:
             check_failed(ctx)  # before the stage acts, not only at its first wait
-        info = {**STAGES, "lease": lease}[stage](ctx) or {}
+        info = STAGES[stage](ctx) or {}
         if stage not in ("cleanup", "lease"):
             marker(ctx, stage, **info)
     except BaseException as error:  # a StageError, any other error, Ctrl-C or SIGTERM

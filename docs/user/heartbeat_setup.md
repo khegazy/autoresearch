@@ -46,8 +46,9 @@ Without the file `secrets/heartbeat_url`, the lab sends nothing.
    - Use the form `https://hc-ping.com/<uuid>`. A GET request to it counts as a ping
      (<https://healthchecks.io/docs/http_api/>). Do not use the form with the project's ping key and a slug, because a slug can be
      ambiguous.
-   - Treat the address as a password: "You should treat check UUIDs and project Ping keys as secrets"
-     (<https://healthchecks.io/docs/http_api/>). Anyone who has it can make your check look alive.
+   - Treat the address as a password. The Healthchecks page on slug URLs says "Each UUID is a secret"
+     (<https://healthchecks.io/docs/slug_urls/>). Our advice, not theirs: anyone who has the address can make your check look
+     alive, so it goes only into the file of step 5 and never into a message or a chat.
 
 5. **Give the address to the lab.**
    - Save it, replacing `<lab>` with your lab's name.

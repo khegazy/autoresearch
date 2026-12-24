@@ -1257,7 +1257,7 @@ def _refusal_monitor(
     """
     if config is None:
         logger.warning(
-            "lab.yaml has no pings section: refusals are not counted and no agent is paused for attacks"
+            "lab.yaml has no pings section: nobody will be pinged (not for an idle, stalled, paused or failed lab either; the events file is the only record), refusals are not counted and no agent is paused for attacks"
         )
         return None
 

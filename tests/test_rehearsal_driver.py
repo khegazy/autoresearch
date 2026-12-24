@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -497,8 +498,8 @@ def test_a_half_built_instance_is_not_built_over(prepared):
 
 
 @pytest.mark.parametrize(
-    "stage", [s for s in rr.STAGES if s not in ("prepare", "phase2")]
-)  # phase2 is a stage of a phase 2 instance: see its own test
+    "stage", [s for s in rr.STAGES if s not in ("prepare", "phase2", "lease")]
+)  # phase2 is a stage of a phase 2 instance: see its own test; the lease is not run by hand
 def test_dry_run_runs_no_command_for_any_stage(prepared, monkeypatch, capsys, stage):
     def refuse(*args, **kwargs):
         raise AssertionError(f"a dry run ran {args}")
@@ -831,7 +832,7 @@ def prepared2(rig):
 
 
 def test_the_stage_order_is_coherent_every_stage_has_a_predecessor_that_is_a_stage():
-    assert set(rr.PREDECESSOR) == set(rr.STAGES) - {"preflight", "cleanup"}
+    assert set(rr.PREDECESSOR) == set(rr.STAGES) - {"preflight", "cleanup", "lease"}
     assert set(rr.PREDECESSOR.values()) <= set(rr.STAGES) and set(
         rr.STAGE_PHASE
     ) <= set(rr.STAGES)
@@ -1571,11 +1572,52 @@ def test_a_rerun_of_a_failed_stage_resumes_the_lab_first(started, monkeypatch):
     with pytest.raises(SystemExit):
         rr.main(argv(started, "flow"))
     stage_that(monkeypatch, "flow", lambda ctx: {"ok": 1})
+    monkeypatch.setattr(
+        rr, "serve_record", lambda ctx, required=True: {"pid": 1}
+    )  # a lab manager runs
     rr.main(argv(started, "flow"))
     assert started.lab_commands == [("pause", "--hold-queue"), ("resume",)]
     assert rr.marked(started.ctx, "flow")["ok"] == 1 and not rr.marked(
         started.ctx, "flow.failed"
     )
+
+
+def test_a_rerun_resumes_only_the_drivers_own_pause_and_only_with_a_lab_manager_running(
+    started, monkeypatch, capsys
+):
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))
+    monkeypatch.setattr(
+        rr, "serve_record", lambda ctx, required=True: None
+    )  # serve is down
+    stage_that(monkeypatch, "flow", lambda ctx: None)
+    rr.main(argv(started, "flow"))
+    assert started.lab_commands == [("pause", "--hold-queue")]  # no resume
+    assert "not resuming" in capsys.readouterr().out and not rr.marked(
+        started.ctx, "flow.failed"
+    )
+
+
+def test_a_failed_stage_leaves_a_pause_that_is_there_already_and_a_rerun_does_not_end_it(
+    started, monkeypatch, capsys
+):
+    from autoresearch.control import PauseRecord
+
+    pause = started.ctx.state / "pause.json"
+    pause.parent.mkdir(parents=True, exist_ok=True)
+    pause.write_text(PauseRecord(cause="usage", since="2026-12-24T10:00:00Z", hold_queue=False, trigger=None).model_dump_json())  # fmt: skip
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))
+    failed = rr.marked(started.ctx, "flow.failed")
+    assert (
+        started.lab_commands == [] and failed["paused"] is False
+    )  # D-160 review: the usage pause keeps its cause
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: {"pid": 1})
+    stage_that(monkeypatch, "flow", lambda ctx: None)
+    rr.main(argv(started, "flow"))
+    assert started.lab_commands == []  # still no resume
 
 
 def test_a_pause_that_fails_is_reported_and_the_stage_error_still_ends_the_driver(
@@ -1625,7 +1667,7 @@ def test_every_stage_that_begins_moves_the_deadline_to_three_hours_from_its_star
     assert json.loads(file.read_text())["deadline"] == 1.0
 
 
-def test_start_launches_one_detached_lease_and_a_second_start_does_not_launch_another(
+def test_every_stage_after_prepare_launches_a_lease_if_none_runs_and_never_a_second(
     prepared, monkeypatch
 ):
     rig = prepared
@@ -1638,17 +1680,14 @@ def test_start_launches_one_detached_lease_and_a_second_start_does_not_launch_an
             self.pid = lease
 
     monkeypatch.setattr(rr, "launch_lease", REAL_LAUNCH)
-    monkeypatch.setattr(rr, "validate_instance", lambda ctx: None)
-    monkeypatch.setattr(
-        rr, "serve_record", lambda ctx, required=True: {"pid": 1, "sockets": "x"}
-    )
-    monkeypatch.setattr(rr, "expect", lambda *a, **k: None)
+    stage_that(monkeypatch, "start", lambda ctx: None)
+    stage_that(monkeypatch, "flow", lambda ctx: None)
     with (
         monkeypatch.context() as local
-    ):  # subprocess.run itself uses Popen: only ``start`` sees the fake
+    ):  # subprocess.run itself uses Popen: only the launch sees the fake
         local.setattr(rr.subprocess, "Popen", FakePopen)
-        rr.start(rig.ctx)
-        rr.start(rig.ctx)
+        rr.main(argv(rig, "start"))
+        rr.main(argv(rig, "flow"))
     ((command, kwargs),) = launched
     assert (
         command[1].endswith("run.py")
@@ -1657,6 +1696,14 @@ def test_start_launches_one_detached_lease_and_a_second_start_does_not_launch_an
     )
     assert (rig.ctx.root / "driver" / "lease.pid").read_text().strip() == str(lease)
     assert rr.lease_pid(rig.ctx) == lease
+    (
+        rig.ctx.root / "driver" / "lease.pid"
+    ).unlink()  # a lease that is gone is launched again by the next stage
+    stage_that(monkeypatch, "recover", lambda ctx: None)
+    with monkeypatch.context() as local:
+        local.setattr(rr.subprocess, "Popen", FakePopen)
+        rr.main(argv(rig, "recover"))
+    assert len(launched) == 2
 
 
 def test_the_lease_runs_cleanup_without_removing_the_root_when_the_deadline_passes(
@@ -1677,21 +1724,47 @@ def test_the_lease_runs_cleanup_without_removing_the_root_when_the_deadline_pass
 
 
 def test_the_lease_reads_the_deadline_again_when_it_wakes(started, monkeypatch):
+    """A fake clock and a fake sleep, so that no margin depends on how busy the machine is."""
     ctx, called = started.ctx, []
     ctx.state.mkdir(parents=True, exist_ok=True)
     folder = ctx.root / "driver"
     (folder / "lease.pid").write_text(f"{os.getpid()}\n")
-    first = time.time() + 0.3
-    later = first + 0.6
+    now, first, later = [1000.0], 1100.0, 1500.0
     (folder / "deadline.json").write_text(json.dumps({"deadline": first}))
-    monkeypatch.setattr(rr, "LEASE_POLL_S", 0.05)
-    monkeypatch.setattr(rr, "cleanup", lambda c: called.append(time.time()))
-    threading.Timer(
-        0.1,
-        lambda: (folder / "deadline.json").write_text(json.dumps({"deadline": later})),
-    ).start()  # a stage began
+
+    def sleep(seconds):
+        now[0] += seconds
+        if now[0] == 1060.0:  # a stage began while the lease slept
+            (folder / "deadline.json").write_text(json.dumps({"deadline": later}))
+
+    fake = types.SimpleNamespace(time=lambda: now[0], sleep=sleep, strftime=time.strftime, gmtime=time.gmtime, monotonic=time.monotonic)  # fmt: skip
+    monkeypatch.setattr(rr, "time", fake)
+    monkeypatch.setattr(rr, "LEASE_POLL_S", 60.0)
+    monkeypatch.setattr(rr, "cleanup", lambda c: called.append(now[0]))
     rr.lease(ctx)
-    assert called and called[0] >= later - 0.01
+    assert called == [later]
+
+
+def test_the_lease_tries_again_when_the_deadline_file_cannot_be_read_now(
+    started, monkeypatch, capsys
+):
+    ctx, called = started.ctx, []
+    ctx.state.mkdir(parents=True, exist_ok=True)
+    folder = ctx.root / "driver"
+    (folder / "lease.pid").write_text(f"{os.getpid()}\n")
+    now = [1000.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        (folder / "deadline.json").write_text(
+            json.dumps({"deadline": 1100.0})
+        )  # whole again at the next look
+
+    (folder / "deadline.json").write_text("")  # a write caught half way
+    monkeypatch.setattr(rr, "time", types.SimpleNamespace(time=lambda: now[0], sleep=sleep, strftime=time.strftime, gmtime=time.gmtime, monotonic=time.monotonic))  # fmt: skip
+    monkeypatch.setattr(rr, "cleanup", lambda c: called.append(now[0]))
+    rr.lease(ctx)
+    assert called == [1100.0] and "trying again" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -1718,7 +1791,7 @@ def test_the_lease_stops_without_cleaning_up_when_it_was_ended_or_the_lab_is_gon
     elif how == "pid file names another process":
         threading.Timer(0.1, lambda: (folder / "lease.pid").write_text("1\n")).start()
     elif how == "lab folder gone":
-        shutil.rmtree(ctx.state)
+        shutil.rmtree(ctx.private)
     else:
         (folder / "deadline.json").unlink()
     rr.lease(ctx)
@@ -1740,6 +1813,33 @@ def test_cleanup_ends_the_lease_process_and_removes_its_pid_file(prepared):
     )  # a pid file that names no lease: nothing is killed
     rr.cleanup(rig.ctx)
     assert rig.keep[-1].poll() is None
+
+
+def test_cleanup_with_remove_root_still_ends_the_lease(prepared):
+    rig = prepared
+    pid = rig.process("lease", "--root", str(rig.ctx.root))
+    (rig.ctx.root / "driver" / "lease.pid").write_text(f"{pid}\n")
+    rig.ctx.remove_root = True
+    subprocess.run(["chmod", "-R", "u+w", str(rig.ctx.root)], check=True)
+    rr.cleanup(rig.ctx)
+    assert (
+        not rig.ctx.root.exists() and rig.keep[-1].wait(10) == -15
+    )  # D-160 review: the pid was read before the root went
+
+
+def test_a_wait_that_succeeds_moves_the_deadline_and_the_clean_up_wait_does_not(
+    started, monkeypatch
+):
+    file = started.ctx.root / "driver" / "deadline.json"
+    file.write_text(json.dumps({"deadline": 1.0}))
+    rr.expect(started.ctx, "something", lambda: True, 1)
+    assert json.loads(file.read_text())["deadline"] > time.time() + 2.9 * 3600
+    file.write_text(json.dumps({"deadline": 1.0}))
+    rr.expect(started.ctx, "the clean-up", lambda: True, 1, stop_on_failed=False)
+    assert json.loads(file.read_text())["deadline"] == 1.0
+    file.unlink()  # no lease yet (a wait of ``prepare``): none is made
+    rr.expect(started.ctx, "something", lambda: True, 1)
+    assert not file.exists()
 
 
 def test_the_lease_s_own_cleanup_does_not_kill_the_lease(prepared, monkeypatch):

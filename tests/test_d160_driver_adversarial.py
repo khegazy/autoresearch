@@ -12,11 +12,6 @@ import pytest
 
 from test_rehearsal_driver import argv, prepared, rig, rr  # noqa: F401  (fixtures)
 
-# Each test shows a defect found in review (D-160); strict, so a fix turns it into a failure to remove the mark.
-pytestmark = pytest.mark.xfail(
-    strict=True, reason="D-160 review: a defect not yet fixed"
-)
-
 
 @pytest.fixture
 def started(prepared):  # noqa: F811

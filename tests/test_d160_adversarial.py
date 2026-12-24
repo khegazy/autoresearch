@@ -5,16 +5,10 @@ Each test states a behaviour the change should have and fails while the change l
 
 from __future__ import annotations
 
-import pytest
 from autoresearch.control import read_pause
 
 from helpers import make_control
 from test_control import HOUR, POSTDOC, S1, S2, configure, states
-
-# Each test shows a defect found in review (D-160); strict, so a fix turns it into a failure to remove the mark.
-pytestmark = pytest.mark.xfail(
-    strict=True, reason="D-160 review: a defect not yet fixed"
-)
 
 
 def test_a_student_the_owner_resumes_after_a_long_single_agent_pause_is_not_paused_as_stalled_at_once(

@@ -202,6 +202,13 @@ class Reading(BaseModel):
         )  # type: ignore[return-value]
 
 
+PAUSE_CAUSES = (
+    "usage",
+    "command",
+    "stalled",
+)  # ``PauseRecord.cause``; a ``reason`` that is none of them (``owner_pause``, ``security``) is a ``command``
+
+
 class PauseRecord(BaseModel):
     """``state/pause.json``: the whole lab is paused or stopped (absent otherwise).
 
@@ -209,7 +216,7 @@ class PauseRecord(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    cause: Literal["usage", "command", "stalled"]
+    cause: Literal[*PAUSE_CAUSES]
     since: Time
     hold_queue: bool
     trigger: dict[str, Any] | None = None
@@ -633,9 +640,20 @@ class Control:
         self._heartbeat_at = self._heartbeat_logged = (
             0.0  # the last request, and the last failure logged (``heartbeat``)
         )
-        self._stall_reported = (
-            -1.0
-        )  # the start of the last stall spell that raised ``lab.stalled`` (L2)
+        self._stall = (
+            -1.0,
+            0.0,
+        )  # the start of the last stall spell that raised ``lab.stalled``, and when its first one went out (L2)
+        self._pause_at: float | None = (
+            None  # when the lab pauses itself if nothing changes (``_stall_check``), for the idle pings' text
+        )
+        self._running_since: dict[
+            str, float
+        ] = {}  # when ``idle`` first saw each student running: one started or resumed just now has had no time to make progress
+        self._progress: dict[
+            str, float
+        ] = {}  # ``progress`` as last read, and when: the notebook is read at most every ``lab_idle_minutes``
+        self._progress_read = 0.0
         self._lock = threading.RLock()  # pause.json and the queue
         self._replace_lock = threading.RLock()  # one ``replace`` at a time
         self._retire_pool = ThreadPoolExecutor(
@@ -755,7 +773,7 @@ class Control:
                 raise ValueError(f"no agent {agent!r}")
         wanted = [agent] if agent else list(records)
         cause = (
-            reason if reason in ("usage", "stalled") else "command"
+            reason if reason in PAUSE_CAUSES else "command"
         )  # the pause record's and ``lab.paused``'s cause
         # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
         # pause changes the reason; a stop ends the pause). A usage pause never replaces another
@@ -1477,18 +1495,22 @@ class Control:
         **A repeat (L1, D-160).** While a spell lasts, each ping is sent again every ``idle_repeat_minutes``, with the total idle
         time and what happens next. A ping that goes out once can be missed: a lab sat idle for 9 hours on 24 Dec 2026 after one.
 
-        3. **A stall** is the time since anything was in flight or a running student made progress (:func:`progress_times`: a
-           trial, checkpoint, finding, report or request; a turn is not progress). At half of ``stall_pause_hours`` (2 hours
-           where it is ``null``) the lab raises ``lab.stalled`` (urgent, to the professor and the owner). At the whole time it calls
-           :meth:`pause` (cause ``stalled``), which spends nothing until the owner's ``resume``; ``null`` never pauses. A pause or
-           an unpause starts the clock again, so a resumed lab has the whole time to do something. Work in flight keeps the clock
-           at zero, so a lab is never paused with a trial running.
+        3. **A stall** is the time since the newest of: work in flight (a trial or an evaluation, or a reviewer, skeptic or
+           investigator inside its assignment and under its own limits, which end a hung one), a running student's progress
+           (:func:`progress_times`: a trial, checkpoint, finding, report or request; a turn is not progress), and the time this
+           loop first saw that student running (a start, a resume or a replacement). At half of ``stall_pause_hours`` (2 hours
+           where it is ``null``) the lab raises ``lab.stalled`` (urgent, to the professor and the owner), and again every
+           ``idle_repeat_minutes`` while the stall lasts. At the whole time it calls :meth:`pause` (cause ``stalled``), which spends
+           nothing until the owner's ``resume``, but never before a ``lab.stalled`` of the same stall went out at least half the
+           time earlier and never on a stale reading of the notebook; ``null`` never pauses. A lab-wide pause starts every clock
+           again when it ends, so a resumed lab has the whole time to do something.
         """
         now, config = self.clock(), self.sessions.config
         if read_pause(self.state) is not None:
             self._busy_at = (
                 now  # the stall clock starts again when the pause ends, whoever ends it
             )
+            self._running_since.clear()
             return
         records = self.sessions.load()[0]
         active = {
@@ -1526,22 +1548,18 @@ class Control:
             ask = f"the postdoc has not released its hold in {held}; the professor is asked to settle it" if held else "the postdoc is asked to check on it"  # fmt: skip
             idle_for = f"{config.student_idle_hours:g} hours" if new else f"{(now - at) / 3600:.1f} hours (still idle; reminded every {config.idle_repeat_minutes:g} minutes)"  # fmt: skip
             emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {idle_for}; {ask}", data={"agent": agent, "text": said})  # fmt: skip
-        if (
-            self.in_flight()
-        ):  # after the students: a failure here must not silence ``agent.idle``
+        # A checker that works inside its assignment is work too (three 90-minute reviews in a row on 24 Dec 2026 ran while the lab was
+        # called idle); ``over_limit`` ends it at its own ``max_minutes``, so a hung checker cannot hold the clock off for ever (D-160).
+        # After the students: a failure here must not silence ``agent.idle``.
+        if self.in_flight() or any(r.state == "running" and role_of(a) in CHECKER_ROLES and not self.over_limit(a) for a, r in records.items()):  # fmt: skip
             self._busy_at = now
+        self._running_since = {a: self._running_since.get(a, now) for a in active}
         # A spell is new only when it starts later than the last one reported: a student that stops running must not start one
         since = max([self._busy_at, *active.values()])
-        # The stall clock (L2): read the progress of the running students only once the lab has been quiet for the idle time,
-        # which is rare; ``progress_times`` reads every record of the notebook.
-        stall_since = None
-        if active and now - self._busy_at >= config.lab_idle_minutes * 60:
-            progress = self.progress()
-            stall_since = max([self._busy_at, *(progress.get(a, 0.0) for a in active)])
         pause_hours = config.stall_pause_hours
         ends = (
-            f"the lab pauses in {max(pause_hours * 3600 - (now - stall_since), 0) / 3600:.1f} hours unless work starts"
-            if pause_hours and stall_since
+            f"the lab pauses in {max((self._pause_at or now + pause_hours * 3600) - now, 0) / 3600:.1f} hours unless work starts"
+            if pause_hours
             else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"
         )
         new = since > self._lab_idle_reported
@@ -1553,16 +1571,61 @@ class Control:
             self._lab_idle_reported, self._idle_sent["lab"] = since, now
             idle_for = f"{config.lab_idle_minutes:g} minutes: no trial or evaluation is in flight and no student has had a turn" if new else f"{(now - since) / 3600:.1f} hours (reminded every {config.idle_repeat_minutes:g} minutes); {ends}"  # fmt: skip
             emit(self.events, "lab.idle", "lab", f"the lab has been idle for {idle_for}", data={})  # fmt: skip
-        if stall_since is not None:
-            half = (pause_hours or STALL_PAUSE_HOURS) * 1800
-            if now - stall_since >= half and stall_since > self._stall_reported:
-                self._stall_reported = stall_since
-                emit(self.events, "lab.stalled", "lab", f"nothing in flight and no student progress for {(now - stall_since) / 3600:.1f} hours; {ends}", data={})  # fmt: skip
-            if pause_hours and now - stall_since >= pause_hours * 3600:
-                self._busy_at = (
-                    now  # the clock starts again even if a session could not be ended
-                )
-                self.pause(reason="stalled")
+        self._stall_check(now, list(active))
+
+    def _stall_since(
+        self, now: float, running: list[str], *, fresh: bool = False
+    ) -> float:
+        """Return the stall clock's start: the latest of the last time something was in flight (or a checker worked) and, for each running student, its newest progress or the time it was first seen running.
+
+        The progress times are cached and read again after ``lab_idle_minutes`` (``progress_times`` reads every record of the notebook), or at
+        once with ``fresh``, which the pause asks for.
+        """
+        if (
+            fresh
+            or now - self._progress_read >= self.sessions.config.lab_idle_minutes * 60
+        ):
+            self._progress, self._progress_read = dict(self.progress()), now
+        return max(
+            [
+                self._busy_at,
+                *(
+                    max(self._progress.get(a, 0.0), self._running_since[a])
+                    for a in running
+                ),
+            ]
+        )
+
+    def _stall_check(self, now: float, running: list[str]) -> None:
+        """Apply the stall rule of :meth:`idle`, item 3: ``lab.stalled`` at half of ``stall_pause_hours``, repeated while it lasts, and the pause at the whole time.
+
+        The pause comes only once ``lab.stalled`` of the same spell went out at least half the time before, and only on a fresh reading of the
+        progress: a lab already past the time (a student resumed after a long pause) is warned first, and never paused on stale news.
+        """
+        config, pause_hours = (
+            self.sessions.config,
+            self.sessions.config.stall_pause_hours,
+        )
+        if not running or now - self._busy_at < config.lab_idle_minutes * 60:
+            self._pause_at = None  # nothing runs, or something was in flight lately: the notebook is not read
+            return
+        since = self._stall_since(now, running)
+        first = (
+            self._stall[1] if self._stall[0] == since else now
+        )  # when this spell's first ``lab.stalled`` went out
+        half = (pause_hours or STALL_PAUSE_HOURS) * 1800
+        self._pause_at = (
+            max(since + pause_hours * 3600, first + half) if pause_hours else None
+        )
+        if now - since >= half and (since != self._stall[0] or now - self._idle_sent.get("stalled", 0.0) >= config.idle_repeat_minutes * 60):  # fmt: skip
+            ends = f"the lab pauses in {max(self._pause_at - now, 0) / 3600:.1f} hours unless work starts" if pause_hours else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"  # fmt: skip
+            self._stall, self._idle_sent["stalled"] = (since, first), now
+            emit(self.events, "lab.stalled", "lab", f"nothing in flight and no student progress for {(now - since) / 3600:.1f} hours; {ends}", data={})  # fmt: skip
+        if self._pause_at and now >= self._pause_at and self._stall[0] == since and self._stall_since(now, running, fresh=True) == since:  # fmt: skip
+            self._busy_at = (
+                now  # the clock starts again even if a session could not be ended
+            )
+            self.pause(reason="stalled")
 
     def watchdog_cycle(self) -> None:
         """Run the watchdog once (spec Sections 1.1 and 2.3, ``lab_manager.watchdog_minutes``).
