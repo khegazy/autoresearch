@@ -37,15 +37,14 @@ import httpx
 from pydantic import Field
 
 from autoresearch.agent import check_private
-from autoresearch.checkers import rev_range
+from autoresearch.checkers import merge_commit, rev_range
 from autoresearch.durable import JsonlLog
-from autoresearch.git_fetch import lab_git
+from autoresearch.git_fetch import STUDENT_REF, lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
 from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
-    IDENTITY,
     Approach,
     Finding,
     Problem,
@@ -61,7 +60,7 @@ from autoresearch.records import (
     write_state_json,
 )
 from autoresearch.show import show
-from autoresearch.submission import Submission
+from autoresearch.submission import ProjectKeys, Submission
 from autoresearch.trial import utc_now
 from autoresearch.trial_tools import TrialTools
 
@@ -79,11 +78,6 @@ FAILURES_BEFORE_PING = (
 MAX_FILES_LISTED = 200  # changed files named in a pull request's body
 BODY_MAX_CHARS = 60_000  # GitHub's limit is 65,536 characters
 DESCRIPTION_MAX_CHARS = 2000
-# The dates of the lab's own commits: fixed, so a merge of the same two commits is the same commit (a rerun after a crash finds it).
-FIXED = {
-    "GIT_AUTHOR_DATE": "@0 +0000",
-    "GIT_COMMITTER_DATE": "@0 +0000",
-}  # the identity is records.IDENTITY
 PENDING_BRANCH = "pending"
 MEMO_MAX = 20_000  # answers of git remembered (``Pulls.memo``) before it is cleared
 LAB_BRANCH = re.compile(r"^lab/(A-[0-9]+)$")  # the branches the lab pushes
@@ -105,6 +99,10 @@ class GitHubError(RuntimeError):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+class StudentWorkError(RuntimeError):
+    """The ``main`` to adopt holds a fast-forward of a student's branch (:func:`adopt_main`); nothing moved."""
 
 
 ODD = (
@@ -146,7 +144,7 @@ def fenced(text: str) -> str:
     return f"{fence}text\n{text}\n{fence}"
 
 
-def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool:
+def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> bool:
     """Move the lab's ``main_branch`` to commit ``new``, publish it and tell every agent (``main.moved``), unless the lab's own is not an ancestor of ``new`` (the lab never goes back).
 
     Both ways to bring the owner's ``main`` in call this: :meth:`Pulls.fetch_main` (a merged pull request) and
@@ -157,12 +155,19 @@ def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool
     Where ``main`` is checked out (the clone is made that way) it moves with ``merge --ff-only``, which moves its files too: a moved ref over
     old files looks like uncommitted changes, and the_lab.api's "pre-slurm submit" commit then put the old tree back on ``main`` (25 Dec 2026).
 
+    A ``new`` whose first-parent history holds a commit of a student is refused before anything moves (:class:`StudentWorkError`, D-179): the owner
+    fast-forwarded ``main`` to student work, and the lab takes the first-parent history of ``main`` for the owner's own code. An owner's commit is on no student branch before
+    the lab adopts it (students see only the lab's ``main``), so a normal ``main`` has no such commit. A student's commits are those the lab took (``refs/lab/student/<commit>`` of
+    the clone, written by :func:`~autoresearch.git_fetch.record_student_commits` and never deleted, so a later submit that moves the student's branch does not hide them), those of the
+    pull requests (``refs/lab/pulls``) and those on a branch of the mirror now; only what the lab's ``main`` lacks is read. A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
+    merges with a merge commit or a squash.
+
     Parameters
     ----------
     root : pathlib.Path
         The lab's scratch folder.
-    main_branch : str
-        ``project.main_branch``.
+    project : autoresearch.submission.ProjectKeys
+        The ``project`` settings (``main_branch``, ``main_ref``).
     new : str
         A commit of ``<root>/project``.
     events : autoresearch.durable.JsonlLog
@@ -172,25 +177,34 @@ def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool
     -------
     bool
         ``True`` if the lab's ``main`` is ``new`` now; ``False`` (nothing changed) if it was not an ancestor of ``new``.
+
+    Raises
+    ------
+    StudentWorkError
+        ``new`` is a fast-forward of a student's branch; nothing changed.
     """
-    project, ref = root / "project", f"refs/heads/{main_branch}"
+    repo, ref, main_branch = root / "project", project.main_ref, project.main_branch
     try:
-        lab_git(project, "merge-base", "--is-ancestor", ref, new)
+        lab_git(repo, "merge-base", "--is-ancestor", ref, new)
     except RuntimeError as error:
         if (
             getattr(error, "returncode", None) == 1
         ):  # a missing object (any other code) raises
             return False
         raise
-    old = lab_git(project, "rev-parse", "--verify", ref)
-    lab_git(project, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
-    lab_git(project, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
+    old = lab_git(repo, "rev-parse", "--verify", ref)
+    mine = set(lab_git(repo, "rev-list", "--first-parent", f"{ref}..{new}").split())
+    students = set(lab_git(repo, "rev-list", f"--glob={STUDENT_REF.format('*')}", "--glob=refs/lab/pulls/*", "--not", ref).split()) | set(lab_git(root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches", "--not", ref).split())  # fmt: skip
+    if mine & students:
+        raise StudentWorkError(f"{main_branch} {new[:12]} fast-forwards student work, so it was not adopted: reset the origin's {main_branch} to {old[:12]}, then merge the branch with `git merge --no-ff` or squash it")  # fmt: skip  # one line of at most 200 characters with the news prefix: it is the owner's ping
+    lab_git(repo, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
+    lab_git(repo, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
     if (
-        lab_git(project, "rev-parse", "--symbolic-full-name", "HEAD") == ref
+        lab_git(repo, "rev-parse", "--symbolic-full-name", "HEAD") == ref
     ):  # checked out: its files move too
-        lab_git(project, "merge", "--ff-only", "--quiet", new)
+        lab_git(repo, "merge", "--ff-only", "--quiet", new)
     else:
-        lab_git(project, "update-ref", ref, new)
+        lab_git(repo, "update-ref", ref, new)
     if old != new:
         emit(events, "main.moved", main_branch, f"{main_branch} moved from {old} to {new}: merge {main_branch} into your branch before your next trial")  # fmt: skip
     return True
@@ -242,6 +256,9 @@ class Pulls:
         )
         self.dirty = True  # the pending branch is rebuilt at the first step, and whenever a pull request opens, changes, merges or closes
         self.next_poll, self.failures = datetime.min.replace(tzinfo=UTC), 0
+        self.refused: str | None = (
+            None  # the last ``main`` that ``adopt_main`` refused as student work, told to the owner once (memory)
+        )
         self.included: set[str] = (
             set()
         )  # the open pull requests in the pending branch as built (memory; rebuilt at the start)
@@ -256,11 +273,6 @@ class Pulls:
             set(),
         )  # the decision log's (mtime, size) and the rejected pull requests read at it
         sub.pulls = self
-
-    @property
-    def main(self) -> str:
-        """The lab's ``main`` ref, the base of its pull requests (``project.main_branch``)."""
-        return f"refs/heads/{self.sub.lab.project.main_branch}"
 
     def tools(self) -> list[Tool]:
         """Return ``open_pull_request`` (phase 2, students) for :func:`autoresearch.lab_tools.make_handler`."""
@@ -337,37 +349,6 @@ class Pulls:
             raise GitHubError(
                 f"git {args[0]} with GitHub failed: {str(error).replace(token, '***')[:300]}"
             ) from None
-
-    def merge_commit(self, ours: str, theirs: str, message: str) -> str | None:
-        """Return a commit that merges ``theirs`` into ``ours`` (both parents), or ``None`` if they conflict; no working tree is used (module docstring)."""
-        try:
-            tree = lab_git(
-                self.project,
-                "merge-tree",
-                "--write-tree",
-                "--no-messages",
-                ours,
-                theirs,
-            )
-        except RuntimeError as error:
-            if (
-                getattr(error, "returncode", None) == 1
-            ):  # exit status 1: conflicts (git-merge-tree documentation); both commits exist, so no other cause gives it
-                return None
-            raise
-        return lab_git(
-            self.project,
-            *IDENTITY,
-            "commit-tree",
-            tree.splitlines()[0],
-            "-p",
-            ours,
-            "-p",
-            theirs,
-            "-m",
-            message,
-            env=FIXED,
-        )  # type: ignore[return-value]
 
     # ------------------------------------------------------------------------------ records
 
@@ -452,7 +433,7 @@ class Pulls:
         rejected = self.rejections()
         if not rejected:
             return set()
-        commits, main = set(commits), lab_git(self.project, "rev-parse", "--verify", self.main)  # fmt: skip
+        commits, main = set(commits), lab_git(self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref)  # fmt: skip
         heads = [h for pr in self.records() if pr.id in rejected for h in pr.heads if not self.holding([h], [main])]  # fmt: skip
         named = {r.commit for r in self.sub.runs.values() if rejected & set(r.pending_capabilities)} & commits  # fmt: skip
         return {c for c in self.holding(heads, commits, main) | named if not self.holding([c], [main])}  # fmt: skip
@@ -515,13 +496,13 @@ class Pulls:
             )
         if self.blocked([head]):
             raise Refusal("invalid", f"{approach.branch} holds the code of a pull request the owner rejected: it cannot be proposed again; remove that change first")  # fmt: skip
-        if lab_git(self.project, "rev-list", "--full-history", "-n1", f"{self.main}..{head}", "--", WORKFLOW_DIR):  # every commit that would be pushed, merges and side branches included  # fmt: skip
+        if lab_git(self.project, "rev-list", "--full-history", "-n1", f"{self.sub.lab.project.main_ref}..{head}", "--", WORKFLOW_DIR):  # every commit that would be pushed, merges and side branches included  # fmt: skip
             raise Refusal("invalid", f"a commit of {approach.branch} adds or changes a path under {WORKFLOW_DIR}/, which GitHub runs (Actions): a pull request may not touch it; remove that change first")  # fmt: skip
         checkers.require(approach, [head], {"kind": "pull_request", "requested_by": "lab_manager", "purpose": f"The head of {approach.id}, proposed as a pull request."})  # fmt: skip
         review_id = checkers.review_of(approach, [head])[1]
         review = sub.find(Review, review_id)[0] if review_id else None
         branch = f"lab/{approach.id}"
-        files = [f for f in lab_git(self.project, "diff", "--no-renames", "--name-only", "-z", f"{self.main}...{head}").split("\0") if f]  # fmt: skip
+        files = [f for f in lab_git(self.project, "diff", "--no-renames", "--name-only", "-z", f"{self.sub.lab.project.main_ref}...{head}").split("\0") if f]  # fmt: skip
         listed = "\n".join(files[:MAX_FILES_LISTED]) + (f"\n... and {len(files) - MAX_FILES_LISTED} more" if len(files) > MAX_FILES_LISTED else "")  # fmt: skip
         title = f"{approach.id}: shared bug fix" if a.bug_fix else f"{approach.id}: change from the lab"  # fmt: skip
         body = (
@@ -615,7 +596,18 @@ class Pulls:
                     ):  # what GitHub has now is the head; one the record lacks joins ``heads``. ``save`` validates it
                         pr = self.save(pr, head=sha, heads=pr.heads if sha in pr.heads else [*pr.heads, sha])  # fmt: skip
                     if seen.get("merged") is True:
-                        self.fetch_main()
+                        try:
+                            self.fetch_main()
+                        except StudentWorkError as refusal:  # not a failure of GitHub: told once per refused ``main``, the pull request is looked at again at the next poll
+                            if self.refused != str(refusal):
+                                self.refused = str(refusal)
+                                emit(
+                                    sub.events,
+                                    "main.diverged",
+                                    sub.lab.project.main_branch,
+                                    f"GitHub's {refusal}",
+                                )
+                            continue
                         self.save(pr, state="merged")
                         emit(sub.events, "pr.merged", pr.id, f"{pr.id} was merged into main")  # fmt: skip
                     elif seen.get("state") == "closed":
@@ -627,7 +619,9 @@ class Pulls:
                 logger.error("polling GitHub failed (%d in a row): %s", self.failures, failed)  # fmt: skip
                 if self.failures == FAILURES_BEFORE_PING:
                     emit(sub.events, "github.failed", "github", f"the lab could not read its pull requests from GitHub for {self.failures} polls in a row: {str(failed)[:100]}")  # fmt: skip
-        main = lab_git(self.project, "rev-parse", "--verify", self.main)
+        main = lab_git(
+            self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref
+        )
         for pr in (p for p in self.records() if p.state == "closed"):
             if pr.id not in self.rejections():
                 self.reject(pr, pr.closed_by or "lab_manager")
@@ -663,22 +657,27 @@ class Pulls:
     def fetch_main(self) -> None:
         """Bring GitHub's ``main`` into the lab (spec Sec. 5.5.6, item 4): fetch it, move the lab's ``main`` to it, and publish it to the mirror and the hidden clone.
 
-        Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's: the lab never goes back.
+        Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's (the lab never goes back); ``StudentWorkError`` when GitHub's ``main`` fast-forwards student work (:func:`adopt_main`).
         """
         name = self.sub.lab.project.main_branch
-        self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.main}:refs/lab/github-main")  # fmt: skip
+        self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:refs/lab/github-main")  # fmt: skip
         new = lab_git(self.project, "rev-parse", "--verify", "refs/lab/github-main")
-        if not adopt_main(self.sub.root, name, new, self.sub.events):
+        if not adopt_main(self.sub.root, self.sub.lab.project, new, self.sub.events):
             raise GitHubError(
                 f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
             )
 
     def rebuild(self, ready: list[PullRequest]) -> None:
         """Make the pending branch from the :meth:`usable`, non-conflicting open pull requests ``ready`` (:meth:`step`, item 4), publish it to the mirror, and mark conflicts."""
-        sub, tip = self.sub, lab_git(self.project, "rev-parse", "--verify", self.main)
+        sub, tip = (
+            self.sub,
+            lab_git(
+                self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref
+            ),
+        )
         self.included = set()
         for pr in ready:
-            merged = self.merge_commit(tip, pr.head, f"pending: {pr.id}")
+            merged = merge_commit(self.project, tip, pr.head, f"pending: {pr.id}")
             if merged is None:
                 self.save(pr, conflict=True)
                 emit(sub.events, "pr.conflict", pr.id, f"{pr.id} does not merge cleanly with main and the pull requests before it: update it", data={"agent": pr.author})  # fmt: skip
@@ -694,7 +693,7 @@ class Pulls:
 
         1. **Merge.** For each bug-fix pull request that is on the pending branch or merged into ``main`` and is still :meth:`usable` (a passed review covers its head now, and it holds no rejected head), and each problem that has a
            baseline commit and is not closed, whose reference (:meth:`~autoresearch.trial_tools.TrialTools.reference`) lacks its head: merge the head into
-           the reference (:meth:`merge_commit`). A conflict skips that problem and tells the postdoc once (``pr.conflict``). If the problem's pool
+           the reference (:func:`~autoresearch.checkers.merge_commit`). A conflict skips that problem and tells the postdoc once (``pr.conflict``). If the problem's pool
            cannot pay for the runs of item 2, nothing is written and the next step tries again. Otherwise write ``reference_change``
            ``{commit: <the merge>, source: PR-<n>}`` and publish the reference.
         2. **Rerun.** Every ``reference_change`` of a pull request that is still :meth:`usable`, whose commit holds no rejected head, and that has no ``baseline`` run yet at its commit gets
@@ -714,8 +713,11 @@ class Pulls:
                 ref = trials.reference(problem)
                 if ref.commit is None or checkers.ancestor(pr.head, ref.commit) or self.blocked([ref.commit]) or not self.usable(pr):  # fmt: skip
                     continue  # nothing to add, or the head is no longer covered (checked at each use)
-                merged = self.merge_commit(
-                    ref.commit, pr.head, f"reference of {problem.id} with {pr.id}"
+                merged = merge_commit(
+                    self.project,
+                    ref.commit,
+                    pr.head,
+                    f"reference of {problem.id} with {pr.id}",
                 )
                 if merged is None:
                     if (key := (pr.id, problem.id, ref.commit)) not in self.told:

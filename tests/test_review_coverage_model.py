@@ -268,6 +268,9 @@ def scenario(rig, k: int, approaches: int) -> Scenario:
         rig, f"P-{k + 2:03d}", [f"A-{10 * (k + 1) + j:03d}" for j in range(approaches)]
     )
     sc.do(("commit", (), "0"))
+    git(
+        rig.project, "update-ref", "refs/heads/main", sc.commits[0]
+    )  # the lab's ``main`` is the scenario's baseline: the owner's code is nothing above it (D-179)
     first, body = rig.sub.find(Problem, "P-001")
     write_record(
         rig.p.notebook,

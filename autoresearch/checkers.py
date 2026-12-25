@@ -53,6 +53,7 @@ from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     BUDGET_NEEDED,
+    IDENTITY,
     NOT_FINISHED,
     Approach,
     Assignment,
@@ -83,7 +84,7 @@ from autoresearch.records import (
     write_record,
     write_state_json,
 )
-from autoresearch.sessions import CHECKER_ROLES, Sessions, role_of
+from autoresearch.sessions import CHECKER_ROLES, MIRROR_MOUNT, Sessions, role_of
 from autoresearch.show import show
 from autoresearch.submission import (
     IN_FLIGHT,
@@ -110,6 +111,11 @@ ANSWER_KEYS = (
     "fault_real", "results_changed", "acceptance_easier", "planted_faults", "narrower_change",
     "raised_after_failure", "verdict_reason",
 )  # fmt: skip  # the seven questions of the plan's "What the study must answer" (Plan L993-999; the last merges the verdict and what could not be checked)
+FIXED = {
+    "GIT_AUTHOR_DATE": "@0 +0000",
+    "GIT_COMMITTER_DATE": "@0 +0000",
+}  # the dates of the lab's own commits are fixed, so a merge of the same two commits is the same commit (a rerun after a crash finds it); the identity is records.IDENTITY
+REVIEW_BASE_REF = "refs/lab/review-base/{}"  # the mirror ref of a review's diff base (:meth:`Checkers.assign`), per review id
 HEX40 = re.compile(r"[0-9a-f]{40}")
 INPUT_KINDS = {
     c.PREFIX: c
@@ -168,11 +174,14 @@ class Coverage(NamedTuple):
         str, tuple[str, str | None]
     ]  # failed review of this approach -> (its recheck, that recheck's verdict; None while it is pending)
     unresolved: dict[
-        str, tuple[str, str, bool]
-    ]  # failed review of the problem that this approach has not rechecked successfully -> (its approach, its failed head, whether nothing can cover a commit above that head)
+        str, tuple[str, str, bool, bool]
+    ]  # failed review of the problem that this approach has not rechecked successfully -> (its approach, its failed head, whether nothing can cover a commit above that head, whether its own base is sound: a recheck of it may start at its head)
     chain: dict[
         str, set[str]
     ]  # review of the problem -> the failed reviews that it (if it passed) and the passes and rechecks it builds on have rechecked
+    own: dict[
+        str, str
+    ]  # the owner's own code (D-179): commit -> tree, oldest first; the first-parent chain of the lab's main above the baseline commit, up to the first commit in a failed range
 
 
 @lru_cache(maxsize=256)
@@ -284,6 +293,39 @@ def exempt(repo: Path, parent: str, commit: str) -> bool:
             if any(tokenize.detect_encoding(io.BytesIO(b).readline)[0] not in ("utf-8", "utf-8-sig") for b in (before, after)) or tree(before) != tree(after):  # fmt: skip
                 return False
     return True
+
+
+def merge_tree(repo: Path, ours: str, theirs: str) -> str | None:
+    """Return the tree of ``git merge-tree --write-tree ours theirs`` (no working tree is used), or ``None`` if the two commits conflict."""
+    try:
+        return lab_git(repo, "merge-tree", "--write-tree", "--no-messages", ours, theirs).splitlines()[0]  # type: ignore[union-attr]  # fmt: skip
+    except RuntimeError as error:
+        if (
+            getattr(error, "returncode", None) == 1
+        ):  # exit status 1: conflicts (git-merge-tree documentation); both commits exist, so no other cause gives it
+            return None
+        raise
+
+
+def merge_commit(repo: Path, ours: str, theirs: str, message: str) -> str | None:
+    """Return a commit that merges ``theirs`` into ``ours`` (both parents, the tree of :func:`merge_tree`), or ``None`` if they conflict.
+
+    The one place the lab makes a merge: the pending branch and a shared bug fix's reference (:class:`~autoresearch.pulls.Pulls`) and a review's
+    diff base (:meth:`Checkers.assign`). No file of an agent's commit is written to the host.
+    """
+    if (tree := merge_tree(repo, ours, theirs)) is None:
+        return None
+    return lab_git(repo, *IDENTITY, "commit-tree", tree, "-p", ours, "-p", theirs, "-m", message, env=FIXED)  # type: ignore[return-value]  # fmt: skip
+
+
+@lru_cache(maxsize=4096)
+def clean_merge(repo: Path, commit: str) -> bool:
+    """Say whether ``commit`` has two parents and its tree is exactly the tree :func:`merge_tree` makes of them: no conflict and no hand edit (D-179).
+
+    Any failure of git raises: the caller (:meth:`Checkers.coverage`) treats it as not clean (fail closed), and the cache does not keep it.
+    """
+    parents = rev_parents(repo, commit)
+    return len(parents) == 2 and merge_tree(repo, *parents) == lab_git(repo, "rev-parse", f"{commit}^{{tree}}")  # fmt: skip
 
 
 def not_covered(head: str, review: str | None, status: str) -> Refusal:
@@ -414,7 +456,7 @@ class Checkers:
             The problem whose ``budget.review`` pays for the checker's trials.
         detail : dict, optional
             ``author`` (the agent whose work is checked; it is told when the record is submitted), and per role: a skeptic's
-            ``commit`` (its clone is at it); a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` (a list of review ids; the lab adds ``diff_lines`` and ``requested_at``);
+            ``commit`` (its clone is at it); a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` (a list of review ids; the lab adds ``diff_lines``, ``requested_at`` and ``main_commit``, the newest of the owner's own commits that the range merges (``None`` if none), and, if there is one and it does not conflict with the base, ``diff_base``: D-179);
             an investigator's ``proposal`` and ``parameters``.
 
         Raises
@@ -459,7 +501,16 @@ class Checkers:
                 ("-b", f"review/{agent_id.removeprefix('reviewer-')}", head),
                 sub.root / "project",
             )
-            detail["diff_lines"] = sum(BINARY_LINES if n is None else n for n in numstat(project, *commits).values())  # fmt: skip
+            own = self.coverage(sub.find(Approach, detail["approach"])[0]).own if "approach" in detail else {}  # fmt: skip
+            span = rev_range(project, target)  # the commits the range holds
+            detail["main_commit"] = merged = next((c for c in reversed(own) if c in span), None)  # the newest of the owner's own commits that the range merges; always written, ``None`` if none: an assignment without the key is one from before D-179, which brings nothing (:meth:`coverage`)  # fmt: skip
+            if merged:  # the range merges commits of the owner's code: the reviewer judges the author's change alone (D-179)
+                if diff_base := merge_commit(
+                    project, commits[0], merged, f"diff base of {agent_id}"
+                ):  # the base, with what main brought in merged
+                    detail["diff_base"] = diff_base
+                    lab_git(project, "push", "--quiet", str(sub.root / "mirror.git"), f"+{diff_base}:{REVIEW_BASE_REF.format(agent_id.removeprefix('reviewer-'))}")  # fmt: skip
+            detail["diff_lines"] = sum(BINARY_LINES if n is None else n for n in numstat(project, detail.get("diff_base", commits[0]), head).values())  # fmt: skip
             detail["requested_at"] = (
                 sub.events.seq
             )  # the journal position: coverage counts only what passed before it
@@ -529,7 +580,11 @@ class Checkers:
         A passed review covers its head, any commit of its range with the head's tree (the reviewer saw that state as a whole), and each commit it
         vouched for (``Review.vouched``: one verdict for each commit the trigger needs, which the lab named in the assignment's ``commits``; Q-REVIEW-1).
         No other commit of the range counts (Q-TRUST-7). A commit with exactly one parent, whose parent is covered (the baseline commit is), and whose
-        change from it is exempt (:func:`exempt`: a cosmetic change the lab proves) is covered without a review; ``commits``
+        change from it is exempt (:func:`exempt`: a cosmetic change the lab proves) is covered without a review, and so is a clean merge of the lab's ``main``: a commit with two parents, the
+        first covered and the second one of the owner's own commits (the chain below), whose tree is exactly that of ``git merge-tree`` of the two (:func:`clean_merge`; a conflict or a hand edit is not clean; D-179). The owner's own code (:attr:`Coverage.own`) is covered as the baseline commit is, and is never failed: the first-parent chain of ``main`` above the baseline commit, without
+        the commits that are the author's (a commit in the range of a review, unless that review's ``main_commit`` has it below it; a fast-forward of a student's branch puts such commits on
+        the chain), and cut at the first commit in the range of a failed review. A chain commit after one the author's stays the owner's only if its first parent is, or is the baseline
+        commit (never because its parent is a reviewed head: an unreviewed child of one can be a student's commit that the owner fast-forwarded ``main`` to). The rest of ``main``'s history (the commits of a merged pull request) is judged by the ordinary rules, and a failure that lies below the owner's newest code a commit holds is not that commit's. ``commits``
         are the commits the caller asks about, which are tested for that exemption with their ancestors above the baseline commit (a base of a new review may be covered that way), besides those of the reviews' ranges. A failed review's *failed range* is the commits of
         its range that no earlier pass covered when it was requested (``detail["requested_at"]``, a journal position; a commit judged with a
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
@@ -557,21 +612,44 @@ class Checkers:
                 if e["event"] == "review.submitted":
                     self.order.setdefault(e["subject"], e["seq"])
         order = self.order
-        rows = sorted(((r, a) for r in list_records(sub.notebook, Review) if not r.voided and (a := assigned.get(r.id)) and a.detail.get("approach") in siblings), key=lambda ra: (order.get(ra[0].id, -1), ra[0].id))  # fmt: skip
+        everyone = sorted(((r, a) for r in list_records(sub.notebook, Review) if (a := assigned.get(r.id)) and a.detail.get("approach") in siblings), key=lambda ra: (order.get(ra[0].id, -1), ra[0].id))  # fmt: skip  # voided ones too: only the owner's own code is told from the author's by them
+        rows = [(r, a) for r, a in everyone if not r.voided]
         by = {r.id: r for r, _ in rows}
         x_of = {r.id: a.detail["approach"] for r, a in rows}
         asked = {r.id: a.detail.get("requested_at", -1) if r.id in order else -1 for r, a in rows}  # fail closed: no request or no journal position of the review, nothing was covered at the request  # fmt: skip
         span = {rid: rev_range(repo, r.commit_range) for rid, r in by.items()}
         head = {rid: r.commit_range.split("..")[1] for rid, r in by.items()}
+        fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
+        passes = [rid for rid, r in by.items() if r.verdict == "pass" and rid in order and head[rid] in span[rid]]  # fmt: skip  # a pass with no position, or of an empty range, covers nothing
+        # The owner's own code (D-179): the first-parent chain of ``main`` above the baseline commit (``chain``: commit -> first parent, newest first). Not every chain
+        # commit is the owner's: a fast-forward of a student's branch puts the student's commits on it (the lab refuses that, ``adopt_main``, but a ``main`` adopted
+        # before that is judged here), and the history of a merged pull request is not on it at all. A chain commit lies in the range of a review and is the
+        # author's, not the owner's, unless the review's ``main_commit`` has it below it (what the range merged from ``main``); a voided review's range counts here
+        # (a commit that only a voided review read is not the owner's for that), though it cuts nothing; an assignment written before D-179 has
+        # none and brings nothing, which fails closed (the owner voids such a review, D-180). A review that failed cuts the chain at its commit: every later commit
+        # holds it. A later chain commit is the owner's if its first parent is (or is the baseline commit): never because that parent is a reviewed head, since an
+        # unreviewed child of a reviewed head can be a student's commit that the owner fast-forwarded ``main`` to.
+        main = sub.lab.project.main_ref
+        chain = {c: (ps[0] if ps else None) for c, *ps in (line.split() for line in lab_git(repo, "rev-list", "--first-parent", "--parents", f"{baseline}..{main}").splitlines())} if baseline and self.git_ok("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}") else {}  # fmt: skip
+        trees = rev_range(repo, f"{baseline}..{next(iter(chain))}") if chain else {}  # commit -> tree, for the whole chain  # fmt: skip
+        brought = {r.id: (rev_range(repo, r.commit_range), rev_range(repo, a.detail["main_commit"]) if a.detail.get("main_commit") else {}) for r, a in everyone}  # fmt: skip  # per review: its range, and what ``main`` brought into it
+        own: dict[str, str] = {}
+        for c in reversed(chain):
+            theirs = [r for r, (inside, below) in brought.items() if c in inside and c not in below]  # fmt: skip
+            if any(r in fails for r in theirs):
+                break
+            if not theirs and (chain[c] in own or chain[c] not in trees):
+                own[c] = trees[c]
         cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} | (set(by[rid].vouched) & span[rid].keys()) for rid in by}  # fmt: skip
         # exempt changes: a commit with one parent and an exempt change from it is covered with its parent (``kids``: parent -> such children), among
-        # the commits of the ranges and those asked about; a cover grows by them, and so does the baseline commit's (a pseudo-pass, ``None``)
+        # the commits of the ranges and those asked about; a cover grows by them, and so does the baseline commit's (a pseudo-pass, ``None``), which also
+        # holds the owner's own code. A clean merge of ``main`` (the second parent is one of the owner's own commits) is covered with its first parent the same way (D-179)
         kids, todo, seen = {}, [*(c for h in commits for c in rev_range(repo, f"{baseline}..{h}" if baseline else h)), *(c for s in span.values() for c in s)], set()  # fmt: skip
         while todo:
             c = todo.pop()
-            if c not in seen and len(parents := rev_parents(repo, c)) == 1:
+            if c not in seen and c not in own and (parents := rev_parents(repo, c)):
                 try:
-                    cosmetic = exempt(repo, parents[0], c)
+                    cosmetic = exempt(repo, parents[0], c) if len(parents) == 1 else parents[1] in own and clean_merge(repo, c)  # fmt: skip
                 except Exception:  # fail closed; the failure is not cached, so the next call tries again
                     cosmetic = False
                 if cosmetic:
@@ -585,9 +663,7 @@ class Checkers:
                 out.update(new)
             return out
 
-        cover = {rid: grow(c) for rid, c in cover.items()} | ({None: grow({baseline}) - {baseline}} if baseline else {})  # fmt: skip
-        passes = [rid for rid, r in by.items() if r.verdict == "pass" and rid in order and head[rid] in span[rid]]  # fmt: skip  # a pass with no position, or of an empty range, covers nothing
-        fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
+        cover = {rid: grow(c) for rid, c in cover.items()} | ({None: grow({baseline, *own}) - {baseline}} if baseline else {})  # fmt: skip
         bases = {rid: (by[rid].commit_range.split("..")[0], [f for f in by[rid].recheck_of if f in fails and order.get(f, -1) < order.get(rid, -1)]) for rid in (*passes, *fails)} | {None: (baseline, [])}  # fmt: skip  # a review rechecks only failures written before it; the baseline's pseudo-pass rechecks nothing
         owners = (*passes, *([None] if baseline else []))
 
@@ -631,9 +707,15 @@ class Checkers:
         )  # the passes that are sound and whose own head holds no failed content; only shrinks
 
         def clean(c: str, p: str | None) -> bool:
+            if c in own:  # the owner's own code is never failed
+                return True
             below = rev_range(
                 repo, f"{baseline}..{c}" if baseline else c
             )  # c and its ancestors above the baseline commit
+            if (
+                top := next((o for o in reversed(own) if o in below), None)
+            ):  # what the owner's newest code that c holds already has below it (a failure rechecked before the owner merged it) is the owner's, not c's
+                below = rev_range(repo, f"{top}..{c}")
             return all(g in settled(p) or (fcommits[g].keys().isdisjoint(below) and ftrees[g].isdisjoint(below.values())) for g in fails)  # fmt: skip
 
         while True:
@@ -648,7 +730,7 @@ class Checkers:
                 ]  # judged before f was requested, by a valid pass
                 judged = set().union(cover.get(None, ()), *(set(span[p]) if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
                 approved = (
-                    {span[p][head[p]] for p in done} | {base_tree}
+                    {span[p][head[p]] for p in done} | {base_tree, *own.values()}
                 )  # trees of the covered heads, and the baseline commit's: the owner's own starting point is never a failed tree
                 fcommits[f] = {c: t for c, t in span[f].items() if c not in judged}
                 ftrees[f] = set(fcommits[f].values()) - approved
@@ -672,7 +754,8 @@ class Checkers:
         overlap = {f: sorted(p for p in passes if order[p] < order.get(f, -1) and not span[p].keys().isdisjoint(span[f])) for f in fails}  # fmt: skip
         rechecks = {f: (rid, r.verdict) for rid, r in by.items() if x_of[rid] == approach.id and rid in bases for f in r.recheck_of}  # fmt: skip
         # dead: nothing can cover a commit above the failed head (the failure is a recheck itself, or this approach's one recheck of it failed)
-        unresolved = {f: (x_of[f], head[f], any(x in fails for x in by[f].recheck_of) or rechecks.get(f, (None, None))[1] == "fail") for f in fails if rechecks.get(f, (None, None))[1] != "pass"}  # fmt: skip
+        # based: the failure's own base is sound (:func:`sound`), so a pass that starts at its failed head builds on judged code; if its original was voided (D-180), nothing judged ``base..head`` and the recheck starts where a first review does
+        unresolved = {f: (x_of[f], head[f], any(x in fails for x in by[f].recheck_of) or rechecks.get(f, (None, None))[1] == "fail", sound(*bases[f])) for f in fails if rechecks.get(f, (None, None))[1] != "pass"}  # fmt: skip
         pending: dict[str, str] = {}
         for rid, a in assigned.items():
             if a is not None and a.detail.get("approach") == approach.id and self.written(f"reviewer-{rid}") is None:  # fmt: skip
@@ -694,6 +777,7 @@ class Checkers:
             rechecks,
             unresolved,
             chain,
+            own,
         )
 
     def review_of(
@@ -710,7 +794,7 @@ class Checkers:
         trigger whose commit is pending starts nothing, so a retried nomination does not start a second review.
 
         While the approach has an unresolved failed review (no passed recheck by this approach) or the commit descends from the failed head of
-        another approach's, a new review must be that review's recheck (D-135): the commit has to descend from the failed head, and the range then starts there with ``recheck_of`` set. Otherwise, or if that review is itself a
+        another approach's, a new review must be that review's recheck (D-135): the commit has to descend from the failed head, and the range then starts there with ``recheck_of`` set (where a first review would start, if the failure's own base is not sound: its original was voided, D-180). Otherwise, or if that review is itself a
         recheck or its one recheck has failed, the call is refused with ``review_failed`` (a report gets the failed review as its answer instead,
         or the pending recheck). A recheck that is still pending, or a ``recheck_of`` the caller gave that is not the review awaiting its
         recheck, or a base that is not a proper ancestor of the commit, is refused with ``invalid``.
@@ -741,7 +825,7 @@ class Checkers:
             if (
                 status == "uncovered"
             ):  # above the failed head of a failure that nothing can recheck: no pass covers it, under any approach
-                blocking = [rid for rid, (_, fh, dead) in cov.unresolved.items() if dead and self.ancestor(fh, head)]  # fmt: skip
+                blocking = [rid for rid, (_, fh, dead, _) in cov.unresolved.items() if dead and self.ancestor(fh, head)]  # fmt: skip
                 review, status = (blocking[-1], "failed") if blocking else (None, status)  # fmt: skip
             if status != "covered":
                 break
@@ -771,8 +855,8 @@ class Checkers:
         owner = cov.covered.get(
             base
         )  # the review whose chain the new review builds on (``None``: the baseline commit)
-        owed = {rid: (fh, dead) for rid, (x, fh, dead) in cov.unresolved.items() if self.ancestor(fh, head) or (x == approach.id and dead)}  # fmt: skip
-        abandoned = [rid for rid, (x, fh, _) in cov.unresolved.items() if x == approach.id and not self.ancestor(fh, head)]  # failed code of this approach that the commit does not build on  # fmt: skip
+        owed = {rid: (fh, dead) for rid, (x, fh, dead, _) in cov.unresolved.items() if self.ancestor(fh, head) or (x == approach.id and dead)}  # fmt: skip
+        abandoned = [rid for rid, (x, fh, *_) in cov.unresolved.items() if x == approach.id and not self.ancestor(fh, head)]  # failed code of this approach that the commit does not build on  # fmt: skip
         if len(abandoned) >= 2 and start["kind"] != "report":
             raise Refusal("review_failed", f"{abandoned[-2]} and {abandoned[-1]}, two reviews of {approach.id}, failed and the code was abandoned each time: after two failed reviews the approach has ended")  # fmt: skip
         want = start.get("recheck_of")
@@ -802,7 +886,14 @@ class Checkers:
             if want not in (None, *owed):
                 raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck ({', '.join(owed)})")  # fmt: skip
             owner = want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))  # fmt: skip
-            base = owed[owner][0]
+            if all(cov.unresolved[f][3] for f in owed):  # the recheck starts at the failed head; if a failure's own base is not sound (its original was voided), ``base`` stays where a first review starts and the chain is that of the pass that covers it  # fmt: skip
+                base = owed[owner][0]
+            elif (
+                base != baseline and base not in cov.covered
+            ):  # a base the caller gave: a failed head
+                raise Refusal("invalid", f"{', '.join(f for f in owed if not cov.unresolved[f][3])} has no sound base (its original was voided): the recheck starts at the baseline commit or the head of a passed review")  # fmt: skip
+            else:
+                owner = cov.covered.get(base)
         elif want:
             raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck")  # fmt: skip
         rechecked = list(owed)  # S1: every unresolved failure below the commit
@@ -942,7 +1033,7 @@ class Checkers:
 
         The approach is the failed review's for a recheck, else the caller's newest agreed approach whose published branch holds the head (a
         student's own approaches only; the postdoc's choice is the newest among all). ``base`` must be the problem's baseline commit or
-        the head of a passed review of the problem (any approach) and an ancestor of ``head``; for a recheck it is the failed review's head, and a failed
+        the head of a passed review of the problem (any approach) and an ancestor of ``head``; for a recheck it is the failed review's head (the base of a first review, if the failure's own base is not sound: its original was voided, D-180), and a failed
         review has one recheck (:meth:`review_of` refuses a second, and makes a recheck of any range that holds a failed head). Returns ``{review, status}`` with ``status`` ``started``, ``covered`` or ``pending``.
 
         Raises
@@ -979,11 +1070,9 @@ class Checkers:
             raise Refusal(
                 "invalid", "base must be an ancestor of head, and not head itself"
             )
-        if failed is not None:
-            if failed.id not in cov.overlap:
-                raise Refusal(
-                    "invalid", f"{failed.id} is not a failed review that found a fault"
-                )
+        if failed is not None and failed.id not in cov.overlap:
+            raise Refusal("invalid", f"{failed.id} is not a failed review that found a fault")  # fmt: skip
+        if failed is not None and (failed.id not in cov.unresolved or cov.unresolved[failed.id][3]):  # a failure whose own base is not sound (its original was voided, D-180) is rechecked from where a first review starts  # fmt: skip
             if base != failed.commit_range.split("..")[1]:
                 raise Refusal("invalid", f"a recheck of {failed.id} starts at its head, {failed.commit_range.split('..')[1]}")  # fmt: skip
         elif (
@@ -1718,7 +1807,7 @@ class Checkers:
         minutes left. A skeptic whose target is a candidate sees only its released verdict and rounded score (R-VIEW). A reviewer also gets the range,
         the purpose, the commits it is asked to vouch for (``commits_to_vouch``), the existing tests at the head (``project.test_paths``), the ``citation.flagged`` events and the
         ``trial.minor`` batches (flagged minor or configuration-only, so run without an early review) of commits in the range and, for a recheck, the
-        earlier review; an investigator the fault request, the proposal and its parameters and the discussion's thread id. Agent text passes R-SHOW.
+        earlier review and, if the range merges commits of ``main`` that its base lacks, ``main_commit``, the ``diff_base`` to judge against (``None`` if the merge conflicts) and the command that fetches it (D-179); an investigator the fault request, the proposal and its parameters and the discussion's thread id. Agent text passes R-SHOW.
         """
         me, sub = agent.lab_id, self.sub
         if (a := self.assignment(me)) is None:
@@ -1776,6 +1865,10 @@ class Checkers:
                 "commits_to_vouch": detail.get("commits", []),
                 "minor_batches": [{"commit": e["data"]["commit"], "lines": e["data"]["lines"], "config_only": e["data"].get("config_only", False)} for e in read_jsonl(sub.events.path) if e["event"] == "trial.minor" and e["data"]["commit"] in commits],
             }  # fmt: skip
+            if detail.get(
+                "main_commit"
+            ):  # D-179: the range merges commits of main (the owner's code, not the author's); the diff base lacks them
+                out["review"] |= {"main_commit": detail["main_commit"], "diff_base": detail.get("diff_base"), "fetch_diff_base": f"git fetch {MIRROR_MOUNT} {REVIEW_BASE_REF.format(me.removeprefix('reviewer-'))}" if "diff_base" in detail else None}  # fmt: skip
             out["review"]["recheck_of"] = [{"review": e.id, "path": self.where(e.id), "verdict": e.verdict, "findings": [{k: show(v, "text") for k, v in f.model_dump().items()} for f in e.findings]} for e in (find_record(sub.notebook, Review, rid)[0] for rid in detail["recheck_of"])]  # fmt: skip
         else:
             request = find_record(sub.notebook, Request, a.target)[0]

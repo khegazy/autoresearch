@@ -47,7 +47,10 @@ def test_a_rejected_head_that_main_later_holds_does_not_block_all_new_work(gh):
     gh.fake.pulls[7]["state"] = "open"
     gh.fake.merge(7)  # reopened and merged on GitHub by the owner
     gh.pulls.fetch_main()  # what the poll runs when any pull request is merged
-    assert gh.main() == rejected
+    assert gh.main() == git(
+        gh.bare, "rev-parse", "refs/heads/main"
+    )  # GitHub's merge commit, which holds the rejected head
+    assert git(gh.project, "merge-base", "--is-ancestor", rejected, gh.main()) == ""
     later = gh.commit("unrelated.py")  # new work on top of main
     assert gh.pulls.blocked([later]) == set()
 

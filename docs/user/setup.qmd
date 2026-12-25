@@ -464,7 +464,7 @@ the elapsed time and the settings. Nothing is uploaded unless you add a `wandb` 
 
 From phase 2 a student can propose a change to the project's shared code. The lab pushes the student's reviewed branch to your GitHub
 repository as `lab/<approach id>` and opens a pull request into `main`. You merge it (or close it) on GitHub; the lab sees the result within a few
-minutes, fetches `main` and tells the students. Nothing is offered unless you add a `github` block. The lab never merges: protect `main` so that only you can.
+minutes, fetches `main` and tells the students. Nothing is offered unless you add a `github` block. The lab never merges: protect `main` so that only you can. Merge a student's pull request with a **merge commit** or a **squash**, never a rebase-merge: a rebase-merge copies the student's commits under new ids, and the lab, which knows code by its commit id, would take those copies for your own code and not for the student's. A plain `git merge` of a student's branch that fast-forwards `main` is refused too: the lab does not adopt that `main`, logs a warning and tells you (`main.diverged`); merge it with `git merge --no-ff` instead.
 
 ::: {.callout-note collapse="true" title="Exact steps"}
 1. Make a **private** repository for the project on GitHub, with the project's history on `main` (the same commits as your project repository), and

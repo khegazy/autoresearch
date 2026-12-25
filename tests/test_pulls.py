@@ -15,10 +15,17 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from autoresearch.checkers import FIXED, merge_commit
 from autoresearch.console import Console, Refused
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import CODES, Refusal
-from autoresearch.pulls import FIXED, GitHubError, OpenPullRequest, Pulls, fenced
+from autoresearch.pulls import (
+    FAILURES_BEFORE_PING,
+    GitHubError,
+    OpenPullRequest,
+    Pulls,
+    fenced,
+)
 from autoresearch.records import (
     Approach,
     Finding,
@@ -115,9 +122,10 @@ class FakeGitHub:
         return httpx.Response(404, json={"message": "Not Found"})
 
     def merge(self, number: int) -> None:
-        """The owner merges on GitHub: ``main`` of the bare repository becomes the pull request's head."""
+        """The owner merges on GitHub with a merge commit (the button never fast-forwards; the lab refuses a ``main`` that does, D-179): ``main`` of the bare repository becomes a merge of the pull request's head."""
         pull = self.pulls[number]
-        git(self.bare, "update-ref", "refs/heads/main", pull["head"]["sha"])
+        merged = merge_commit(self.bare, git(self.bare, "rev-parse", "refs/heads/main"), pull["head"]["sha"], f"Merge pull request {number}")  # fmt: skip
+        git(self.bare, "update-ref", "refs/heads/main", merged)
         pull.update(state="closed", merged=True)
 
     def close_on_github(self, number: int) -> None:
@@ -463,13 +471,16 @@ def test_a_merge_is_fetched_back_and_published(gh):
     before = gh.main()
     gh.fake.merge(7)
     gh.pulls.step()
-    assert gh.main() == sha != before  # the lab's main moved to GitHub's
+    merged = git(
+        gh.bare, "rev-parse", "refs/heads/main"
+    )  # GitHub's merge commit of the pull request
+    assert gh.main() == merged != before  # the lab's main moved to GitHub's
     (moved,) = gh.events(
         "main.moved"
     )  # every agent is told, as after the start's follow of the origin (D-178)
-    assert before in moved["summary"] and sha in moved["summary"]
-    assert git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/main") == sha
-    assert git(gh.p.root / "project-hidden", "rev-parse", "refs/lab/main") == sha
+    assert before in moved["summary"] and merged in moved["summary"]
+    assert git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/main") == merged
+    assert git(gh.p.root / "project-hidden", "rev-parse", "refs/lab/main") == merged
     assert (
         read_state_json(
             gh.p.private / "state" / "pulls" / "PR-7.json", PullRequest
@@ -596,11 +607,17 @@ def test_a_conflict_goes_back_to_the_author_and_stays_out_until_updated(gh):
 
 def test_the_merges_are_reproducible_and_make_no_working_tree(gh):
     gh.opened()
-    one = gh.pulls.merge_commit(
-        gh.main(), gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]), "m"
+    one = merge_commit(
+        gh.project,
+        gh.main(),
+        gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]),
+        "m",
     )
-    two = gh.pulls.merge_commit(
-        gh.main(), gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]), "m"
+    two = merge_commit(
+        gh.project,
+        gh.main(),
+        gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]),
+        "m",
     )
     assert one == two and FIXED["GIT_AUTHOR_DATE"] == "@0 +0000"
     assert git(gh.project, "branch", "--show-current") == "work"  # no checkout happened
@@ -1155,9 +1172,9 @@ def test_the_merge_button_uses_the_merge_token_and_the_next_poll_sees_the_result
         "merge_method": "merge",
     }
     gh.pulls.step()
-    assert gh.main() == sha and [e["subject"] for e in gh.events("pr.merged")] == [
-        "PR-7"
-    ]
+    assert gh.main() == git(gh.bare, "rev-parse", "refs/heads/main") and [
+        e["subject"] for e in gh.events("pr.merged")
+    ] == ["PR-7"]
     with pytest.raises(Refusal, match="not an open pull request"):
         gh.pulls.merge(7)
 
@@ -1292,6 +1309,26 @@ def test_a_report_names_the_pull_requests_its_trials_ran_on(gh):
         __import__("autoresearch.records", fromlist=["Report"]).Report, result["report"]
     )[0]
     assert report.pending_capabilities == ["PR-7"]
+
+
+def test_a_main_that_fast_forwards_student_work_is_told_once_and_is_no_github_failure(
+    gh,
+):
+    """The owner's merge fast-forwarded GitHub's ``main`` to the pull request's head (D-179): the lab keeps its ``main``, tells the owner once, and a later poll neither repeats it nor calls it a GitHub failure."""
+    sha, _ = gh.opened()
+    git(
+        gh.project, "update-ref", f"refs/lab/student/{sha}", sha
+    )  # what ``fetch_commit`` recorded when it took the commit
+    before = gh.main()
+    git(gh.bare, "update-ref", "refs/heads/main", sha)
+    gh.fake.pulls[7].update(state="closed", merged=True)
+    for _ in range(FAILURES_BEFORE_PING + 2):
+        gh.pulls.next_poll = EPOCH
+        gh.pulls.step()
+    assert gh.main() == before and gh.pulls.records()[0].state == "open"
+    (told,) = gh.events("main.diverged")
+    assert sha[:12] in told["summary"] and "fast-forwards student work" in told["summary"] and "reset" in told["summary"]  # fmt: skip
+    assert not gh.events("github.failed")
 
 
 def test_a_rejected_pull_request_that_main_later_holds_is_lifted_once_and_the_owner_is_told(gh):  # fmt: skip

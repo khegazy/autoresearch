@@ -105,7 +105,6 @@ def rig(make_rig):  # noqa: F811
     rig = make_rig(evaluation={**SUBMISSION_LAB["evaluation"], "overfit_gap": 0.7})
     [path] = glob_records(rig.p.notebook, Report)
     path.unlink()  # the rig's own RP-001: these tests make their own reports
-    git(rig.project, "branch", "idea/1")
     rig.sub.fetch = lambda agent, approach, bundle: (
         rig.head
     )  # a commit the mirror holds: a finding's audit is cloned at its trials' commit
@@ -634,7 +633,7 @@ def test_a_crash_inside_the_clone_leaves_an_assignment_and_the_next_step_starts_
 def test_a_report_of_an_approach_without_a_branch_is_audited_from_the_baseline_and_the_assignment_says_so(
     rig,
 ):
-    git(rig.project, "branch", "-D", "idea/1")
+    git(rig.project, "checkout", "-q", "main"), git(rig.project, "branch", "-D", "idea/1")  # make_rig leaves idea/1 checked out (D-179)  # fmt: skip
     problem, text = find_record(rig.p.notebook, Problem, "P-001")
     write_record(
         rig.p.notebook, problem.model_copy(update={"baseline_commit": rig.base}), text
@@ -1065,7 +1064,7 @@ def test_a_report_with_trials_on_an_approach_with_no_branch_is_refused_its_audit
     rig,
 ):
     a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs="other")
-    git(rig.project, "branch", "-D", "idea/1")
+    git(rig.project, "checkout", "-q", "main"), git(rig.project, "branch", "-D", "idea/1")  # make_rig leaves idea/1 checked out (D-179)  # fmt: skip
     assert report(rig, [a, b], swept=["optim.lr"])["ok"]
     rig.checkers.step(), rig.checkers.step(), rig.checkers.step()
     assert skeptics(rig) == [] and owed(rig) == [
@@ -1079,7 +1078,7 @@ def test_a_report_with_trials_on_an_approach_with_no_branch_is_refused_its_audit
 def test_a_report_of_no_trials_on_an_approach_with_no_branch_and_no_baseline_commit_is_refused_not_cloned_from_the_default_checkout(
     rig,
 ):
-    git(rig.project, "branch", "-D", "idea/1")
+    git(rig.project, "checkout", "-q", "main"), git(rig.project, "branch", "-D", "idea/1")  # make_rig leaves idea/1 checked out (D-179)  # fmt: skip
     git(
         rig.p.root / "mirror.git", "branch", "-D", "idea/1"
     )  # the mirror's copy too: no trial published a branch, so no review is owed

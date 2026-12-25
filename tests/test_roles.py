@@ -100,6 +100,9 @@ def test_role_file(role, tools, lab):
             "proposed_rate_at_current_delta",
             "untestable_pairs",
             "not_computed",
+            "main_commit",
+            "diff_base",
+            "fetch_diff_base",  # the keys of a reviewer's assignment that merges main (D-179; ``Checkers.assignment_view``)
         }
     )  # the keys of ``what_if``'s answer, the statuses a candidate shows, such as `not_judged`, the investigator's seven answer keys, the refusal codes (spec Sec. 5.1), the fields of a run record, such as `pending_capabilities`, and the marks of the decision log, such as `rejected_by_professor`
     # and the keys of the role's own ``lab_state``, such as the postdoc's `waiting_for_share` (D-110)

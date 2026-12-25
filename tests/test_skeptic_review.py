@@ -78,7 +78,7 @@ def test_a_report_on_an_approach_without_a_branch_still_gets_its_audit(rig):  # 
     """A report may name no trials (a ``bad`` verdict from reading alone), and an approach that never fetched has no branch in the lab's
     repository. ``Checkers.audit`` then fails at ``git rev-parse refs/heads/<branch>`` at every step (logged every few seconds), the audit
     never starts, and the report can never be accepted."""
-    git(rig.project, "branch", "-D", "idea/1")
+    git(rig.project, "checkout", "-q", "main"), git(rig.project, "branch", "-D", "idea/1")  # make_rig leaves idea/1 checked out (D-179)  # fmt: skip
     problem, text = find_record(
         rig.p.notebook, Problem, "P-001"
     )  # the fallback needs a baseline commit (second review, ruling R6)

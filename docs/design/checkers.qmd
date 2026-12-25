@@ -36,7 +36,10 @@ Only the lab makes a checker. `Checkers.assign(role, target=..., kind=..., input
 2. **Write `state/agents/<id>/assignment.json`** (`records.Assignment`): `target`, `kind`, `inputs`, `created_at`, and two keys this
    build adds, `problem` (whose `budget.review` pays for the checker's trials) and `detail` (the trigger's `author`, a skeptic's
    `commit`, a reviewer's `purpose`, `requested_by` and `recheck_of`, an investigator's `proposal`). For a reviewer the lab adds
-   `diff_lines`, the added plus deleted lines of `git diff --numstat base..head`, a binary file counting 100.
+   `diff_lines`, the added plus deleted lines of `git diff --numstat base..head`, a binary file counting 100. If `head` holds commits of `main` that `base` lacks
+   (the author merged `main`), it adds `main_commit` (the newest of the owner's own states that `head` holds, `Coverage.own`) and, unless the merge conflicts, `diff_base`: a commit of the tree `git merge-tree` makes of `base` and
+   `main_commit`, published to the mirror as `refs/lab/review-base/<RV id>`. The reviewer judges `git diff diff_base head`, the author's change alone, and
+   `diff_lines` is counted over it (D-179).
 3. **Create the session** (`Sessions.create(agent_id, checkout)`): the clone of the mirror is checked out at the audited commit
    (skeptic, detached) or on `review/<RV id>` at the head of the range (reviewer) before it is moved into place. The record is
    `stopped` with reason `created`. If creation fails the assignment file is removed again.
@@ -350,7 +353,9 @@ a trial's first move into a settled state, so a batch asks for one summary, also
 1. A review belongs to an approach through `assignment.json`'s `detail["approach"]`, which the triggers write; the `review` record has no
    such field in the specification. Reviews without it (a test's) are ignored by coverage.
 2. The problem's baseline commit counts as covered. Without this a trial run at the unchanged baseline code (a common refinement trial)
-   would never count, because no range contains the base of a range.
+   would never count, because no range contains the base of a range. So does the first-parent chain of the lab's `main` above it, as the owner's own code
+   (D-179; not the history of a merged pull request, and not a chain commit that lies in a review's range unless that review's `main_commit` has it below it, which a fast-forward of a student's branch would otherwise put there; cut at a failed range; a later chain commit counts only if its first parent does, never because that parent is a reviewed head), and so does a clean merge of `main` (two parents, the
+   first covered, the second one of that chain, the tree exactly what `git merge-tree` makes of them) into a covered commit; a conflict or a hand edit in the merge is not covered.
 3. `submit_report` is not refused when its head is not covered, as the specification says (item 1.1); it starts the review and the
    report names it. Only a nomination, a pull request and an acceptance are refused.
 4. `request_review` returns `{review, status}`, not just the id. The approach is the failed review's (a recheck) or the newest of the

@@ -10,7 +10,12 @@ import time
 from pathlib import Path
 
 import pytest
-from autoresearch.git_fetch import FetchRefused, bundle_branch, fetch_commit
+from autoresearch.git_fetch import (
+    FetchRefused,
+    bundle_branch,
+    fetch_commit,
+    record_student_commits,
+)
 
 from helpers import GIT_IDENTITY
 
@@ -97,16 +102,18 @@ class Fixture:
         git(self.clone, "commit", "-qm", "work", "--allow-empty")
         return git(self.clone, "rev-parse", "HEAD")
 
-    def fetch(self, mode: str = "run", timeout_s: int = 60) -> str:
+    def fetch(
+        self, mode: str = "run", timeout_s: int = 60, branch: str = "idea/1"
+    ) -> str:
         (self.bin / "mode").write_text(mode)
         made = bundle_branch(
-            fetch_root=self.fetch_root, clone=self.clone, agent_id="student1-g1", branch="idea/1", podman=str(self.bin / "podman"),
+            fetch_root=self.fetch_root, clone=self.clone, agent_id="student1-g1", branch=branch, podman=str(self.bin / "podman"),
             podman_env={"PATH": os.environ["PATH"], **GIT_IDENTITY}, image="img", flags=["--network=none"],
             container_args=("--memory=4g",), name="test-fetch-student1-g1", timeout_s=timeout_s,
         )  # fmt: skip
         return fetch_commit(
             lab_repo=self.lab, mirror=self.mirror, hidden=self.hidden, fetch_root=self.fetch_root, agent_id="student1-g1",
-            branch="idea/1", protected=["evaluate.py", "data/*"], main_branch="main", bundle=made,
+            branch=branch, protected=["evaluate.py", "data/*"], main_branch="main", bundle=made,
         )  # fmt: skip
 
     def calls(self) -> list[list[str]]:
@@ -134,6 +141,7 @@ def test_a_clean_branch_is_bundled_checked_and_published_as_exact_refs_only(fx):
     assert f"refs/lab/incoming/student1-g1 {commit}" in refs(fx.hidden)
     assert "refs/heads/idea/1" not in refs(fx.hidden)
     assert f"refs/lab/incoming/student1-g1 {commit}" in refs(fx.lab)
+    assert f"refs/lab/student/{commit} {commit}" in refs(fx.lab) and "refs/lab/student" not in refs(fx.mirror)  # fmt: skip
     assert (
         list((fx.fetch_root / "student1-g1").glob("*.bundle")) == []
     )  # the bundle is gone
@@ -170,11 +178,34 @@ def test_the_container_gets_only_the_clone_read_only_and_an_empty_out_folder_wit
 
 
 def test_an_amended_branch_replaces_the_old_one(fx):
-    fx.commit(model="x = 2\n")
+    first = fx.commit(model="x = 2\n")
     fx.fetch()
     git(fx.clone, "reset", "-q", "--hard", "HEAD~1")
     second = fx.commit(model="x = 3\n")
     assert fx.fetch() == second and f"refs/heads/idea/1 {second}" in refs(fx.mirror)
+    assert f"refs/lab/student/{first} {first}" in refs(
+        fx.lab
+    )  # the record keeps the replaced commit (D-179)
+
+
+def test_a_reviewers_branch_tip_is_recorded_like_a_students(fx):
+    """A reviewer's ``submit_checker_trial(branch_tip=True)`` fetches through the same ``fetch_commit``, with its ``review/<RV id>`` branch."""
+    git(fx.clone, "branch", "review/RV-001")
+    git(fx.clone, "checkout", "-q", "review/RV-001")
+    tip = fx.commit(**{"tests__test_new.py": "def test_new():\n    assert True\n"})
+    assert fx.fetch(branch="review/RV-001") == tip
+    assert f"refs/lab/student/{tip} {tip}" in refs(fx.lab)
+
+
+def test_the_record_of_student_commits_is_idempotent_skips_a_missing_commit_and_writes_one_ref_each(
+    fx,
+):
+    tip = fx.commit(model="x = 2\n")
+    git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
+    for _ in range(2):  # the second call changes nothing
+        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]])  # only a full lower-case id  # fmt: skip
+    assert refs(fx.lab).count("refs/lab/student/") == 1 and f"refs/lab/student/{tip} {tip}" in refs(fx.lab)  # fmt: skip
+    record_student_commits(fx.lab, [])
 
 
 @pytest.mark.parametrize(
@@ -183,12 +214,15 @@ def test_an_amended_branch_replaces_the_old_one(fx):
     ids=["edited", "deleted", "added under a protected glob"],
 )
 def test_a_changed_protected_file_is_refused_and_nothing_is_published(fx, change):
-    fx.commit(**change)
+    refused = fx.commit(**change)
     with pytest.raises(
         FetchRefused, match=r"protected.*merge main into your branch"
     ) as caught:
         fx.fetch()
     assert caught.value.attack is False
+    assert f"refs/lab/student/{refused} {refused}" in refs(
+        fx.lab
+    )  # a refused commit is a student's too (D-179)
     assert "refs/heads/idea/1" not in refs(
         fx.mirror
     ) and "refs/lab/incoming" not in refs(fx.lab) + refs(fx.hidden)
