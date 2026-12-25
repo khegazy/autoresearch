@@ -3681,14 +3681,15 @@ accepted; one that is then not resumed is the `planter` fault of `live-check` (D
 **D-176. Lab-fault retries wait until the batch has settled (the builder, 25 Dec 2026; found by the Phase 2 acceptance run).**
 *What:* `Submission.retry_lab_faults` retried a failed trial at the pass that found it, so trials that failed in different
 passes were retried in different batches, one job each. Now a failed trial is not retried while another trial of its batch is in
-flight (`IN_FLIGHT`: queued, running, or finished and waiting for the scorer). The failures that remain in the pass after the
+flight (`IN_FLIGHT`, from `pending` to `finished`). The failures that remain in the pass after the
 last sibling settles are grouped as before and share jobs, `gpus_per_node` to a job. A sibling in any state that is not in flight (`scored`, `failed`, `cancelled`,
-`rejected`, `invalid`) does not hold the batch. For a `noise` run the wait is for every noise run of its problem (the
-5 batches of one opening), not only its own batch: `open_problems` releases a problem only after every noise run has ended and
-its retry is made, so the wait costs nothing and packs the retries as the originals were. A student's trial waits only for its own
-batch, which keeps its latency. The `lab_io` rule (a read failure waits for its batch's job to end) and the budget checks
-per group are unchanged; nothing waits for ever, because a trial ends with its job (the supervisor's limits and Slurm's) or, once
-`finished`, at the scorer's timeout. *Why:* a scoring outage failed all 20 opening `noise` runs of P-007, which had run as 5 jobs of 4.
+`rejected`, `invalid`) does not hold the batch, and no trial waits for another batch: the builder's first version made a
+`noise` run wait for every noise run of its problem, and the adversarial review showed that this delays a problem's opening
+(a batch that failed at its start waited for another still running) while the wait per batch already gives 5 retry jobs for
+the 5 failed jobs. The `lab_io` rule (a read failure waits for its batch's job to end) and the budget checks
+per group are unchanged; nothing waits for ever, because the trials of a batch move through submission together, a trial ends with its job (the
+supervisor's limits and Slurm's), and a `finished` one is scored in its turn in the lab's one scorer queue. Calls with different
+inputs packed into one job still retry as separate batches, as before. *Why:* a scoring outage failed all 20 opening `noise` runs of P-007, which had run as 5 jobs of 4.
 The scorer runs one child at a time, so the failures (`lab_io`) arrived about 22 s apart and each pass found one new failure: 20 retry
 jobs, which under `jobs.total_max: 4`, shared with other problems' opening and hidden runs, ran from 03:59 to 06:09. The problem was
 released 3 hours after it was opened, and its student sat idle. *Reverse if:* the scorer comes to fail a batch's trials in one pass, or a

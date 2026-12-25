@@ -268,10 +268,11 @@ def test_a_sibling_that_ends_cancelled_or_invalid_settles_the_batch(
     assert len(retries_of(lab, ids[0])) == 1
 
 
-def test_the_failed_noise_runs_of_a_problem_are_retried_together_across_batches(
+def test_the_failed_noise_runs_of_each_batch_are_retried_as_one_batch_without_waiting_for_another_batch(
     tmp_path,
 ):
-    """The 20 failed noise runs of P-007 were 5 batches of 4: the retries must be 5 jobs, not 20."""
+    """The 20 failed noise runs of P-007 were 5 batches of 4: the retries must be 5 jobs, not 20, and a settled batch is
+    retried while another still runs (the review of D-176: a wait across batches only delays the problem's opening)."""
     lab = make_submission(tmp_path)
     noise = lab.sub.add_batch("noise", template="poisson", overrides={}, seeds=list(range(8)), steps=100, commit="e" * 40, branch="main", problem="P-001")  # fmt: skip
     lab.sub.step()
@@ -279,11 +280,19 @@ def test_the_failed_noise_runs_of_a_problem_are_retried_together_across_batches(
     for label in ("e1", "e2"):
         lab.api.set(label, "running", slurm_job_id="42", slurm_state="RUNNING")
     lab.sub.step()
-    for trial in noise[:7]:
+    first = [t for t in noise if lab.sub.runs[t].batch == lab.sub.runs[noise[0]].batch]
+    second = [t for t in noise if t not in first]
+    for trial in first[:-1]:
         lab_fault_exit(lab, trial)
         lab.sub.step()
-        assert len(lab.sub.runs) == 8  # one noise run of the other batch still runs
-    lab_fault_exit(lab, noise[7])
+        assert len(lab.sub.runs) == 8  # a sibling of its batch still runs
+    lab_fault_exit(lab, first[-1])
+    lab.sub.step()
+    assert (
+        sorted(r.retry_of for r in lab.sub.runs.values() if r.retry_of) == first
+    )  # the other batch still runs
+    for trial in second:
+        lab_fault_exit(lab, trial)
     lab.sub.step()
     retried = [r for r in lab.sub.runs.values() if r.retry_of]
     assert sorted(r.retry_of for r in retried) == noise and len({r.batch for r in retried}) == 2  # fmt: skip
