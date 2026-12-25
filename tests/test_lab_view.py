@@ -82,6 +82,17 @@ def test_a_student_sees_its_problem_budgets_trials_gate_and_nothing_of_a_peers_a
     assert peer["problems"] == [] and peer["approaches"] == []
 
 
+def test_the_batch_of_a_trial_is_in_the_submit_reply_and_in_lab_state(tmp_path):
+    lab = make_phase1(tmp_path)
+    reply = lab.sub.submit_trial(
+        lab.agent, SubmitTrial(template="poisson", seeds=[0, 1], approach="A-001")
+    )
+    [flying] = lab.call(lab.agent, "lab_state")["approaches"]
+    batches = {t["id"]: t["batch"] for t in reply["trials"]}
+    assert batches == {t: lab.sub.runs[t].batch for t in batches} and batches.keys() == {t["trial"] for t in flying["trials_in_flight"]}  # fmt: skip
+    assert all(t["batch"] == batches[t["trial"]] and t["batch"].startswith("B-") for t in flying["trials_in_flight"])  # fmt: skip
+
+
 def test_the_gate_that_would_block_the_next_trial_is_named(tmp_path):
     lab = make_phase1(tmp_path, lab_changes={"budget": {**BIG_BUDGET, "problem": {**BIG_BUDGET["problem"], "default": {"node_hours": 0.2, "trials": 1, "days": 7}}}})  # fmt: skip
     [problem] = lab.call(lab.agent, "lab_state")["problems"]

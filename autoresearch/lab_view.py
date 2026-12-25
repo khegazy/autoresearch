@@ -793,7 +793,7 @@ class LabView:
             owed, line = sub.summary_due(a.id), (a.claim.splitlines() or [""])[0]
             entries.append({
                 "approach": a.id, "problem": a.problem, "status": a.status, "objections": len(a.objections),
-                "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in IN_FLIGHT],
+                "trials_in_flight": [{"trial": t, "batch": sub.runs[t].batch, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in IN_FLIGHT],
                 "flow_status": status, "task": task, "summary_due": owed and {"batch": owed["batch"]},
                 "one_line": show(line if len(line) <= 200 else line[:199] + "…", "text"),
             })  # fmt: skip
