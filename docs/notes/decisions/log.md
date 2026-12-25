@@ -3835,7 +3835,6 @@ Not reproduced: one failure of `test_the_flow_asserts_that_a_verdict_exists_was_
 *Why:* `coverage` is a security boundary, so it must fail closed, but it must not block a correct student. The 80-scenario run was too small to be sure the fix of bug B held after D-179 added the owner's own code to the rule. The model does not make owner commits (its `main` is the baseline), so the owner's trees have their own named test.
 *Reverse if:* a wider run finds a disagreement with the model (then fix `coverage` or the model, whichever misreads the rule), or the owner decides the owner's own trees may be failed trees.
 
-
 **D-183. The lab's git commands start no background maintenance (the lead, 25 Dec 2026; found by the NERSC zombie incident).**
 *What:* `git_fetch.HARDENED_CONFIG`, the `-c` settings of every git command the lab runs (`lab_git`), gains
 `maintenance.auto=false`. *Why:* git 2.51 starts `git maintenance run --auto` as a detached process after a commit, merge or
