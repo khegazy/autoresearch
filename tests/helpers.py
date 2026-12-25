@@ -232,7 +232,7 @@ def reap_orphan_zombies() -> int:
             zombies.add(int(entry.name))
     if not zombies:
         return 0
-    owned = {p.pid for p in gc.get_objects() if isinstance(p, subprocess.Popen) and p.returncode is None}  # fmt: skip
+    owned = {p.pid for p in gc.get_objects() if issubclass(type(p), subprocess.Popen) and p.returncode is None}  # type(), not isinstance: isinstance reads __class__, which some modules (torch) answer with a warning  # fmt: skip
     reaped = 0
     for pid in zombies - owned:
         with contextlib.suppress(ChildProcessError):
