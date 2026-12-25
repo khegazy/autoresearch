@@ -3678,6 +3678,18 @@ first use of D-173 on the live lab refused the planter it had just stopped. A pl
 accepted; one that is then not resumed is the `planter` fault of `live-check` (D-173). *Reverse if:* the procedure stops
 `serve` alone and leaves the agents' records as they are.
 
+**D-177. The scripted agent answers what the live notebook makes owed (the lead, 25 Dec 2026; found by the Phase 2
+acceptance run).** *What:* after D-172 the planter (`student3-g2`) posted its intent and was refused at the next step:
+`answer_preflight` must answer every match of the intent's pre-flight and every other open problem, and the live
+notebook gave eight matches the scenario, written for a fresh rehearsal lab, could not know. The same holds for a key
+finding pushed by another student, which refuses `submit_trial` (`gate_key_finding`). D-172's handler in
+`tests/rehearsal/agent.py` (`act`) now answers each kind of owed item and calls again, at most 4 times in all:
+summaries are acknowledged `no_effect`, key findings answered `no_effect`, and a pre-flight refused "answer every match
+(or other problem) and no other" gets each missing id as `unrelated` and loses the ids not asked, in a copy of the
+step's arguments (the scenario's own answers are kept). *Why:* the planter's items F1 to F5 test the lab's guards, not
+the board, and a real student answers these the same way. *Reverse if:* the planter is to test the pre-flight
+itself; then its scenario must read the matches from the intent's answer.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

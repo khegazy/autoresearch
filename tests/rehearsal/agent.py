@@ -456,18 +456,43 @@ def console(ctx: Context, step: dict) -> dict:
 def act(ctx: Context, step: dict) -> dict:
     """Do the step's action once and return its answer (the module docstring lists the actions)."""
     if "tool" in step:
-        call = lambda: lab_call(ctx, "POST", f"/lab/v1/tools/{step['tool']}", step.get("args", {}), patient=step["tool"] in READS)  # noqa: E731  # fmt: skip
+        args = json.loads(
+            json.dumps(step.get("args", {}))
+        )  # a copy: the owed answers below are added to it, never to the scenario
+        call = lambda: lab_call(ctx, "POST", f"/lab/v1/tools/{step['tool']}", args, patient=step["tool"] in READS)  # noqa: E731  # fmt: skip
         answer = call()
-        # The completion summaries the gate names depend on the tags of the refused call itself, so no scenario can list them
-        # in advance: answer each as a student would (``no_effect``) and make the call again, at most 3 times in all, since a
-        # summary approved meanwhile is owed too (D-172). A refused answer fails the step with its own reason.
-        for _ in range(2):
-            if answer.get("code") != "gate_summary_ack":
+        # What the lab says is owed depends on the live notebook (the tags of the refused call, the findings pushed meanwhile, the
+        # matches of a pre-flight), so no scenario can list it in advance: answer it as a student would and call again, at most
+        # 4 times in all (D-172, D-177). A refused answer fails the step with its own reason. Owed:
+        #   ``gate_summary_ack``: each RP- id named, acknowledged ``no_effect``;
+        #   ``gate_key_finding``: each F- id named, answered ``no_effect`` with ``respond_key_finding``;
+        #   ``answer_preflight`` refused "answer every <match|other problem> and no other": the missing ids added as ``unrelated``,
+        #   the ones not asked removed, in ``answers`` or ``other_problems``.
+        for _ in range(3):
+            code, reason = answer.get("code"), answer.get("reason", "")
+            owed = {"gate_summary_ack": ("acknowledge_summary", r"\bRP-[0-9]+\b", lambda i: {"report": i, "value": "no_effect"}),
+                    "gate_key_finding": ("respond_key_finding", r"\bF-[0-9]+\b", lambda i: {"finding": i, "response": "no_effect", "reason": "a scripted test agent: no effect on its work"})}.get(code)  # fmt: skip
+            if owed:
+                for ident in sorted(set(re.findall(owed[1], reason))):
+                    done = lab_call(ctx, "POST", f"/lab/v1/tools/{owed[0]}", owed[2](ident), patient=False)  # fmt: skip
+                    if not done.get("ok"):
+                        fail(ctx, step, f"{owed[0]} {ident} was refused", done)
+            elif step["tool"] == "answer_preflight" and code == "invalid" and (m := re.match(r"answer every (match|other problem) and no other: missing (.*), not asked (.*)$", reason)):  # fmt: skip
+                given = args.setdefault(
+                    "answers" if m[1] == "match" else "other_problems", {}
+                )
+                for ident in re.findall(r"[A-Z]+-[0-9]+", m[3]):
+                    given.pop(ident, None)
+                for ident in re.findall(r"[A-Z]+-[0-9]+", m[2]):
+                    given.setdefault(
+                        ident,
+                        {
+                            "answer": "unrelated",
+                            "reason": "a scripted test agent: not related to its test",
+                        },
+                    )
+            else:
                 break
-            for report in sorted(set(re.findall(r"\bRP-[0-9]{3,}\b", answer.get("reason", "")))):  # fmt: skip
-                ack = lab_call(ctx, "POST", "/lab/v1/tools/acknowledge_summary", {"report": report, "value": "no_effect"}, patient=False)  # fmt: skip
-                if not ack.get("ok"):
-                    fail(ctx, step, f"acknowledge_summary {report} was refused", ack)
             answer = call()
         return answer
     if "git" in step:
