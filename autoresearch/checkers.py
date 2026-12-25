@@ -569,13 +569,16 @@ class Checkers:
 
         This is :func:`~autoresearch.git_fetch.check_tree`, the test that ``fetch_commit`` and ``submit_trial`` apply to a commit when they take it
         (a protected file that is absent or differs, a link, a shadowed module, a forbidden name); a commit taken before ``main`` moved is not tested
-        again unless a review is about to use it. It fails closed: every refusal counts, and the text is the refusal's own.
+        again unless a review is about to use it. It fails closed: every refusal counts, and the text is the refusal's own; so does any error of the git
+        calls (a missing object, a broken repository), with a text that names it.
         """
         project = self.sub.lab.project
         try:
             check_tree(self.sub.root / "project", head, project.protected_files, project.main_branch)  # fmt: skip
         except FetchRefused as error:
             return str(error)
+        except Exception as error:
+            return f"the tree check could not run ({type(error).__name__}: {error})"
         return None
 
     def tip(self, approach: Approach) -> str | None:
@@ -928,7 +931,7 @@ class Checkers:
             why := self.tree_refusal(head)
         ):  # D-184: no reviewer for a head the tree check refuses against the current main (a head without the owner's new protected files cannot run the owner's tests; a report's trials ran on the old code)
             main = self.sub.lab.project.main_branch
-            raise Refusal("invalid", f"commit {head[:12]} fails the lab's tree check against {main}, so no review was started: {why}. Work at a head that passes it" + (f" and run again the trials the report cites at a commit that holds {main}" if start["kind"] == "report" else ""))  # fmt: skip
+            raise Refusal("invalid", f"commit {head[:12]} fails the lab's tree check against {main}, so no review was started: {why}. Work at a head that passes it" + (f". The review reads the trials the report cites, and the reviewer may question trials that ran before you merged {main}" if start["kind"] == "report" else ""))  # fmt: skip
         agent_id = self.assign(
             "reviewer", target=f"{base}..{head}", kind=start["kind"], inputs=[], problem=approach.problem,
             detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": rechecked, "commits": [c for c in dict.fromkeys(commits) if c not in cov.covered and c in rev_range(repo, f"{base}..{head}")]},
@@ -1334,9 +1337,10 @@ class Checkers:
         0. **Audits** (:meth:`start_audits`).
         1. **Clock.** A checker whose record says ``running`` and that has none of its own trials in flight is charged the time since its last
            tick (at most :data:`MAX_TICK_S`); a paused or stopped one, or one waiting for its trial, is not (item 3).
-        1b. **Stale head (D-184).** A running reviewer with no record whose head the lab's tree check now refuses against ``main`` (:meth:`tree_refusal`; ``main``
-           moved after the review started) gets the lab's "not finished" record with that reason, and its session is ended as in item 4. It fails
-           nothing of the author's (:meth:`coverage`).
+        1b. **Stale head (D-184).** A reviewer with no record, in any session state but ``replaced`` (waiting in the queue, running, paused, stopped by the owner), whose
+           head the lab's tree check now refuses against ``main`` (:meth:`tree_refusal`; ``main`` moved after it was assigned) gets the lab's "not finished"
+           record with that reason, and its session is ended as in item 4 (a waiting one is made final, so the queue never starts it). It fails nothing of the
+           author's (:meth:`coverage`). A running reviewer's own trial is not cancelled: it ends and charges ``budget.review`` as after a submit.
         2. **Limit record.** A checker stopped as ``limit_reached`` whose wind-down has ended and that wrote no record gets the lab's record
            (:meth:`write_limit_record`); one that submitted during its grace time is left alone.
         3. **Budget wait.** A checker stopped as ``budget_review`` whose marker says how much it needed is resumed (the marker and its usage are
@@ -1360,10 +1364,14 @@ class Checkers:
                 continue
             last, self.ticked[agent_id] = self.ticked.get(agent_id), now
             try:  # one checker's damaged record must not stop the others' clocks
+                if role_of(agent_id) == "reviewer" and record.state != "replaced" and self.written(agent_id) is None and (why := self.tree_refusal(assignment.target.split("..")[1])):  # fmt: skip
+                    # D-184: ``main`` moved after this review was assigned; whatever its session state (waiting in the queue, running, paused, stopped by the owner) the lab ends it as not finished
+                    self.write_limit_record(agent_id, assignment, f"the head fails the lab's tree check against {sub.lab.project.main_branch}: {why}")  # fmt: skip
+                    if (
+                        record.state != "running"
+                    ):  # a running one is ended by item 4, just below
+                        self.finish(self.sessions.proxy_agent(agent_id))
                 if record.state == "running":
-                    if role_of(agent_id) == "reviewer" and self.written(agent_id) is None and (why := self.tree_refusal(assignment.target.split("..")[1])):  # fmt: skip
-                        # D-184: ``main`` moved after this review started; the lab ends it as not finished, and the session is ended just below
-                        self.write_limit_record(agent_id, assignment, f"the head fails the lab's tree check against {sub.lab.project.main_branch}: {why}")  # fmt: skip
                     if (
                         self.written(agent_id) is not None
                     ):  # submitted, but the session is still up (its stop failed, or serve restarted): end it
@@ -1700,6 +1708,10 @@ class Checkers:
         of the reviewer at that commit has passed (Q-REVIEW-1).
         """
         assignment = self.open_assignment(agent)
+        if (
+            why := self.tree_refusal(assignment.target.split("..")[1])
+        ):  # D-184: ``main`` may have moved since the last ``step``, which then ends this review as not finished
+            raise Refusal("invalid", f"your head fails the lab's tree check against {self.sub.lab.project.main_branch}, so the review cannot be submitted: {why}")  # fmt: skip
         tests = self.own_test_runs(agent.lab_id)[
             0
         ]  # every run of the review counts in tests_run

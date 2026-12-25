@@ -16,7 +16,12 @@ from autoresearch.lab_tools import Refusal
 from autoresearch.records import Approach, Report, Review, list_records
 
 from helpers import GIT_IDENTITY, wait_for
-from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
+from test_checkers import (  # noqa: F401  (``make_rig`` is a fixture)
+    finish_test_run,
+    git,
+    make_rig,
+    review_fields,
+)
 from test_review import REPORT, rv  # noqa: F401  (``rv`` is a fixture)
 from test_review_early import cover
 
@@ -459,7 +464,7 @@ def test_a_report_review_at_a_head_that_lacks_mains_protected_file_starts_no_rev
     on_main(rv, "evaluate.py", "x = 2\n")
     refused = rv.call(rv.student, "submit_report", **REPORT)
     assert refused["code"] == "invalid" and not rv.pending(), refused
-    assert "evaluate.py" in refused["reason"] and "merge main" in refused["reason"] and "run again the trials the report cites" in refused["reason"]  # fmt: skip
+    assert "evaluate.py" in refused["reason"] and "merge main" in refused["reason"] and "may question trials that ran before you merged main" in refused["reason"]  # fmt: skip
     assert not [
         r for r in list_records(rv.p.notebook, Report) if r.id != "RP-001"
     ]  # no report was written
@@ -533,3 +538,72 @@ def test_a_refusal_of_the_tree_check_that_names_no_file_also_starts_no_reviewer_
     (review,) = list_records(rv.p.notebook, Review)
     assert review.originator == "lab_manager" and review.findings[0].description.startswith("not finished: the head fails the lab's tree check against main: ") and "symbolic link" in review.findings[0].description  # fmt: skip
     wait_for(lambda: rv.sessions.read_record("reviewer-RV-001").state == "stopped", "the reviewer's session to end")  # fmt: skip
+
+
+def reviewer_ended_as_not_finished(rv, agent_id="reviewer-RV-001"):  # noqa: F811
+    """Assert that the lab ended the review as not finished and made its session final (the queue never starts it); return the review."""
+    assert not rv.pending()
+    (review,) = list_records(rv.p.notebook, Review)
+    assert review.originator == "lab_manager" and review.findings[0].description.startswith("not finished: the head fails the lab's tree check against main: ")  # fmt: skip
+    wait_for(lambda: (r := rv.sessions.read_record(agent_id)).state == "stopped" and r.stop_reason == "submitted", "the reviewer's session to be made final")  # fmt: skip
+    assert not [
+        a
+        for a in rv.sessions.checker_queue(rv.sessions.load()[0])
+        if a.startswith("reviewer-")
+    ]  # a skeptic may wait: it is not this review's
+    return review
+
+
+def test_a_reviewer_cannot_submit_a_pass_for_a_head_that_main_has_left_behind(rv):  # noqa: F811
+    """M1: the up to 10 s between ``main`` moving and the next ``step``."""
+    assert rv.call(rv.student, "submit_report", **REPORT)["ok"]
+    rv.sessions.start("reviewer-RV-001")
+    reviewer = rv.agent("reviewer-RV-001")
+    rv.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
+    finish_test_run(rv, "reviewer-RV-001", 0)
+    on_main(rv, "evaluate.py", "x = 2\n")
+    refused = rv.call(reviewer, "submit_review", **review_fields(verdict="pass", findings=[], tests_added=[]))  # fmt: skip
+    assert refused["code"] == "invalid" and "tree check against main" in refused["reason"] and "evaluate.py is protected" in refused["reason"]  # fmt: skip
+    assert rv.pending() == ["reviewer-RV-001"]
+    rv.checkers.step()  # the next step ends it
+    reviewer_ended_as_not_finished(rv)
+
+
+def test_a_reviewer_waiting_in_the_queue_is_ended_at_a_stale_head_and_never_started(rv):  # noqa: F811
+    assert rv.call(rv.student, "submit_report", **REPORT)["ok"]
+    assert (
+        rv.sessions.read_record("reviewer-RV-001").stop_reason == "created"
+    )  # waiting for a slot
+    on_main(rv, "evaluate.py", "x = 2\n")
+    rv.checkers.step()
+    reviewer_ended_as_not_finished(rv)
+
+
+def test_a_paused_reviewer_is_ended_at_a_stale_head(rv):  # noqa: F811
+    assert rv.call(rv.student, "submit_report", **REPORT)["ok"]
+    rv.sessions.start("reviewer-RV-001")
+    rv.sessions.stop("reviewer-RV-001", reason="security", state="paused")
+    on_main(rv, "evaluate.py", "x = 2\n")
+    rv.checkers.step()
+    reviewer_ended_as_not_finished(rv)
+
+
+def test_an_error_of_the_tree_checks_git_calls_is_a_refusal_that_names_it(rv):  # noqa: F811
+    """L5: fail closed, and never skip the rest of ``step``'s block for the reviewer."""
+    assert rv.checkers.tree_refusal(rv.head) is None
+    assert "could not run" in rv.checkers.tree_refusal(
+        "f" * 40
+    )  # a commit the lab's clone does not have
+
+
+def test_a_trial_at_an_earlier_commit_that_main_has_left_behind_says_whose_tree_failed(
+    rv,  # noqa: F811
+):
+    """Q-0031: the file matches ``main`` at the head, but not at the earlier commit the student named."""
+    on_main(rv, "evaluate.py", "x = 2\n")
+    merged = merge_main(rv)
+    rv.sub.fetch = lambda agent, approach, bundle: merged
+    with pytest.raises(Refusal) as caught:
+        rv.submit(commit=rv.head)
+    assert caught.value.code == "fetch_refused"
+    assert caught.value.reason.startswith(f"commit {rv.head[:12]} is an earlier commit than the head, and its own tree is checked against the current main: evaluate.py is protected")  # fmt: skip

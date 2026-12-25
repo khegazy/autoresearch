@@ -1565,13 +1565,16 @@ class Submission:
                     reachable = False
                 if not reachable:
                     raise Refusal("invalid", f"commit {commit[:12]} is not reachable from the head of {approach.branch} that the lab fetched")  # fmt: skip
-                self.gate3(
-                    check_tree,
-                    repo,
-                    commit,
-                    self.lab.project.protected_files,
-                    self.lab.project.main_branch,
-                )
+                try:
+                    self.gate3(
+                        check_tree,
+                        repo,
+                        commit,
+                        self.lab.project.protected_files,
+                        self.lab.project.main_branch,
+                    )
+                except Refusal as error:  # the file may match ``main`` at the head the student sees: say whose tree failed (Q-0031)
+                    raise Refusal(error.code, f"commit {commit[:12]} is an earlier commit than the head, and its own tree is checked against the current {self.lab.project.main_branch}: {error.reason}", attack=error.attack) from error  # fmt: skip
             if (
                 self.library is not None and self.lab.lab.phase >= 2
             ):  # gate 3.6, phase2 Sec. 2.10: flags, never refuses; the range is what the approach's previous commit lacks
