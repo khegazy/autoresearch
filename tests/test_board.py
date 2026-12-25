@@ -31,6 +31,7 @@ from autoresearch.records import (
     append_decision,
     find_record,
     list_records,
+    read_record,
     write_record,
 )
 
@@ -718,6 +719,31 @@ def test_a_screening_report_and_an_unrelated_answer_need_no_tag(tmp_path):
 
 
 # --------------------------------------------------------------------------- acknowledge_summary and gate_summary_ack
+
+
+def test_the_refusal_gives_the_notebook_path_of_each_owed_summary_even_of_another_problem(
+    tmp_path,
+):
+    """Live test lab, 25 Dec 2026: RP-072 of P-007 was owed by a student of P-008, who searched only its own problem's reports and found nothing."""
+    lab = lab2(tmp_path)
+    summary(
+        lab, problem="P-002", tags={"problems": ["P-001"]}
+    )  # filed under P-002, owed because its tags name P-001
+    reason = refused(
+        lab,
+        lab.agent,
+        "post_intent",
+        "gate_summary_ack",
+        problem="P-001",
+        links=[],
+        **SAME,
+    )
+    path = "problems/P-002/reports/RP-005.md"
+    assert f"RP-005 (/lab/notebook/{path})" in reason
+    record, _ = read_record(
+        lab.notebook, path
+    )  # the path names the report, relative to the mount
+    assert record.id == "RP-005" and record.problem == "P-002"
 
 
 def test_a_summary_not_acknowledged_blocks_the_next_intent_until_it_is(tmp_path):
