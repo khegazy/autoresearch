@@ -387,6 +387,16 @@ def test_a_problem_id_in_links_is_refused_with_a_reason_that_names_the_field(tmp
     ), got
 
 
+def test_a_hidden_run_id_in_links_is_refused_like_an_unknown_trial_id(tmp_path):
+    """The refusal depends on the id's pattern only, so it cannot tell a hidden run from a trial that does not exist (R-VIEW, D-170)."""
+    lab = lab2(tmp_path)
+    hidden, unknown = (intent(lab, links=[i]) for i in ("H-000001", "T-999999"))
+    assert hidden["code"] == unknown["code"] == "invalid"
+    assert hidden["reason"].replace("H-000001", "<id>") == unknown["reason"].replace(
+        "T-999999", "<id>"
+    )
+
+
 def test_a_student_cannot_set_the_lab_s_fields_of_an_intent(tmp_path):
     lab = lab2(tmp_path)
     for smuggled in (

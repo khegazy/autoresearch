@@ -1083,7 +1083,7 @@ class FlowTools:
             raise Refusal("invalid", f"{problem.id} is not a problem you work on")
         for link in a.links:
             if not re.fullmatch(r"(?:N|I)-[0-9]{4,}", link):
-                raise Refusal("invalid", f"links takes only idea note (N-) and idea card (I-) ids, not {link!r}; the problem goes in problem")  # fmt: skip
+                raise Refusal("invalid", f"links takes only idea note (N-) and idea card (I-) ids, not {link[:40]!r}; the problem goes in problem")  # fmt: skip
             if not self.names(link):
                 raise Refusal("not_found", f"no {link}")
         record = self.make(
