@@ -3638,8 +3638,10 @@ it (spec Sec. 5.5.5 item 4). A planted run still in the Slurm queue at that time
 `not_ended`, and the planted run is checked when it ends, with its own `planted.failed` if its answer is wrong. In the
 acceptance run P-008's planted run had not ended at its release, and the driver's `planted_failures` counted the
 notice as a failure for the rest of the run. It now counts a `not_ended` event only while a planted run of that problem
-has not ended (no state yet, or a state before `finished`), or when the problem has no planted run. Once every one has
-ended, the later check decides. *Why:* the lab does what the spec asks, and a FAIL that can never clear hides any later
+has not been checked (a state before `scored` or a terminal one, which `check_planted` needs; `finished` alone is not
+enough, since a run the scorer never reaches is never checked), or when the problem has no planted run. Planted runs are
+read past the driver's baseline. Once every one is checked, the check's own events decide. Reviewed adversarially (1
+medium: `finished` was let through; 3 low; all fixed). *Why:* the lab does what the spec asks, and a FAIL that can never clear hides any later
 one. *Reverse if:* the lab comes to wait for planted runs before a release; then `not_ended` should not occur at all.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026

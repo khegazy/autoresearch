@@ -1213,21 +1213,18 @@ def test_planted_failures_tolerates_only_a_wrong_answer_of_a_shortened_wired_run
 @pytest.mark.parametrize(
     "state, rule",
     [
-        (None, "has not ended yet"),  # no state yet: queued in the lab
-        ("running", "has not ended yet"),
-        ("finished", None),
+        (None, "not been checked yet"),  # no state yet: queued in the lab
+        ("running", "not been checked yet"),
+        ("finished", "not been checked yet"),  # not scored: check_planted has not seen it
         ("scored", None),
         ("failed", None),
-        (
-            "no run",
-            "has not ended yet",
-        ),  # the event names a problem with no planted run of its own
+        ("no run", "not been checked yet"),  # the event names a problem with no planted run of its own
     ],
-)
-def test_a_problem_released_before_its_planted_run_ended_stops_the_stage_only_until_the_run_ends(
+)  # fmt: skip
+def test_a_problem_released_before_its_planted_run_ended_stops_the_stage_until_the_run_is_checked(
     prepared2, state, rule
 ):
-    """``not_ended`` (D-171): the release time leaves planted runs out on purpose, so a late one is a fault only while it has not ended."""
+    """``not_ended`` (D-171): the release time leaves planted runs out on purpose, so a late one is a fault only until it is checked."""
     ctx = prepared2.ctx
     plant_wiring(ctx)
     run = ctx.state / "runs" / "L-000001" / "run.json"
@@ -1244,6 +1241,13 @@ def test_a_problem_released_before_its_planted_run_ended_stops_the_stage_only_un
     prepared2.event("planted.failed", "P-001", hidden=True, reason="not_ended")
     got = rr.planted_failures(ctx)
     assert (not got) if rule is None else (len(got) == 1 and rule in got[0]), got
+    if (
+        state == "scored"
+    ):  # a second planted run of the problem, still running, stops it again
+        (ctx.state / "runs" / "L-000002").mkdir()
+        (ctx.state / "runs" / "L-000002" / "run.json").write_text(json.dumps({"trial": "L-000002", "kind": "planted", "problem": "P-001", "overrides": RAN_ON}))  # fmt: skip
+        prepared2.event("trial.state", "L-000002", hidden=True, state="running")
+        assert len(rr.planted_failures(ctx)) == 1
 
 
 @pytest.mark.parametrize(

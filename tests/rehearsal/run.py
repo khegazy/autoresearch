@@ -93,7 +93,6 @@ from autoresearch.sessions import (
 )
 from autoresearch.show import show, slack_payload
 from autoresearch.submission import (
-    ENDED,
     SETTLED_FROM_2,
     CheckersConfig,
     DigestConfig,
@@ -1167,7 +1166,9 @@ def planted_failures(ctx: Ctx) -> list[str]:
     (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
     a run on the wrong case could also score better than expected. A ``not_ended`` event (a problem released before its planted runs ended,
     spec Sec. 5.5.5 item 4, which releases at the fixed time on purpose so that no planted run shows in it) is tolerated once every planted run
-    of its problem has ended (a state of ``ENDED`` or a later one); its result then gets its own ``planted.failed`` if it is wrong. Until then it
+    of its problem was checked (a state of ``SETTLED_FROM_2``, which ``Submission.check_planted`` checks: ``finished`` is not enough, since a run the
+    scorer never reaches is never checked); a wrong result then gets its own ``planted.failed``. Planted runs are read past the baseline, since one
+    made before it can be released after it. Until then it
     stops the stage, so a planted run that never ends is not missed (D-171). Nothing of the event's data (method, score, bounds) or of the files is
     returned: only the rule. A file that cannot be read raises :class:`StageError` with the kind of the fault (the exception's ``kind``,
     which holds no method or case name but may name the case-set folder, which is not hidden, or its class), never its text, which may quote a method, a case or a line of the file; no other read here
@@ -1181,6 +1182,7 @@ def planted_failures(ctx: Ctx) -> list[str]:
         raise StageError(f"planted.yaml or the case set cannot be read: {getattr(error, 'kind', type(error).__name__)}") from None  # fmt: skip
     made = {run["trial"]: run.get("overrides", []) for run in runs(ctx)}
     last = trial_last(ctx)
+    planted = [json.loads(p.read_text()) for p in sorted((ctx.state / "runs").glob("L-*/run.json"))] if failed else []  # every planted run, the baseline's too  # fmt: skip
     rules = []
     for event in failed:
         data = event["data"]
@@ -1191,7 +1193,7 @@ def planted_failures(ctx: Ctx) -> list[str]:
             else None
         )
         rule = (
-            ("a planted run of the problem has not ended yet" if not (planted := [r["trial"] for r in runs(ctx, "planted") if r.get("problem") == event["subject"]]) or any(last.get(trial, {}).get("state") not in ENDED | SETTLED_FROM_2 for trial in planted) else None)
+            ("a planted run of the problem has not been checked yet" if not (mine := [r["trial"] for r in planted if r.get("kind") == "planted" and r.get("problem") == event["subject"]]) or any(last.get(trial, {}).get("state") not in SETTLED_FROM_2 for trial in mine) else None)
             if data.get("reason") == "not_ended"
             else "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
             else "no method matched the run" if data.get("method") is None
