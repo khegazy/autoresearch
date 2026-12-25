@@ -23,6 +23,9 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from os import (
+    scandir,  # bound at import, before a test can monkeypatch os.scandir (``processes_under`` runs at teardown; as for Popen below, #79)
+)
 from pathlib import Path
 from subprocess import (
     Popen,  # bound at import, before a test can monkeypatch subprocess.Popen (reap_orphan_zombies)
@@ -45,6 +48,7 @@ from autoresearch.sessions import (
     ModelEffort,
     Sessions,
     container_state,
+    pane_dead,
     remove_container,
 )
 from autoresearch.submission import CancelTrial, SubmitTrial, write_lab_files
@@ -174,28 +178,31 @@ def gone(pid: int) -> bool:
 
 
 def processes_under(folder: Path) -> list[tuple[int, str]]:
-    """``(pid, command line)`` of every live process, but this one, that names ``folder`` in a command line word or runs in a folder below it.
+    """``(pid, command line)`` of every live process of this user, but this one, that has a path in ``folder`` as a command line word (or after the ``=`` of one) or runs in a folder below it.
 
     This is how a test's helpers are found, wherever they were started from: a fake program (its
     command line holds the test's ``bin``), ``tests/serve_driver.py`` (it holds the private repository), and
-    an agent's command (it runs in the agent's clone). A zombie has neither and does not count.
+    an agent's command (it runs in the agent's clone). A zombie has neither and does not count. Only this user's
+    processes are looked at (the owner of ``/proc/<pid>``): on a shared login node the others are thousands, and reading
+    their command lines took 2 s per call.
     """
     key, found = (
         os.fsencode(folder) + b"/",
         [],
     )  # the slash: ``popen-gw1`` is not ``popen-gw13``
-    for entry in Path("/proc").glob("[0-9]*"):
+    with scandir("/proc") as entries:
+        pids = [e for e in entries if e.name.isdigit() and int(e.name) != os.getpid()]
+    for entry in pids:
         try:
-            words = (entry / "cmdline").read_bytes().split(b"\0")
-        except OSError:
+            if (
+                entry.stat().st_uid != os.getuid()
+            ):  # before anything is read: never another user's process
+                continue
+            words = (Path(entry.path) / "cmdline").read_bytes().split(b"\0")
+            cwd = os.fsencode(os.readlink(Path(entry.path) / "cwd"))
+        except OSError:  # it has just ended
             continue
-        try:
-            cwd = os.fsencode(os.readlink(entry / "cwd"))
-        except OSError:  # another user's process, or one that has just ended
-            cwd = b""
-        if int(entry.name) != os.getpid() and (
-            any(key in word for word in words) or (cwd + b"/").startswith(key)
-        ):
+        if any(w.startswith(key) or w.partition(b"=")[2].startswith(key) for w in words) or (cwd + b"/").startswith(key):  # fmt: skip
             found.append((int(entry.name), b" ".join(words).decode(errors="replace")))
     return found
 
@@ -316,6 +323,20 @@ def records(lab) -> dict:
 
 def serve_pid(lab) -> int:
     return lock_status(lab.state)[1]["pid"]
+
+
+def kill_serve(lab) -> int:
+    """SIGKILL the running ``serve`` and wait until it has ended and tmux shows its pane dead; return its pid.
+
+    tmux marks the pane dead a moment after the process ends (the fake's wrapper reaps it first); a ``start`` before that sees a
+    live serve's session and fails with ``LockHeld`` (duplicate session; CI, Python 3.12 and 3.13). Each wait takes
+    milliseconds normally (``wait_for``'s 30 s is its default); a pane that is never marked dead would never end.
+    """
+    pid = serve_pid(lab)
+    os.kill(pid, signal.SIGKILL)
+    wait_for(lambda: gone(pid), "serve to die")
+    wait_for(lambda: pane_dead(lab.sockets, "test-lab--serve") is not False, "tmux to see serve dead")  # fmt: skip  # None: the session is gone too
+    return pid
 
 
 def stop_serve(lab) -> None:
@@ -575,8 +596,18 @@ def build_lab(tmp_path: Path, bin: Path) -> Lab:
         ["commit", "-q", "--allow-empty", "-m", "initial"],
     ):
         subprocess.run(["git", "-C", source, *args], check=True, env=env)
+    # ``--config``: the repository's own setting; a local push starts ``git receive-pack`` with the ``-c`` and environment settings cleared (git's ``local_repo_env``, connect.c)
     subprocess.run(
-        ["git", "clone", "-q", "--bare", source, built.scratch / "mirror.git"],
+        [
+            "git",
+            "clone",
+            "-q",
+            "--config",
+            "maintenance.auto=false",
+            "--bare",
+            source,
+            built.scratch / "mirror.git",
+        ],
         check=True,
         env=env,
     )

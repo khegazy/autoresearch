@@ -7,7 +7,6 @@ with the fakes of ``tests/fakes``; no TCP port is opened.
 from __future__ import annotations
 
 import json
-import os
 import signal
 import subprocess
 
@@ -26,11 +25,12 @@ from autoresearch.lab_manager import (
 )
 from autoresearch.pings import Channels, PingConfig, Pinger, emit
 from autoresearch.records import Meeting, glob_records
-from autoresearch.sessions import AgentsConfig, pane_dead
+from autoresearch.sessions import AgentsConfig
 
 from helpers import (
     SUBMISSION_LAB,
     commit_config,
+    kill_serve,
     make_control,
     make_lab,
     make_phase1,
@@ -76,9 +76,9 @@ def test_a_takeover_whose_lab_manager_died_before_recording_it_is_recorded_once_
     takeovers = [d for d in read_jsonl(lab.root / "notebook" / "decisions.jsonl") if d["kind"] == "takeover"]  # fmt: skip
     assert len(takeovers) == 1 and takeovers[0]["value"]["pid"] == 1
     # A crash of this lab manager, then a start: the takeover is not written again.
-    os.kill(lock_status(lab.state)[1]["pid"], signal.SIGKILL)
-    # tmux marks the pane dead a moment after the kill; until then a start refuses the duplicate session (on purpose)
-    wait_for(lambda: lock_status(lab.state)[0] == "stale" and pane_dead(lab.sockets, "test-lab--serve") is not False, "the crash")  # fmt: skip
+    kill_serve(
+        lab
+    )  # returns once tmux shows the pane dead: until then a start refuses the duplicate session (on purpose)
     lab.sockets = start(lab.private, base=lab.holder)
     wait_for(lambda: events(lab).count(("lab_manager.restarted", "test-lab")) == 2, "the second restart")  # fmt: skip
     assert events(lab).count(("lab_manager.takeover", "test-lab")) == 1
@@ -130,6 +130,10 @@ def test_a_start_after_a_kill_inside_the_folder_step_removes_half_clones_and_kee
         git(lab.scratch / "mirror.git", "rev-parse", "--is-bare-repository") == "true"
     )
     assert git(lab.scratch / "project", "rev-parse", "HEAD") == git(lab.scratch / "mirror.git", "rev-parse", "main")  # fmt: skip
+    assert (
+        git(lab.scratch / "mirror.git", "config", "--local", "maintenance.auto")
+        == "false"
+    )  # a push to it starts no detached maintenance
     assert not list(lab.scratch.glob("*.partial"))
     assert (lab.scratch / "trials").stat().st_mode & 0o777 == 0o700
     admin = lab.private / "secrets" / "thelab_admin"

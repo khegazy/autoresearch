@@ -387,7 +387,9 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
         partial = root / f"{target}.partial"
         shutil.rmtree(partial, ignore_errors=True)
         # Any transport the owner names, but never `ext::` (git-config: protocol.<name>.allow wins over protocol.allow), which runs a command.
-        lab_git(root, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "clone", "-q", *(["--bare"] if bare else []), "--single-branch", "--branch", main, "--", str(origin), partial.name)  # fmt: skip
+        # ``--config`` writes ``maintenance.auto=false`` into the new repository: a local push starts ``git receive-pack`` there with ``GIT_CONFIG_PARAMETERS``
+        # (``-c``) cleared (git's ``local_repo_env``, connect.c), so ``HARDENED_CONFIG`` does not reach it, and it would start a detached ``git maintenance run --auto``.
+        lab_git(root, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "clone", "-q", "--config", "maintenance.auto=false", *(["--bare"] if bare else []), "--single-branch", "--branch", main, "--", str(origin), partial.name)  # fmt: skip
         partial.chmod(0o700)
         partial.rename(root / target)
 

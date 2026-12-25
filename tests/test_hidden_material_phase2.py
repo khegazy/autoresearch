@@ -147,6 +147,9 @@ def open_pull_request(rig, tmp_path) -> FakeGitHub:
         (secrets / name).chmod(0o600)
     bare = tmp_path / "github.git"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", bare)
+    git(
+        bare, "config", "maintenance.auto", "false"
+    )  # maintenance.auto=false in the repository's own config: a local push starts receive-pack with the -c and environment settings cleared (git's local_repo_env, connect.c)
     git(rig.project, "push", "-q", bare, "main:refs/heads/main")
     git(rig.project, "checkout", "-qb", "work")
     rig.sub.lab = rig.sub.lab.model_copy(update={"github": GitHub(**SETTINGS)})
