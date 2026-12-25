@@ -8,11 +8,13 @@ refusal of a changed protected file tells the student to do).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
 from autoresearch.records import Approach
 
+from helpers import GIT_IDENTITY
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
 from test_review import rv  # noqa: F401  (``rv`` is a fixture)
 from test_review_early import cover
@@ -48,10 +50,18 @@ def merge_main(rv, edit=None):  # noqa: F811
 
     A merge that conflicts is resolved by ``edit`` too (it must name every conflicting file).
     """
-    subprocess.run(
+    merge = subprocess.run(
         ["git", "-C", rv.project, "merge", "-q", "--no-ff", "--no-commit", "main"],
         capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            **GIT_IDENTITY,
+        },  # a runner with no global git identity cannot merge without it
     )
+    assert merge.returncode == 0 or edit, (
+        merge.stderr
+    )  # only a merge that ``edit`` resolves may conflict
     for name, text in (edit or {}).items():
         (rv.project / name).write_text(text)
     git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "merge main")
