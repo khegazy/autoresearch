@@ -26,6 +26,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -385,6 +386,16 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
         partial.rename(root / target)
 
 
+def redact_url(text: str) -> str:
+    """Return ``text`` with the user name, password, query and fragment of every ``scheme://`` URL in it removed (``https://user:token@host/x?y`` becomes ``https://host/x``).
+
+    For an origin URL and for git's error text alike, which echoes the URL: an HTTPS origin can carry a token. A part before the last ``@`` of the
+    authority goes, so an unescaped ``@`` in a password does not leak its tail. A scp-like origin (``git@host:path``) and a local path carry no
+    password and pass through unchanged.
+    """
+    return re.sub(r"(\w+://)(?:[^/\s]*@)?([^\s?#]*)(?:[?#]\S*)?", r"\1\2", text)
+
+
 def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> None:
     """Refuse unless every commit the lab scores with is in the lab's clone ``clone`` (``<scratch>/project``).
 
@@ -398,7 +409,7 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
     ------
     ValueError
         If the commit is still missing; the message names the setting, the commit, the clone and the clone's origin URL (the one it was made from, which
-        is not necessarily the current ``project.repo``), for the owner.
+        is not necessarily the current ``project.repo``), for the owner; :func:`redact_url` has removed any credential from the URL and from git's text.
     """
     commit = settings.project.working_evaluator.commit
 
@@ -413,7 +424,7 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
     origin = lab_git(
         clone, "config", "--default", "none", "remote.origin.url"
     )  # where the clone came from, not necessarily the current project.repo
-    where = f"project.working_evaluator.commit {commit} is not in the lab's clone {clone} (its origin: {origin})"
+    where = f"project.working_evaluator.commit {commit} is not in the lab's clone {clone} (its origin: {redact_url(origin)})"
     if problem and fetch:
         try:
             lab_git(clone, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin")  # fmt: skip
@@ -422,8 +433,8 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
             subprocess.TimeoutExpired,
         ) as error:  # an origin that cannot be reached, or does not answer
             raise ValueError(
-                f"{where}, and fetching its origin failed: {error}"
-            ) from error
+                f"{where}, and fetching its origin failed: {redact_url(str(error))}"
+            ) from None  # not ``from error``: a traceback would print the URL as git echoed it
         problem = missing()
     if problem and fetch:
         raise ValueError(

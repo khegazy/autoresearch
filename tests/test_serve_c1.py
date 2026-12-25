@@ -228,6 +228,31 @@ def test_an_origin_that_cannot_be_fetched_refuses_the_start_and_runs_no_command(
     assert not marker.exists() and not (lab.state / "serve.lock").exists()
 
 
+def test_a_refusal_prints_no_credential_of_an_https_origin(lab, tmp_path):
+    pinned_lab(lab, tmp_path, "d" * 40)
+    git(lab.scratch / "project", "remote", "set-url", "origin", "https://user:secret@no-such-host.invalid/x.git?token=t#f")  # fmt: skip
+    sockets, _ = choose_sockets(None, lab.holder)
+    with pytest.raises(ValueError) as refused:
+        asyncio.run(lab_manager.serve(lab.private, sockets))
+    text = str(refused.value)
+    assert "fetching its origin failed" in text and "(its origin: https://no-such-host.invalid/x.git)" in text  # fmt: skip
+    assert "secret" not in text and "user:" not in text and "token" not in text
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("https://u:p@w@host/x.git?a=b#c", "https://host/x.git"),
+        ("git@github.com:owner/repo.git", "git@github.com:owner/repo.git"),
+        ("/abs/path/with@at", "/abs/path/with@at"),
+        ("fatal: unable to access 'https://u:p@h/x/': Could not resolve host: h", "fatal: unable to access 'https://h/x/': Could not resolve host: h"),
+    ],
+)  # fmt: skip
+def test_redact_url_removes_credentials_and_leaves_other_origins_alone(url, shown):
+    assert lab_manager.redact_url(url) == shown
+
+
 def test_a_reload_cannot_change_the_working_evaluator(lab):
     lab.write_config()
     full = {
