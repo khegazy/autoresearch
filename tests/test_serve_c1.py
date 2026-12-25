@@ -310,6 +310,23 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
     assert "fast-forwards student work" in caplog.text
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_the_backfill_of_student_refs_runs_only_while_the_clone_has_none(lab, tmp_path, recorded):  # fmt: skip
+    """D-179: the first start of a lab from before D-179 records every run commit, also one that ``main`` holds (its history is ambiguous). Once the clone has a student ref, a start adds none: only ``fetch_commit`` writes them, and it skips a commit that ``main`` holds."""
+    source, before = main_follow_lab(lab, tmp_path, "ahead")
+    clone = lab.scratch / "project"
+    git(clone, "fetch", "-q", "origin")
+    if recorded:  # an earlier fetch of a student's commit
+        later = git(source, "rev-parse", "main")
+        git(clone, "update-ref", f"refs/lab/student/{later}", later)
+    (lab.state / "runs" / "T-001").mkdir(parents=True)
+    (lab.state / "runs" / "T-001" / "run.json").write_text(
+        json.dumps({"commit": before, "kind": "agent"})
+    )  # a student submitted at the commit that ``main`` holds
+    serve_to_step_5(lab)
+    assert (f"refs/lab/student/{before}" in git(clone, "for-each-ref")) == (not recorded)  # fmt: skip
+
+
 def main_events(lab, name: str) -> list[dict]:
     return [e for e in read_jsonl(lab.state / "events.jsonl") if e["event"] == name]
 

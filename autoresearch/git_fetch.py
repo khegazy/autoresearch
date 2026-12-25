@@ -413,7 +413,7 @@ STUDENT_REF = "refs/lab/student/{}"  # per commit the lab took from a student be
 
 
 def record_student_commits(
-    lab_repo: Path, commits: Iterable[str], main_branch: str
+    lab_repo: Path, commits: Iterable[str], main_branch: str | None
 ) -> None:
     """Write :data:`STUDENT_REF` for every commit of ``commits`` that ``lab_repo`` has and its ``main_branch`` does not hold yet (idempotent; three git calls however many).
 
@@ -422,7 +422,7 @@ def record_student_commits(
 
     The record is what :func:`autoresearch.pulls.adopt_main` reads to tell student work from the owner's (D-179): the branch that held a commit may be
     replaced by the student's next submit, and ``refs/lab/incoming/<agent>`` always is. :func:`fetch_commit` records each commit it takes; ``serve`` records
-    those of the run records at its start (a lab from before D-179 has none). A commit the clone lacks (pruned) is skipped, and so is anything that is not a full lower-case commit id.
+    those of the run records at the first start of a lab from before D-179, with ``main_branch=None`` (no skip: the history of such a lab is ambiguous, so every run commit is recorded). A commit the clone lacks (pruned) is skipped, and so is anything that is not a full lower-case commit id.
 
     Parameters
     ----------
@@ -430,8 +430,8 @@ def record_student_commits(
         ``project/``.
     commits : iterable of str
         The commits to record.
-    main_branch : str
-        ``project.main_branch``; its commits are not recorded.
+    main_branch : str or None
+        ``project.main_branch``; its commits are not recorded. ``None`` records every commit.
     """
     if not (
         wanted := sorted({c for c in commits if re.fullmatch(r"[0-9a-f]{40}", c)})
@@ -442,7 +442,7 @@ def record_student_commits(
     )  # "<id> commit <size>", or "<id> missing"
     if not (have := [line.split()[0] for line in seen.splitlines() if line.split()[1:2] == ["commit"]]):  # fmt: skip
         return
-    new = set(lab_git(lab_repo, "rev-list", "--stdin", stdin="".join(f"{c}\n" for c in have) + f"--not\nrefs/heads/{main_branch}\n").split())  # fmt: skip  # what ``main`` does not hold
+    new = set(lab_git(lab_repo, "rev-list", "--stdin", stdin="".join(f"{c}\n" for c in have) + f"--not\nrefs/heads/{main_branch}\n").split()) if main_branch else set(have)  # fmt: skip  # what ``main`` does not hold
     if keep := [c for c in have if c in new]:
         lab_git(lab_repo, "update-ref", "--stdin", stdin="".join(f"update {STUDENT_REF.format(c)} {c}\n" for c in keep))  # fmt: skip
 

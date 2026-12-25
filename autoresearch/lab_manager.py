@@ -76,6 +76,7 @@ from autoresearch.digest import run_digests
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import (
+    STUDENT_REF,
     bundle_branch,
     fetch_commit,
     lab_git,
@@ -914,7 +915,10 @@ async def serve(
             check_scoring_commits(
                 root / "project", settings, fetch=True
             )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
-            record_student_commits(root / "project", (r["commit"] for p in (private / "state" / "runs").glob("*/run.json") if (r := json.loads(p.read_bytes()))["kind"] in ("agent", "review_test")), settings.project.main_branch)  # the commits that students and reviewers submitted (a lab-made run may be at an owner's commit not adopted yet); a lab from before D-179 has no record of them, and ``adopt_main`` needs it  # fmt: skip
+            if not lab_git(
+                root / "project", "for-each-ref", STUDENT_REF.format("")
+            ).strip():  # only the first start of a lab from before D-179: afterwards ``fetch_commit`` alone writes refs, so a restart cannot add one it skipped
+                record_student_commits(root / "project", (r["commit"] for p in (private / "state" / "runs").glob("*/run.json") if (r := json.loads(p.read_bytes()))["kind"] in ("agent", "review_test")), None)  # the commits that students and reviewers submitted (a lab-made run may be at an owner's commit not adopted yet); no main skip, as the old history is ambiguous  # fmt: skip
             follow_main(root, settings, events)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
