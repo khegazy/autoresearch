@@ -1677,8 +1677,11 @@ def test_a_student_with_no_turn_for_two_hours_is_reported_once_per_idle_spell(tw
     assert len(two.events("agent.idle")) == 2
 
 
+@pytest.mark.parametrize(
+    "scripted", ["student3-g1", "student3-g2"]
+)  # the slot's successor too: the live planter was g2
 def test_a_scripted_slot_never_raises_agent_idle_but_a_real_student_still_does(
-    lab, tmp_path
+    lab, tmp_path, scripted
 ):
     """D-175 (live run, 25 Dec 2026): a scripted program writes no transcript, so its agent was reported idle while it
     waited for its go file, and the postdoc replaced it. The real student of the same lab is reported as before."""
@@ -1688,7 +1691,7 @@ def test_a_scripted_slot_never_raises_agent_idle_but_a_real_student_still_does(
     role_file.write_text("a scenario\n")
     role_file.chmod(0o600)
     config = LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, scripted={"student3": {"command": SCRIPTED, "role_file": role_file}})  # fmt: skip
-    rig = make_control(lab, POSTDOC, S1, "student3-g1", config=config)
+    rig = make_control(lab, POSTDOC, S1, scripted, config=config)
     rig.clock.advance(2 * HOUR + 60)
     rig.control.idle()
     assert [e["subject"] for e in rig.events("agent.idle")] == [S1]

@@ -3681,15 +3681,15 @@ accepted; one that is then not resumed is the `planter` fault of `live-check` (D
 **D-175. A scripted student never raises `agent.idle` (the lead, 25 Dec 2026; found by the Phase 2 acceptance run).** *What:*
 `Control.idle` skips an agent of a slot of `lab_manager.scripted` (`LabManagerConfig.script_of`, the one lookup that `Sessions.start`
 also uses: the slot's entry, else the role's). The check of the other turn-based reports found no second defect: `wake` and
-`Sessions.nudge` need the Stop hook (`idle_since`), which a program never sends, so a scripted student is never nudged and never
-reaches the `agent.no_progress` of the nudge bound; `lab.idle` is unchanged (a scripted student's activity is its start, so it
+`Sessions.nudge` need the Stop hook (`idle_since`), which the Phase 2 planter's scenario never calls, so it is never nudged and never
+reaches the `agent.no_progress` of the nudge bound (a scenario with a `stop` step does call it, and is then nudged like any student); `lab.idle` is unchanged (a scripted student's activity is its start, so it
 counts as running but holds the ping off for no more than `lab_idle_minutes` after it); the postdoc's view of stuck students
 (`LabView.items`) only passes on the events. The watchdog's `agent.no_progress` counts trials, findings and reports, not turns,
-and still applies. *Why:* in the acceptance run the scripted planter (`student3-g1`) got `agent.idle` at 05:15, 06:15, 06:31 and
+and still applies to a scripted student (the review's check; a real health signal). *Why:* in the acceptance run the scripted planter (`student3-g1`) got `agent.idle` at 05:15, 06:15, 06:31 and
 07:31, and `student3-g2` at 09:38 while it waited for its go file, each to the professor and the owner on Slack; the postdoc
 replaced the planter at 07:38, which broke the run. The program's health is already watched: the lab restarts a dead pane
 (`agent.died`) and the driver fails "programs and agents" on a `FAILED` file. *Reverse if:* a scripted program comes to write a
-transcript or to call the Stop hook; then `Control.idle` can judge it like any student.
+transcript; then `Control.idle` can judge it like any student.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 

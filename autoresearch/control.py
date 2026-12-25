@@ -1488,7 +1488,7 @@ class Control:
 
         1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent), unless its slot is scripted
            (``lab_manager.scripted``, a test lab): that program writes no transcript, so a turn says nothing of its health, which the
-           watchdog (``agent.died``) and the acceptance driver watch (D-175). It is news for the
+           watchdog (``agent.died``, ``agent.no_progress``) and the acceptance driver watch (D-175). It is news for the
            postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student. A student the
            postdoc holds (``reply_request`` with ``hold``) is named with its request: the postdoc has not released it in that
            time, so the professor is asked to settle it (the owner's rule, 20 Dec 2026; D-109). A student that rests (its
