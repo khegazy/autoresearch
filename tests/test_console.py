@@ -55,6 +55,7 @@ from helpers import (
     SUBMISSION_LAB,
     init_project,
     make_phase1,
+    serve_threads,
     submit,
 )
 from test_flow_tools import score
@@ -515,6 +516,37 @@ def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_i
     assert "question.answered" not in rig.lab.route(rig.lab.agent, "GET", "/lab/v1/hooks/post_tool")[1]["text"]  # fmt: skip
     assert rig.act("/close", question=q).status_code == 200
     assert find_record(rig.lab.notebook, Question, q)[0].status == "closed" and q not in rig.get("/needs").text  # fmt: skip
+
+
+def test_a_follow_up_shows_under_its_question_and_the_question_waits_again(rig):
+    """The live run of 25 Dec 2026: the stand-in's page showed only the first text of Q-0032, not the postdoc's follow-up."""
+    q = question(rig.lab)
+    assert (
+        rig.act("/answer", question=q, text="Take the second one.").status_code == 200
+    )
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "answered"
+    page = rig.get("/needs").text
+    assert q in page and "Follow-up of" not in page
+    rig.lab.call(
+        POSTDOC, "ask_professor", text="But the second one failed.", question=q
+    )
+    thread = [
+        {"id": 1, "from_agent": "api-postdoc", "text": "Which direction?", "created_at": "t1"},
+        {"id": 2, "from_agent": "api-lab-manager", "text": "[professor] Take the second one.", "created_at": "t2"},
+        {"id": 3, "from_agent": "api-postdoc", "text": "But the second one failed.", "created_at": "t3"},
+    ]  # fmt: skip
+    serve_threads(
+        rig.lab,
+        {101: {"title": "question", "members": ["api-postdoc"], "messages": thread}},
+    )
+    rig.control.sessions.api = rig.lab.thread_client
+    page = rig.get("/needs").text
+    assert f"{q} (open)" in page and page.count("Follow-up of") == 1
+    assert "Follow-up of t3" in page and "But the second one failed." in page.split("Follow-up of")[1]  # fmt: skip
+    assert (
+        "Take the second one." not in page
+    )  # the professor's own words are not repeated to him
+    assert all(method == "GET" and query.get("peek") == "1" for method, _, query in rig.lab.thread_calls)  # fmt: skip
 
 
 def test_a_message_to_the_postdoc_opens_the_thread_once_and_keeps_its_id(rig):
