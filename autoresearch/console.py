@@ -100,7 +100,7 @@ from autoresearch.investigator import (
 )
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.library import describe, fingerprint, identity
-from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
+from autoresearch.pings import HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
     EVALUATION_CHANGES,
@@ -588,7 +588,7 @@ class Console:
         text = str(value)
         text = text[:limit] + "…" if len(text) > limit else text
         if self.standin:
-            text = _HIDDEN_ID.sub("<hidden>", text)
+            text = HIDDEN_ID.sub("<hidden>", text)
         return show(text, "html_markdown" if markdown else "html_text")
 
     def link(self, ident_: object) -> str:
@@ -1812,7 +1812,7 @@ class Console:
             spaced = re.sub(
                 r"\\[ntr]", " ", text
             )  # a written \n, \t or \r as a separator; a name is also tried in ``text``, where ``\tanh`` is a backslash and a name
-            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if (o in text if "=" in o else any(re.search(rf"(?<![^\W_]){re.escape(o)}(?![^\W_])", t, re.IGNORECASE) for t in (text, spaced)))):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
+            if found := [m[0] for m in HIDDEN_ID.finditer(text)] + sorted(o for o in cases if (o in text if "=" in o else any(re.search(rf"(?<![^\W_]){re.escape(o)}(?![^\W_])", t, re.IGNORECASE) for t in (text, spaced)))):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
                 raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
             if number := typed_hidden_number(text, forms):
                 raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip

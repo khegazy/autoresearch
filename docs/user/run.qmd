@@ -24,7 +24,7 @@ The steps:
 4. [Give the lab its problem](#problem)
 5. [Set the acceptance threshold](#delta)
 6. [Read what needs you](#daily)
-7. [Pause, resume or replace agents](#pause)
+7. [Pause, resume or replace agents, or void a review](#pause)
 8. [Stop the lab](#stop)
 9. [Restart the lab](#restart)
 10. [Run the self-check](#self-check)
@@ -196,7 +196,7 @@ something about the hidden cases. The console refuses a pasted number, but it ca
 :::
 :::
 
-### 7. Pause, resume or replace agents {#pause}
+### 7. Pause, resume or replace agents, or void a review {#pause}
 
 You control the agents without stopping the lab manager. The same buttons are on the console's Agents page.
 
@@ -213,6 +213,13 @@ You control the agents without stopping the lab manager. The same buttons are on
 3. Replace a student for good. A fresh student takes over its work.
    ```bash
    uv run autoresearch replace ~/projects/autoresearch/private/<lab> <student>
+   ```
+4. Void a failed code review that the lab failed (a missing test runner, a range that held your own changes), not the
+   student's code. The review stays in the notebook, marked void; it no longer blocks the code or counts toward the
+   two failed reviews that end an approach. The author and the postdoc are told. The lab manager must be running, and the
+   console has no button for this.
+   ```bash
+   uv run autoresearch void-review ~/projects/autoresearch/private/<lab> RV-0003 --reason "<what the lab got wrong>"
    ```
 :::
 

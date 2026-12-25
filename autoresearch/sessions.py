@@ -70,7 +70,7 @@ from autoresearch.agent import (
 )
 from autoresearch.durable import tail_jsonl
 from autoresearch.git_fetch import lab_git
-from autoresearch.pings import _HIDDEN_ID, REPLY_CHARS
+from autoresearch.pings import HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
 from autoresearch.records import AGENT_RE, BUDGET_NEEDED, Assignment, read_state_json
 from autoresearch.trial import _IMAGE, podman_env, utc_now, write_durable
@@ -1341,9 +1341,9 @@ class Sessions:
                 content = message.get("content") if e.get("type") == "assistant" and isinstance(message, dict) and message.get("model") != "<synthetic>" else None  # fmt: skip
                 texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)] if isinstance(content, list) else []  # fmt: skip
                 if texts:
-                    return _HIDDEN_ID.sub(
-                        "<hidden>", " ".join(" ".join(texts).split())
-                    )[: REPLY_CHARS + 1]
+                    return HIDDEN_ID.sub("<hidden>", " ".join(" ".join(texts).split()))[
+                        : REPLY_CHARS + 1
+                    ]
         return ""
 
     def refusals(

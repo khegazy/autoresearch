@@ -52,7 +52,7 @@ from pydantic import Field
 from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.pings import _HIDDEN_ID, emit
+from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent
 from autoresearch.records import Strict, notebook_commit
 from autoresearch.show import show
@@ -533,7 +533,7 @@ class Library:
     @staticmethod
     def clean(*texts: str | None) -> None:
         """Refuse agent text that names a hidden run: the library is shared by every agent and project (R-VIEW)."""
-        if any(t and _HIDDEN_ID.search(t) for t in texts):
+        if any(t and HIDDEN_ID.search(t) for t in texts):
             raise Refusal(
                 "invalid", "library text may not name a run id of the hidden evaluation"
             )

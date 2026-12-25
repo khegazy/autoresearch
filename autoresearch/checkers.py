@@ -49,7 +49,7 @@ from autoresearch.flow_tools import (
 )
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.pings import emit
+from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     BUDGET_NEEDED,
@@ -69,6 +69,8 @@ from autoresearch.records import (
     Review,
     ReviewFinding,
     Strict,
+    Voided,
+    append_decision,
     current_mark,
     find_record,
     glob_records,
@@ -610,7 +612,7 @@ class Checkers:
                 if e["event"] == "review.submitted":
                     self.order.setdefault(e["subject"], e["seq"])
         order = self.order
-        rows = sorted(((r, a) for r in list_records(sub.notebook, Review) if (a := assigned.get(r.id)) and a.detail.get("approach") in siblings), key=lambda ra: (order.get(ra[0].id, -1), ra[0].id))  # fmt: skip
+        rows = sorted(((r, a) for r in list_records(sub.notebook, Review) if not r.voided and (a := assigned.get(r.id)) and a.detail.get("approach") in siblings), key=lambda ra: (order.get(ra[0].id, -1), ra[0].id))  # fmt: skip
         by = {r.id: r for r, _ in rows}
         x_of = {r.id: a.detail["approach"] for r, a in rows}
         asked = {r.id: a.detail.get("requested_at", -1) if r.id in order else -1 for r, a in rows}  # fail closed: no request or no journal position of the review, nothing was covered at the request  # fmt: skip
@@ -752,7 +754,7 @@ class Checkers:
         overlap = {f: sorted(p for p in passes if order[p] < order.get(f, -1) and not span[p].keys().isdisjoint(span[f])) for f in fails}  # fmt: skip
         rechecks = {f: (rid, r.verdict) for rid, r in by.items() if x_of[rid] == approach.id and rid in bases for f in r.recheck_of}  # fmt: skip
         # dead: nothing can cover a commit above the failed head (the failure is a recheck itself, or this approach's one recheck of it failed)
-        unresolved = {f: (x_of[f], head[f], bool(by[f].recheck_of) or rechecks.get(f, (None, None))[1] == "fail") for f in fails if rechecks.get(f, (None, None))[1] != "pass"}  # fmt: skip
+        unresolved = {f: (x_of[f], head[f], any(x in fails for x in by[f].recheck_of) or rechecks.get(f, (None, None))[1] == "fail") for f in fails if rechecks.get(f, (None, None))[1] != "pass"}  # fmt: skip
         pending: dict[str, str] = {}
         for rid, a in assigned.items():
             if a is not None and a.detail.get("approach") == approach.id and self.written(f"reviewer-{rid}") is None:  # fmt: skip
@@ -1465,6 +1467,58 @@ class Checkers:
             if record.recheck_of and record.id in cov.overlap:
                 emit(self.sub.events, "review.submitted", record.id, f"the recheck {record.id} of {', '.join(record.recheck_of)} failed: {detail['approach']} cannot be rechecked again, so return or abandon it", data={"agent": "postdoc", "target": assignment.target, "recheck_of": record.recheck_of})  # fmt: skip
             self.count()
+
+    def void_review(self, review_id: str, reason: str) -> str:
+        """Void a failed review at the owner's word, because the lab and not the code failed it (D-180); return what was done.
+
+        The record stays as written and gets ``voided`` (:class:`~autoresearch.records.Voided`). :meth:`coverage` then lists no such review, so
+        the review fails nothing, needs no recheck, and counts neither toward the "two failed reviews end the approach" rule nor as the
+        failure's one recheck (a failed recheck, voided, leaves its failure open for a new recheck, and a failure whose original was voided is a first failure again). The owner's entry goes to the decision log;
+        the author and the postdoc are told with ``review.voided``. Nothing else the failure caused is undone (a report the postdoc
+        returned, an approach it abandoned). A call that crashed after the record was written is finished by a retry (the decision, the events). Call under the lab's lock (``serve``'s ``void_review``).
+
+        Raises
+        ------
+        ValueError
+            If the id is not a review's, no such review exists, it is not submitted yet, it passed, it is voided already (and its decision and events are written), a recheck of it is
+            still pending (void after that recheck is submitted: it would cover nothing, its base being uncovered) or passed (nothing to void: the
+            failure is resolved, and a void would leave the recheck's base unsound), or the reason is blank,
+            too long, or names a hidden run (agents read it).
+        """
+        sub = self.sub
+        if not re.fullmatch(r"RV-[0-9]{3,}", review_id) or (assignment := self.assignment(f"reviewer-{review_id}")) is None:  # fmt: skip
+            raise ValueError(f"{review_id!r} is not a review of this lab")
+        try:
+            record, body = find_record(sub.notebook, Review, review_id)
+        except FileNotFoundError:
+            raise ValueError(f"{review_id} has not been submitted yet: only a submitted review can be voided") from None  # fmt: skip
+        if record.verdict != "fail":
+            raise ValueError(f"{review_id} passed: only a failed review can be voided")
+        # what an earlier call that crashed after the record was written has done already
+        marks = {
+            d.kind for d in read_decisions(sub.decisions.path) if d.target == review_id
+        }
+        told = {e["data"].get("agent") for e in read_jsonl(sub.events.path) if e["event"] == "review.voided" and e["subject"] == review_id}  # fmt: skip
+        agents = list(dict.fromkeys([assignment.detail["author"], "postdoc"]))
+        if record.voided and "review_voided" in marks and set(agents) <= told:
+            raise ValueError(f"{review_id} is voided already")
+        if (
+            not record.voided
+        ):  # a retry after a crash finishes what is missing and checks nothing again
+            if HIDDEN_ID.search(reason):
+                raise ValueError("the reason names a hidden run, and the author and the postdoc read it")  # fmt: skip
+            if pending := [p.parent.name for p in sorted((sub.state_dir / "agents").glob("reviewer-*/assignment.json")) if review_id in self.assignment(p.parent.name).detail.get("recheck_of", []) and self.written(p.parent.name) is None]:  # fmt: skip
+                raise ValueError(f"{pending[0].removeprefix('reviewer-')}, the recheck of {review_id}, is not submitted yet: void {review_id} after it is (and void the recheck too if it fails through the lab)")  # fmt: skip
+            if passed := [r.id for r in list_records(sub.notebook, Review) if r.verdict == "pass" and review_id in r.recheck_of]:  # fmt: skip
+                raise ValueError(f"its recheck {passed[0]} passed: the failure is resolved, and nothing builds on a voided failed head, so there is nothing to void")  # fmt: skip
+            record = record.model_copy(update={"voided": Voided(by="owner", reason=reason, at=utc_now())})  # raises a ValueError (blank, too long, a line that starts like the lab's voice)  # fmt: skip
+            write_record(sub.notebook, record, body)
+        reason = record.voided.reason
+        if "review_voided" not in marks:
+            append_decision(sub.decisions, kind="review_voided", by="owner", target=review_id, reason=reason)  # fmt: skip
+        for agent in (a for a in agents if a not in told):
+            emit(sub.events, "review.voided", review_id, f"the owner voided review {review_id}: the lab failed it, not the code, and it no longer blocks {assignment.detail['approach']}. Reason: {reason}", data={"agent": agent, "approach": assignment.detail["approach"], "reason": reason})  # fmt: skip
+        return f"{review_id} is voided; the author {assignment.detail['author']} and the postdoc are told"
 
     def finish(self, agent: Agent) -> Future[None]:
         """End a checker's session after its record is submitted (``stopped`` as ``submitted``, final) and remove its proxy socket (spec Sec. 5.5.1, item 4); runs in a worker thread, so the lab's lock is free."""

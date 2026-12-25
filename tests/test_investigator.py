@@ -26,7 +26,7 @@ from autoresearch.acceptance import (
 from autoresearch.checkers import ANSWER_KEYS
 from autoresearch.investigator import MAX_PATCH_BYTES, Investigator, owner_section
 from autoresearch.lab_tools import make_handler
-from autoresearch.pings import _HIDDEN_ID
+from autoresearch.pings import HIDDEN_ID
 from autoresearch.records import (
     Request,
     append_decision,
@@ -1476,7 +1476,7 @@ def test_no_agent_facing_value_of_the_new_tools_holds_hidden_material(lab):
         assert secret not in text, secret
     for run in (*challenger, *best):
         assert run not in text
-    assert not _HIDDEN_ID.search(text)
+    assert not HIDDEN_ID.search(text)
     assert lab.call(agent, "what_if", run="HW-000001")["reason"] == "no trial HW-000001"
 
 
@@ -1489,9 +1489,9 @@ def test_the_events_of_the_hidden_request_and_of_a_hw_job_are_hidden_class(lab):
     (needed,) = lab.events("approval.needed")
     assert event_class(Event(**needed)) == "hidden"
     assert (
-        _HIDDEN_ID.search("HW-000123")
-        and _HIDDEN_ID.search("see HW-000123 here")
-        and not _HIDDEN_ID.search("AHW-000123")
+        HIDDEN_ID.search("HW-000123")
+        and HIDDEN_ID.search("see HW-000123 here")
+        and not HIDDEN_ID.search("AHW-000123")
     )
 
 

@@ -70,21 +70,21 @@ def test_a_mark_on_a_non_report_target_is_never_a_students_mark_reason(owner):
 @pytest.mark.parametrize(
     "typed",
     [
-        "rerun the batch HB-000001 first",  # a hidden batch id: _HIDDEN_ID (pings.py) catches it, the console's regex does not
+        "rerun the batch HB-000001 first",  # a hidden batch id: HIDDEN_ID (pings.py) catches it, the console's regex does not
         "see run_H-000001",  # an id after "_": no word boundary, so \b[HL]- misses it
         "seeH-000001",
     ],
 )
 def test_the_owner_console_refuses_every_hidden_id_form_the_lab_masks(tmp_path, typed):
     """console.refuse_hidden_numbers uses its own ``\\b[HL]-[0-9]{6,}`` while console.py already imports the fail-closed
-    ``pings._HIDDEN_ID`` (``(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}``). Before D-082 a mark reason reached no agent; now it does."""
+    ``pings.HIDDEN_ID`` (``(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}``). Before D-082 a mark reason reached no agent; now it does."""
     rig = Rig(tmp_path)
     with pytest.raises(console.Refused):
         rig.console.refuse_hidden_numbers({"reason": typed})
 
 
 def test_a_hidden_id_in_a_mark_reason_never_reaches_the_student_whoever_wrote_it(owner):
-    """Fail closed at the agent boundary, as the stand-in's pages do (``Console.t`` subs ``_HIDDEN_ID``): the stand-in's
+    """Fail closed at the agent boundary, as the stand-in's pages do (``Console.t`` subs ``HIDDEN_ID``): the stand-in's
     console checks nothing (``refuse_hidden_numbers`` returns for ``self.standin``), and a decision written by any other
     path (the postdoc's ``record_verdict``) is not checked either."""
     lab = owner.lab
