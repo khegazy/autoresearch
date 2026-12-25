@@ -12,6 +12,7 @@ import json
 import math
 import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -1000,8 +1001,9 @@ def test_an_hw_scoring_starts_only_when_nothing_else_is_queued_or_running(lab, c
     assert sidecar["private"] == [
         str(lab.sub.state_dir.parent),
         lab.sub.provenance["evaluator"]["private_commit"],
+        "hidden/sel-v1/refs",
     ]
-    assert kwargs["refs_src"] == str(lab.sub.state_dir.parent / "hidden" / "sel-v1" / "refs") and kwargs["trial_dir"] == str(lab.root / "trials" / "HW-000001")  # fmt: skip
+    assert kwargs["refs_src"] == str(Path(kwargs["eval_src"]) / "hidden" / "sel-v1" / "refs") and kwargs["trial_dir"] == str(lab.root / "trials" / "HW-000001")  # fmt: skip
     assert lab.sub.scorer_hold == clock.now + 60
 
 

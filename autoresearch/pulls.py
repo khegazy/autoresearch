@@ -476,7 +476,7 @@ class Pulls:
         ------
         Refusal
             ``approach_not_agreed``; ``invalid`` (``bug_fix`` and ``finding`` do not go together, the finding is not the caller's, a rejected or workflow
-            change); ``not_found`` (no published branch); ``unreviewed``, ``review_failed``; ``github_unavailable`` (a push or a call failed or got
+            change, or the head is new and fails the lab's tree check against ``main`` so no review can start, D-184); ``not_found`` (no published branch); ``unreviewed``, ``review_failed``; ``github_unavailable`` (a push or a call failed or got
             an answer that is not GitHub's; the text says whether the branch was pushed, and the call may be repeated).
         """
         sub, checkers = self.sub, self.sub.checkers
