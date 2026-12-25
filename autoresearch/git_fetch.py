@@ -393,7 +393,7 @@ def check_tree(
     for path in sorted(set(entries) | set(main)):
         if is_protected(path) and entries.get(path) != main.get(path):
             raise FetchRefused(
-                f"{path} is protected: it must be the same as on {main_branch}"
+                f"{path} is protected: it must be the same as on {main_branch}; merge {main_branch} into your branch"
             )
     held = {module(path) for path in main if is_protected(path)} - {None}
     for path in entries:  # a package next to a protected module (or the reverse) would decide what ``import`` finds

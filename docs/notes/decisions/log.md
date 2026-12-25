@@ -3691,6 +3691,23 @@ replaced the planter at 07:38, which broke the run. The program's health is alre
 (`agent.died`) and the driver fails "programs and agents" on a `FAILED` file. *Reverse if:* a scripted program comes to write a
 transcript; then `Control.idle` can judge it like any student.
 
+**D-176. Lab-fault retries wait until the batch has settled (the builder, 25 Dec 2026; found by the Phase 2 acceptance run).**
+*What:* `Submission.retry_lab_faults` retried a failed trial at the pass that found it, so trials that failed in different
+passes were retried in different batches, one job each. Now a failed trial is not retried while another trial of its batch is in
+flight (`IN_FLIGHT`, from `pending` to `finished`). The failures that remain in the pass after the
+last sibling settles are grouped as before and share jobs, `gpus_per_node` to a job. A sibling in any state that is not in flight (`scored`, `failed`, `cancelled`,
+`rejected`, `invalid`) does not hold the batch, and no trial waits for another batch: the builder's first version made a
+`noise` run wait for every noise run of its problem, and the adversarial review showed that this delays a problem's opening
+(a batch that failed at its start waited for another still running) while the wait per batch already gives 5 retry jobs for
+the 5 failed jobs. The `lab_io` rule (a read failure waits for its batch's job to end) and the budget checks
+per group are unchanged; nothing waits for ever, because the trials of a batch move through submission together, a trial ends with its job (the
+supervisor's limits and Slurm's), and a `finished` one is scored in its turn in the lab's one scorer queue. Calls with different
+inputs packed into one job still retry as separate batches, as before. *Why:* a scoring outage failed all 20 opening `noise` runs of P-007, which had run as 5 jobs of 4.
+The scorer runs one child at a time, so the failures (`lab_io`) arrived about 22 s apart and each pass found one new failure: 20 retry
+jobs, which under `jobs.total_max: 4`, shared with other problems' opening and hidden runs, ran from 03:59 to 06:09. The problem was
+released 3 hours after it was opened, and its student sat idle. *Reverse if:* the scorer comes to fail a batch's trials in one pass, or a
+retry's latency matters more than its job count.
+
 **D-177. The scripted agent answers what the live notebook makes owed (the lead, 25 Dec 2026; found by the Phase 2
 acceptance run).** *What:* after D-172 the planter (`student3-g2`) posted its intent and was refused at the next step:
 `answer_preflight` must answer every match of the intent's pre-flight and every other open problem, and the live
@@ -3705,6 +3722,34 @@ planter, so the public rehearsal scenarios still fail on a wrong pre-flight (the
 finding; its lows added tests with the lab's real refusal text, two key findings and a refused answer). *Why:* the planter's items F1 to F5 test the lab's guards, not
 the board, and a real student answers these the same way. *Reverse if:* the planter is to test the pre-flight
 itself; then its scenario must read the matches from the intent's answer.
+
+**D-178. The lab's `main` follows the origin's at `serve`'s start (the lead, 25 Dec 2026; found by the Phase 2 acceptance run).**
+*What:* the lab's `main` (in `<scratch>/project`, the mirror and the hidden clone) moved only when a GitHub pull request merged
+(`Pulls.fetch_main`), so a lab with `github: null` never saw the owner's later commits. In the test lab the owner's `main` gained the
+review-test runner (`poisson1d/run_tests.py`) on 23 Dec, but the lab stayed at the 15 Dec commit: problems opened since took it as
+`baseline_commit`, every student branch lacked the runner, and every Phase 2 code review failed. After `check_scoring_commits`,
+`serve` now runs `follow_main`: it fetches the origin's `main` into `refs/lab/origin-main` (the safe options of the scoring check,
+now one function, `fetch_origin`). If the lab's `main` is an ancestor of it, the lab adopts it with `adopt_main` (in `pulls.py`,
+also what `Pulls.fetch_main` calls): the ancestor test, the pushes to the mirror and the hidden clone, then the move of the lab's own
+`main`, then the event `main.moved`, which every agent sees (`lab_view.BROADCAST`) and which tells a branch to merge `main` before its
+next trial. If the two are equal nothing happens. If the origin's `main` does not contain the lab's (diverged or older), or is not a
+commit (a blob or a tree; an annotated tag is peeled to its commit), nothing moves, a warning is logged and the owner gets
+`main.diverged`, which repeats at every start until the owner reconciles them. A fetch that fails is logged and the start goes on.
+`follow_main` does nothing in a lab with `github` settings: GitHub is then the source of `main`, and following the clone's origin
+too could adopt a local commit that GitHub lacks, after which every `fetch_main` would be refused. The refusal of a changed
+protected file (gate 3.4) now also says to merge `main` into the branch. *Why:* the gate requires protected files to equal the lab's
+`main`, so once the lab's `main` holds the runner a student who merges `main` gets a reviewable commit. The lab never goes back, as
+for a merge. Problems opened before the move keep their `baseline_commit` (not changed here). *Adversarial review (df46559):* one
+high and two medium findings, fixed. (1) The lab's `main` moved before the two pushes, so a failed push (stale lock, full disk) left
+the mirror stale for good, because the next start found the lab's `main` already equal to the origin's: the pushes now come first and
+the lab's `main` moves last, so the next start or poll repeats the whole step. (2) An origin `main` that is not a commit crashed every
+start: it is resolved with `^{commit}` and treated like a diverged origin. (3) In a lab with `github` settings the two paths could
+fight: `follow_main` now does nothing there. A low finding was also fixed: a merge on GitHub told no agent that `main` moved
+(`pr.merged` is journal-only); `adopt_main` now writes `main.moved` for both paths. *Reverse if:* the lab clones the project afresh
+at each start, or the owner moves `main` only through pull requests of the lab's own GitHub repository. *Addendum (the lead, 25 Dec 2026):* the lab's clone has `main` checked out, so the adopt moves it with `merge --ff-only`, which
+moves its files too. The lead's manual adopt in the live run moved only the ref; the old files then looked like uncommitted changes,
+the_lab.api's "pre-slurm submit" commit put the old tree back on `main` at the next experiment, and every merged branch was refused
+as changing protected files until `main` was restored.
 
 **D-179. The owner's `main` is covered, and a reviewer judges only the author's change (the lead, 25 Dec 2026; found by the Phase 2
 acceptance run).** *What:* in the live run the owner's `main` moved (new evaluator checks, a test runner) and two students merged it

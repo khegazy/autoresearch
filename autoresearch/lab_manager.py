@@ -82,7 +82,7 @@ from autoresearch.lab_view import LabView
 from autoresearch.library import Library
 from autoresearch.pings import PingConfig, Pinger, RefusalMonitor, emit
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
-from autoresearch.pulls import Pulls
+from autoresearch.pulls import Pulls, adopt_main
 from autoresearch.records import (
     Approach,
     Candidate,
@@ -396,6 +396,15 @@ def redact_url(text: str) -> str:
     return re.sub(r"(\w+://)(?:[^/\s]*@)?([^\s?#]*)(?:[?#]\S*)?", r"\1\2", text)
 
 
+def fetch_origin(clone: Path, *refspec: str) -> None:
+    """Fetch from the origin of the lab's clone ``clone``: any transport the owner names but never ``ext::`` (which runs a command), no tags, no submodules, no ``FETCH_HEAD``.
+
+    With no ``refspec`` the clone's own (its ``refs/remotes/origin``). Raises ``RuntimeError`` if git fails and ``subprocess.TimeoutExpired`` if the origin does not answer; the text
+    can hold a credential of an HTTPS origin, so a caller passes it through :func:`redact_url`.
+    """
+    lab_git(clone, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin", *refspec)  # fmt: skip
+
+
 def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> None:
     """Refuse unless every commit the lab scores with is in the lab's clone ``clone`` (``<scratch>/project``).
 
@@ -427,7 +436,7 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
     where = f"project.working_evaluator.commit {commit} is not in the lab's clone {clone} (its origin: {redact_url(origin)})"
     if problem and fetch:
         try:
-            lab_git(clone, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin")  # fmt: skip
+            fetch_origin(clone)
         except (
             RuntimeError,
             subprocess.TimeoutExpired,
@@ -444,6 +453,41 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
         raise ValueError(
             f"{where}; start the lab (it fetches from origin) or fetch it into the clone ({problem})"
         )
+
+
+def follow_main(root: Path, settings: Settings, events: JsonlLog) -> None:
+    """Bring the owner's ``main`` into the lab at ``serve``'s start (D-178), for a lab with no ``github`` settings; with them it does nothing, because GitHub is the source of ``main`` (:meth:`~autoresearch.pulls.Pulls.fetch_main`).
+
+    Without this a lab with no ``github`` never sees the owner's later commits, new problems take the stale commit as ``baseline_commit``, and a student's
+    branch lacks files that were added to ``main`` since (the review-test runner, 25 Dec 2026). Following the clone's ``origin`` as well as GitHub could
+    adopt a local commit that GitHub lacks, and every later ``fetch_main`` would then be refused. The clone's ``origin`` ``main`` is fetched into ``refs/lab/origin-main``; then
+
+    - equal to the lab's ``main``: nothing happens;
+    - the lab's ``main`` is an ancestor: it is adopted (:func:`~autoresearch.pulls.adopt_main`, which writes ``main.moved``: a branch must merge ``main`` before its next trial);
+    - anything else (a diverged or older origin, or a ``main`` that is not a commit): nothing moves, a warning is logged and ``main.diverged`` tells the owner, who must reconcile it. It repeats at every start.
+
+    A fetch that fails (the origin may be unreachable) is logged and the start goes on. ``root`` is the scratch folder.
+    """
+    clone, name = root / "project", settings.project.main_branch
+    if settings.github:
+        return
+    try:
+        fetch_origin(clone, f"+refs/heads/{name}:refs/lab/origin-main")
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        logger.warning("the lab's %s was not compared with the origin's: %s", name, redact_url(str(error)))  # fmt: skip
+        return
+    old = lab_git(clone, "rev-parse", "--verify", f"refs/heads/{name}")
+    try:
+        new = lab_git(clone, "rev-parse", "--verify", "refs/lab/origin-main^{commit}")
+    except (
+        RuntimeError
+    ):  # an annotated tag peels to its commit; a blob or a tree has none
+        new = None
+    if new == old or (new and adopt_main(root, name, new, events)):
+        return
+    found = new or f"{lab_git(clone, 'cat-file', '-t', 'refs/lab/origin-main')} {lab_git(clone, 'rev-parse', 'refs/lab/origin-main')}, which is not a commit,"  # fmt: skip
+    logger.warning("the origin's %s (%s) does not contain the lab's (%s): the lab kept its own", name, found, old)  # fmt: skip
+    emit(events, "main.diverged", name, f"the origin's {name} is {found} and does not contain the lab's {name} {old}: reconcile them")  # fmt: skip
 
 
 # ------------------------------------------------------------------------------ lock record
@@ -857,6 +901,7 @@ async def serve(
             check_scoring_commits(
                 root / "project", settings, fetch=True
             )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
+            follow_main(root, settings, events)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
         after_step(5)

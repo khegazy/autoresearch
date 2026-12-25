@@ -465,6 +465,10 @@ def test_a_merge_is_fetched_back_and_published(gh):
     gh.fake.merge(7)
     gh.pulls.step()
     assert gh.main() == sha != before  # the lab's main moved to GitHub's
+    (moved,) = gh.events(
+        "main.moved"
+    )  # every agent is told, as after the start's follow of the origin (D-178)
+    assert before in moved["summary"] and sha in moved["summary"]
     assert git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/main") == sha
     assert git(gh.p.root / "project-hidden", "rev-parse", "refs/lab/main") == sha
     assert (
