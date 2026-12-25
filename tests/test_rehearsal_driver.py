@@ -3353,7 +3353,11 @@ def test_an_agent_newer_than_the_baselines_planter_is_a_fail_an_older_one_is_not
     ("fields", "named"),
     [
         ({"state": "paused"}, "student3-g2 in state paused"),
-        ({"state": "stopped", "stop_reason": "owner"}, "student3-g2 in state stopped"),
+        ({"state": "stopped", "stop_reason": "usage"}, "student3-g2 in state stopped"),
+        (
+            {"state": "stopped", "stop_reason": "owner_stop"},
+            None,
+        ),  # every agent is stopped for live-prepare and resumed after start
         ({"state": "stopped", "stop_reason": "created"}, None),  # the lab starts it
         ({"state": "stopped", "stop_reason": "start_failed"}, None),
     ],

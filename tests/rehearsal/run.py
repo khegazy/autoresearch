@@ -1459,7 +1459,9 @@ def live_prepare(ctx: Ctx) -> None:
     except (ValueError, KeyError) as error:
         raise StageError(f"the planter's role file cannot be built from {folder}: {error!r}") from error
     at = lambda dotted: reduce(lambda d, k: d.get(k) if isinstance(d, dict) else None, dotted.split("."), s)  # noqa: E731
-    gaps = [] if record and can_run(record) else [f"the planter must be one the lab runs, and {PLANTER_SLOT} has " + (f"{planter} in state {record['state']}" if record else "no agent that was not replaced")]
+    # ``owner_stop`` too: the procedure stops every agent before this stage and resumes them all after ``start`` (D-174); a planter that then
+    # does not run is the ``planter`` fault of ``live-check``.
+    gaps = [] if record and (can_run(record) or (record["state"], record["stop_reason"]) == ("stopped", "owner_stop")) else [f"the planter must be one the lab runs, and {PLANTER_SLOT} has " + (f"{planter} in state {record['state']}" if record else "no agent that was not replaced")]
 
     def attempt(check: Callable[[], object]) -> None:  # a failed check is a gap; the others still run. Git's text lists the repository's file names: only its first line is printed
         try:
