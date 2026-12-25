@@ -355,7 +355,7 @@ a trial's first move into a settled state, so a batch asks for one summary, also
 2. The problem's baseline commit counts as covered. Without this a trial run at the unchanged baseline code (a common refinement trial)
    would never count, because no range contains the base of a range. So does the first-parent chain of the lab's `main` above it, as the owner's own code
    (D-179; not the history of a merged pull request, and not a chain commit in the range of a failed review), and so does a clean merge of `main` (two parents, the
-   first covered, the second a commit of `main`, the tree exactly what `git merge-tree` makes of them) into a covered commit; a conflict or a hand edit in the merge is not covered.
+   first covered, the second one of that chain, the tree exactly what `git merge-tree` makes of them) into a covered commit; a conflict or a hand edit in the merge is not covered.
 3. `submit_report` is not refused when its head is not covered, as the specification says (item 1.1); it starts the review and the
    report names it. Only a nomination, a pull request and an acceptance are refused.
 4. `request_review` returns `{review, status}`, not just the id. The approach is the failed review's (a recheck) or the newest of the

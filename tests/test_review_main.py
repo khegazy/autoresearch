@@ -227,5 +227,41 @@ def test_a_student_who_merges_a_failed_commit_that_main_holds_in_a_pull_requests
     )  # the failed commit below it keeps it uncovered
 
 
+def test_a_clean_merge_of_an_unreviewed_interior_commit_of_a_merged_pull_request_is_not_covered(
+    rv,  # noqa: F811
+):
+    """Only the owner's own states (main's first-parent chain) make a merge clean: an interior commit of a merged branch was never judged."""
+    git(rv.project, "checkout", "-q", "-b", "pr", rv.base)
+    interior = commit_file(rv, "interior.py", "x = 1\n", "interior")
+    commit_file(rv, "tip.py", "y = 1\n", "tip")
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--no-ff", "-m", "pull request", "pr")
+    git(rv.project, "checkout", "-q", "idea/1")
+    cover(rv, rv.head)
+    git(
+        rv.project, "merge", "-q", "--no-ff", "-m", "merge an interior commit", interior
+    )  # clean, and the commit is on main, but not a state of it
+    assert status(rv, git(rv.project, "rev-parse", "HEAD")) == "uncovered"
+    assert status(rv, interior) == "uncovered"
+
+
+def test_main_fast_forwarded_to_an_unreviewed_child_of_a_failed_commit_covers_neither(
+    rv,  # noqa: F811
+):
+    failed = rv.head
+    rv.scored(failed)
+    rv.checkers.review_of(approach(rv), [failed], START)
+    rv.review("fail")
+    child = rv.commit("child.py", "x = 1\n")  # on the failed head, never reviewed
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--ff-only", child)
+    git(rv.project, "checkout", "-q", "idea/1")
+    cov = rv.checkers.coverage(approach(rv))
+    assert (
+        failed in cov.failed and failed not in cov.covered and child not in cov.covered
+    )
+    assert status(rv, child) != "covered"
+
+
 def changed(rv, a, b):  # noqa: F811
     return git(rv.project, "diff", "--name-only", a, b).split()

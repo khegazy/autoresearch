@@ -3699,11 +3699,12 @@ into their branches, as the lab's refusal of a changed protected file tells them
 `failed_head..merge_commit`, whose diff held all of `main`'s change, and both reviewers failed them for "a change that touches the
 evaluation is never part of a passing review", though the students touched nothing there. Two changes. (1) `Checkers.coverage`
 treats the first-parent chain of `main` above the problem's baseline commit (`git rev-list --first-parent`: the states the owner has had) as
-covered by the baseline's pseudo-pass (`covered[c] = None`), never failed and with trees that are never failed trees, except a chain commit that lies in the
-range of a failed review (a fast-forward of a failed branch) unless that review's `main_commit` says `main` brought it in, which the ordinary rules judge; the history of a merged pull request is not seeded, because
-it may hold a commit that a review failed, which must stay failed (a student could otherwise reset to it). Coverage also covers a clean merge of `main` the way it covers an exempt change: a commit with two parents, the second a commit of
-`main`, whose tree equals the tree of `git merge-tree --write-tree` of the two (`clean_merge`; the second parent may be anywhere in `main`'s history), is covered with its first parent, still under the
-failed-ancestor test of D-135 (so a failed commit in the history of `main` that nothing rechecked keeps such a merge uncovered, as it keeps any commit above it). A merge with a conflict or a hand edit, an octopus merge, and a merge of `main` as the first parent are not covered
+covered by the baseline's pseudo-pass (`covered[c] = None`), never failed and with trees that are never failed trees, up to the first chain commit that lies in the
+range of a failed review (a fast-forward of a failed branch; unless that review's `main_commit` says `main` brought it in): that commit and every chain commit above it holds
+the failed one, so the ordinary rules judge them. The history of a merged pull request is not seeded, because
+it may hold a commit that a review failed, which must stay failed (a student could otherwise reset to it). Coverage also covers a clean merge of `main` the way it covers an exempt change: a commit with two parents, the second one of the owner's own commits (the chain above, so not an
+unreviewed interior commit of a merged pull request), whose tree equals the tree of `git merge-tree --write-tree` of the two (`clean_merge`), is covered with its first parent, still under the
+failed-ancestor test of D-135 (so a failed commit below the merge that nothing rechecked keeps it uncovered). A merge with a conflict or a hand edit, an octopus merge, and a merge of `main` as the first parent are not covered
 this way; a clean merge onto a failed head is not covered either, because its first parent is not (it needs its recheck). (2) When a review
 starts, `assign` finds the newest commit of `main`'s first-parent chain that `head` holds; if it is not an ancestor of the base, the range merges commits of `main`, and the assignment
 names it (`detail["main_commit"]`; the chain, not `merge-base`, so that a commit of a merged pull request's history, which may be a failed one, is never taken for the owner's) and, unless `merge-tree` conflicts with the base, a `diff_base`: a commit of the tree of `merge-tree` of the
