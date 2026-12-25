@@ -37,6 +37,7 @@ from helpers import (
     GIT_IDENTITY,
     ROLES,
     SUBMISSION_LAB,
+    SUBMISSION_SITE,
     commit_config,
     make_agent,
     make_control,
@@ -151,6 +152,81 @@ def test_a_missing_clone_needs_a_source_to_make_it_from(lab, tmp_path):
         not (lab.scratch / "mirror.git").exists()
         and not (lab.state / "serve.lock").exists()
     )
+
+
+# ------------------------------------------- the commit the lab scores with must be in the project clone
+
+
+class Stop(Exception):  # noqa: N818
+    """Ends ``serve`` after step 5, which holds the check of the scoring commits."""
+
+
+def pinned_lab(lab, tmp_path: Path, commit: str) -> Path:
+    """A lab with the settings of phase 2 that pins ``commit`` (made when ``None``: a second commit of the project's source, which the clone made now does not have). Returns the source."""
+    source = an_empty_lab(lab, tmp_path, **{k: v for k, v in SUBMISSION_LAB.items() if k not in ("lab", "communication", "project", "students")})  # fmt: skip
+    git(
+        tmp_path, "clone", "-q", str(source), str(lab.scratch / "project")
+    )  # the clone of weeks ago
+    git(source, "commit", "-q", "--allow-empty", "-m", "newer")
+    pin = {**SUBMISSION_LAB["project"], "repo": str(source), "working_evaluator": {**SUBMISSION_LAB["project"]["working_evaluator"], "commit": commit or git(source, "rev-parse", "HEAD")}}  # fmt: skip
+    edit(lab.private / "lab.yaml", lambda d: d.update(project=pin, communication=SUBMISSION_LAB["communication"]))  # fmt: skip
+    edit(site_file(lab), lambda d: d.update({**SUBMISSION_SITE, "containers": {**d["containers"], **SUBMISSION_SITE["containers"]}}))  # fmt: skip
+    commit_config(lab)
+    return source
+
+
+def serve_to_step_5(lab) -> None:
+    def after(step: int) -> None:
+        if step == 5:
+            raise Stop
+
+    sockets, _ = choose_sockets(None, lab.holder)
+    with pytest.raises(Stop):
+        asyncio.run(lab_manager.serve(lab.private, sockets, after_step=after))
+
+
+def test_a_start_fetches_a_pinned_commit_that_the_clone_lacks_and_origin_has(
+    lab, tmp_path
+):
+    source = pinned_lab(lab, tmp_path, None)
+    newer = git(source, "rev-parse", "HEAD")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(lab.scratch / "project", "cat-file", "-e", f"{newer}^{{commit}}")
+    serve_to_step_5(lab)
+    git(lab.scratch / "project", "cat-file", "-e", f"{newer}^{{commit}}")
+    assert not (
+        lab.state / "serve.lock"
+    ).exists()  # released by the clean-up, as at any stop
+
+
+def test_a_start_is_refused_for_a_pinned_commit_that_neither_the_clone_nor_origin_has(
+    lab, tmp_path
+):
+    pinned_lab(lab, tmp_path, "d" * 40)
+    sockets, _ = choose_sockets(None, lab.holder)
+    with pytest.raises(ValueError, match=rf"project\.working_evaluator\.commit {'d' * 40} is not in the lab's clone .* nor in its origin"):  # fmt: skip
+        asyncio.run(lab_manager.serve(lab.private, sockets))
+    assert not (lab.state / "serve.lock").exists() and not (lab.scratch / "servers" / "thelab").exists()  # fmt: skip
+
+
+def test_a_reload_cannot_change_the_working_evaluator(lab):
+    lab.write_config()
+    full = {
+        k: v for k, v in SUBMISSION_LAB.items() if k not in ("lab", "communication")
+    }
+    edit(lab.private / "lab.yaml", lambda d: d.update(full, communication=SUBMISSION_LAB["communication"]))  # fmt: skip
+    commit_config(lab)
+    rig = make_control(lab, "postdoc", start=False)
+    raw = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    site_raw = yaml.safe_load(site_file(lab).read_text())
+    edit(
+        lab.private / "lab.yaml",
+        lambda d: d["project"]["working_evaluator"].update(commit="e" * 40),
+    )
+    commit_config(lab)
+    with pytest.raises(ValueError, match="stop and start"):
+        reload_config(lab.private, raw, site_raw, rig.sessions, rig.control)
+    assert raw["project"]["working_evaluator"]["commit"] == "a" * 40
 
 
 # -------------------------------------------------------------- G23: the configuration check

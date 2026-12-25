@@ -52,6 +52,9 @@ postdoc and the students and starts them.
 3. Always check the result with step 2 below. `start` reports success as soon as the lab manager has claimed its
    lock, which is before the lab manager checks your repositories and settings. A problem found there appears
    only in the lab manager's log.
+   One such check: the commit in `project.working_evaluator.commit` must be in the lab's own clone of the project. If
+   the clone lacks it, the lab manager fetches it from the clone's origin once; if it is still missing, the start is
+   refused and the log names the setting and the commit (push the commit to the project's main branch, then start again).
 4. On a new lab the first start makes the postdoc and the number of students in `students.count` and starts them.
    You do not run `resume`. After a `stop`, `start` alone does not bring the agents back ([step 9](#restart)).
 5. An agent waits to start while free memory on the node is below `lab_manager.admission_min_free_gib` (4 GiB).
@@ -260,7 +263,8 @@ After a login-node reboot, a crash, or an update of the code, you start the lab 
 ### 10. Run the self-check {#self-check}
 
 The self-check tests the configuration, the secret files' modes, the_lab.api, the newest backup, from phase 2 the
-hidden case set and the planted methods file (it prints counts, never their content), and the attack tests that prove
+hidden case set, the planted methods file (it prints counts, never their content) and whether the evaluator commit is in the
+lab's clone of the project, and the attack tests that prove
 the walls around the agents hold.
 
 ::: {.callout-note collapse="true" title="Exact steps"}
@@ -315,7 +319,8 @@ configuration repository with uncommitted changes.
    ```
    Running agents keep their model until they restart. The test settings are refused while a candidate has no
    verdict yet: try again after it has one.
-3. Any other change, or a change of the site file, needs a stop and a start (step 9).
+3. Any other change, or a change of the site file, needs a stop and a start (step 9). This includes a new
+   `project.working_evaluator.commit`: the start checks that the commit is in the lab's clone.
 :::
 
 ## Things to expect

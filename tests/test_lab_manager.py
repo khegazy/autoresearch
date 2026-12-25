@@ -62,6 +62,7 @@ from helpers import (
     gone,
     make_control,
     make_lab,
+    pin_project,
     records,
     run_hook,
     run_serve,
@@ -1628,6 +1629,7 @@ def test_serve_ends_the_proxy_before_it_closes_the_submission_and_the_journals(
     site_file = lab.root / "pa" / "private" / "sites" / "test.yaml"
     site = yaml.safe_load(site_file.read_text())
     site_file.write_text(yaml.safe_dump(SUBMISSION_SITE | {"containers": site["containers"] | {"trial_flags": ["--network=none"]}}))  # fmt: skip
+    pin_project(lab)
     commit_config(
         lab
     )  # step 3 of serve wants both configuration repositories committed

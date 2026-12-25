@@ -425,6 +425,25 @@ def commit_config(lab: Lab) -> None:
             )
 
 
+def pin_project(lab: Lab) -> str:
+    """Make ``<scratch>/project`` a git repository with one commit and write that commit as ``project.working_evaluator.commit`` in ``lab.yaml``; return it.
+
+    ``serve`` refuses a lab whose clone lacks the commit it scores with (:func:`~autoresearch.lab_manager.check_scoring_commits`), so a test that serves a lab
+    with ``SUBMISSION_LAB``'s settings (which pin a made-up commit) calls this after it writes them and before :func:`commit_config`.
+    """
+    repo, env = lab.scratch / "project", {**os.environ, **GIT_IDENTITY}
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["commit", "-q", "--allow-empty", "-m", "base"],
+    ):
+        subprocess.run(["git", "-C", repo, *args], check=True, env=env)
+    commit = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True, text=True, env=env).stdout.strip()  # fmt: skip
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    config["project"]["working_evaluator"]["commit"] = commit
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    return commit
+
+
 def build_lab(tmp_path: Path, bin: Path) -> Lab:
     """Make a lab instance's folders in ``tmp_path`` (private repository, state, scratch, mirror, roles, token file)."""
     # A short path (system temporary folder): a Unix socket path holds at most 107 bytes.
