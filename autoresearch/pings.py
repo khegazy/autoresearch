@@ -82,6 +82,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "lab_manager.restarted": ("owner", True, "operations"),
     "scorer.failed": ("owner", True, "operations"),
     "lab.io_stalled": ("owner", True, "operations"),
+    "lab.io": ("owner", False, "hidden"),  # ``Submission.score_record`` skipped a score record it cannot read (D-185): the file name, once for each file
     "backup.failed": ("owner", True, "operations"),  # the nightly backup failed (backup.run_backups); retried after an hour
     "wandb.failed": ("owner", False, "operations"),  # Submission.upload: the upload to Weights & Biases failed four times in a row (retried at the next fixed time; nothing else is affected)
     "agent.folder_limit": ("owner", False, "operations"),  # watchdog: an agent's folders passed the limit, or are under it again (the agent is told too)
@@ -94,6 +95,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "budget.lab_checks": ("owner", True, "hidden"),
     "evaluation.cases_exhausted": ("owner", True, "hidden"),
     "planted.failed": ("owner", True, "hidden"),
+    "planted.passed": ("journal", False, "hidden"),  # a planted check passed (``Submission.check_planted``): kept so a restart does not check the run again; a later one supersedes an earlier ``planted.failed`` that found no score (D-185)
     "pings.channel_failed": ("owner", True, "operations"),
     "key_finding.posted": ("professor", False, "research"),
     "key_finding.finalized": ("professor", False, "research"),  # the responses to a key finding were unsealed (all in, or the deadline passed): the tally only (``FlowTools.settle_finding``; phase 2)

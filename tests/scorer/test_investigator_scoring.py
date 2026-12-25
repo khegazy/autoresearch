@@ -81,6 +81,22 @@ def test_the_order_is_export_then_patch_then_overlay(tmp_path, repos):
     ).exists()  # only ``evaluator/`` of the private repository is laid over
 
 
+def test_a_folder_of_the_private_repository_is_staged_as_of_its_commit_not_as_it_is_now(
+    tmp_path, repos
+):
+    """The references of a hidden run (D-185): an edit that is not committed does not change what is scored."""
+    public, commit, private, secret, _ = repos
+    (private / "cases" / "secret.txt").write_text("edited, not committed")
+    staged = scoring.stage_evaluator(
+        public, commit, tmp_path / "s", (private, secret, "cases")
+    )
+    assert (staged / "cases" / "secret.txt").read_text() == "S" and (staged / "evaluator" / "helper.py").is_file()  # fmt: skip
+    with pytest.raises(RuntimeError):  # a folder that is in no commit is refused
+        scoring.stage_evaluator(
+            public, commit, tmp_path / "t", (private, secret, "nothing")
+        )
+
+
 def test_a_patch_that_does_not_apply_leaves_no_folder_and_raises(tmp_path, repos):
     public, commit, _, _, _ = repos
     bad = tmp_path / "bad.diff"
