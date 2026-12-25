@@ -2657,7 +2657,7 @@ class FlowTools:
     # ---------------------------------------------------------------------------- questions
 
     def ask_professor(self, agent: Agent, a: AskProfessor) -> dict[str, Any]:
-        """Ask the professor a question in a new thread, or follow one up; at most ``max_open_requests`` of the postdoc's questions and approval requests are open (``too_many_open``)."""
+        """Ask the professor a question in a new thread, or follow one up (it raises ``question.for_professor`` again; a close does not); at most ``max_open_requests`` of the postdoc's questions and approval requests are open (``too_many_open``)."""
         sub = self.sub
         if a.question:
             question, _ = sub.find(Question, a.question)
@@ -2667,6 +2667,8 @@ class FlowTools:
             self.rewrite(
                 question.model_copy(update={"status": "closed" if a.close else "open"})
             )
+            if not a.close:  # a follow-up waits for an answer again, so it pings like a new question (the 25 Dec 2026 live run: the stand-in saw nothing and the lab stalled); a close needs no answer
+                emit(sub.events, "question.for_professor", question.id, f"the postdoc follows up {question.id}")  # fmt: skip
             return {"question": question.id, "thread_id": thread}
         if a.close:
             raise Refusal("invalid", "close names the question to close")
