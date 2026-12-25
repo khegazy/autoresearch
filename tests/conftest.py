@@ -60,6 +60,30 @@ INFRASTRUCTURE = re.compile(
 
 
 @pytest.fixture(autouse=True)
+def no_process_outlives_its_test(request):
+    """Fail the test that leaves a process running in its ``tmp_path`` (named in a command line, or the working folder); kill it first.
+
+    ``no_process_outlives_the_tests`` looks only when the worker ends and names no test, and not at all when the worker is
+    killed first: a fake ``podman-hpc run`` of ``test_a_pause_drops_the_agents_waiting_to_start`` then lived 1.5 hours (25 Dec 2026).
+    It is torn down after the test's other fixtures: ``lab`` is not autouse, and ``fake_rread_child`` (which ends the ``rread`` children) requests this one, so pytest sets this one up first. (Autouse fixtures of one file are set up in alphabetical order, not the order written, so the dependency is what holds the order.)
+    """
+    yield
+    folder = request.node.funcargs.get("tmp_path")
+    if folder is None or not LINUX:
+        return
+    # Normal time: one look (0.06 s, nearly all of it the scan; median of 249 tests on 2 cpus with 4 workers, longest 0.1 s):
+    # nothing is left. A process left on purpose is still there after any wait, because nothing ends it. The 3 s only has to
+    # cover a killed process that has not finished ending on a slow, shared runner.
+    deadline = time.monotonic() + 3
+    while (left := processes_under(folder)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for pid, _ in left:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    assert not left, f"{request.node.nodeid} left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left)  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
 def collect_garbage_after_each_test():
     """Collect garbage at the end of every test, so that a ``ResourceWarning`` (an unclosed socket; the suite turns warnings into errors) fails the test that leaked, not a later one that happened to run when the collector did."""
     yield
@@ -67,7 +91,7 @@ def collect_garbage_after_each_test():
 
 
 @pytest.fixture(autouse=True)
-def fake_rread_child(request, monkeypatch):
+def fake_rread_child(request, monkeypatch, no_process_outlives_its_test):
     """Run ``rread``'s children as ``tests/fakes/rread_child.py`` (the real ``files`` operation, a fake ``score``); end every child at the end of the test. Not in a test marked ``site``, which runs the real child."""
     started = []
     if not request.node.get_closest_marker("site"):
@@ -126,29 +150,6 @@ def no_process_outlives_the_tests():
                 os.kill(pid, signal.SIGKILL)
         time.sleep(0.1)
     assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left.items())  # fmt: skip
-
-
-@pytest.fixture(autouse=True)
-def no_process_outlives_its_test(request):
-    """Fail the test that leaves a process running in its ``tmp_path`` (named in a command line, or the working folder); kill it first.
-
-    ``no_process_outlives_the_tests`` looks only when the worker ends and names no test, and not at all when the worker is
-    killed first: a fake ``podman-hpc run`` of ``test_a_pause_drops_the_agents_waiting_to_start`` then lived 1.5 hours (25 Dec 2026).
-    This runs after every fixture of the test (an autouse fixture is torn down last), the ``lab`` fixture's kills included.
-    """
-    yield
-    folder = request.node.funcargs.get("tmp_path")
-    if folder is None or not LINUX:
-        return
-    deadline = (
-        time.monotonic() + 3
-    )  # a process that was just killed is gone in milliseconds; one that is still running now never ends by itself
-    while (left := processes_under(folder)) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    for pid, _ in left:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-    assert not left, f"{request.node.nodeid} left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left)  # fmt: skip
 
 
 @pytest.fixture(autouse=True)

@@ -175,28 +175,31 @@ def gone(pid: int) -> bool:
 
 
 def processes_under(folder: Path) -> list[tuple[int, str]]:
-    """``(pid, command line)`` of every live process, but this one, that names ``folder`` in a command line word or runs in a folder below it.
+    """``(pid, command line)`` of every live process of this user, but this one, that has a path in ``folder`` as a command line word (or after the ``=`` of one) or runs in a folder below it.
 
     This is how a test's helpers are found, wherever they were started from: a fake program (its
     command line holds the test's ``bin``), ``tests/serve_driver.py`` (it holds the private repository), and
-    an agent's command (it runs in the agent's clone). A zombie has neither and does not count.
+    an agent's command (it runs in the agent's clone). A zombie has neither and does not count. Only this user's
+    processes are looked at (the owner of ``/proc/<pid>``): on a shared login node the others are thousands, and reading
+    their command lines took 2 s per call.
     """
     key, found = (
         os.fsencode(folder) + b"/",
         [],
     )  # the slash: ``popen-gw1`` is not ``popen-gw13``
-    for entry in Path("/proc").glob("[0-9]*"):
+    with os.scandir("/proc") as entries:
+        pids = [e for e in entries if e.name.isdigit() and int(e.name) != os.getpid()]
+    for entry in pids:
         try:
-            words = (entry / "cmdline").read_bytes().split(b"\0")
-        except OSError:
+            if (
+                entry.stat().st_uid != os.getuid()
+            ):  # before anything is read: never another user's process
+                continue
+            words = (Path(entry.path) / "cmdline").read_bytes().split(b"\0")
+            cwd = os.fsencode(os.readlink(Path(entry.path) / "cwd"))
+        except OSError:  # it has just ended
             continue
-        try:
-            cwd = os.fsencode(os.readlink(entry / "cwd"))
-        except OSError:  # another user's process, or one that has just ended
-            cwd = b""
-        if int(entry.name) != os.getpid() and (
-            any(key in word for word in words) or (cwd + b"/").startswith(key)
-        ):
+        if any(w.startswith(key) or w.partition(b"=")[2].startswith(key) for w in words) or (cwd + b"/").startswith(key):  # fmt: skip
             found.append((int(entry.name), b" ".join(words).decode(errors="replace")))
     return found
 
@@ -329,9 +332,7 @@ def kill_serve(lab) -> int:
     pid = serve_pid(lab)
     os.kill(pid, signal.SIGKILL)
     wait_for(lambda: gone(pid), "serve to die")
-    wait_for(
-        lambda: pane_dead(lab.sockets, "test-lab--serve"), "tmux to see serve dead"
-    )
+    wait_for(lambda: pane_dead(lab.sockets, "test-lab--serve") is not False, "tmux to see serve dead")  # fmt: skip  # None: the session is gone too
     return pid
 
 
