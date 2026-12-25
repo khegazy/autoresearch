@@ -3644,6 +3644,16 @@ read past the driver's baseline. Once every one is checked, the check's own even
 medium: `finished` was let through; 3 low; all fixed). *Why:* the lab does what the spec asks, and a FAIL that can never clear hides any later
 one. *Reverse if:* the lab comes to wait for planted runs before a release; then `not_ended` should not occur at all.
 
+**D-172. The scripted agent answers the summary gate itself (the lead, 25 Dec 2026; found by the Phase 2 acceptance
+run).** *What:* the planter (`student3-g1`, scripted) reached its first intent step and was refused with
+`gate_summary_ack`: five completion summaries matched its tags. Which summaries are owed depends on the tags of the
+refused call itself (`owed_summaries(student, new=intent)`, D-167), so no scenario can list them in advance, and the
+rehearsal lab never had any. When a tool call of the scripted program (`tests/rehearsal/agent.py`, `act`) is refused
+with `gate_summary_ack`, the program now acknowledges each `RP-` id named in the reason as `no_effect` and makes the call
+once more; the step's `expect` then judges the second answer. *Why:* a real student does the same, and the planter's
+items (F1 to F5) come after its intent. *Reverse if:* the gate comes to list the owed summaries in `lab_state` before the
+call; then a scenario step can answer them.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

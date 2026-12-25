@@ -456,13 +456,17 @@ def console(ctx: Context, step: dict) -> dict:
 def act(ctx: Context, step: dict) -> dict:
     """Do the step's action once and return its answer (the module docstring lists the actions)."""
     if "tool" in step:
-        return lab_call(
-            ctx,
-            "POST",
-            f"/lab/v1/tools/{step['tool']}",
-            step.get("args", {}),
-            patient=step["tool"] in READS,
-        )
+        call = lambda: lab_call(ctx, "POST", f"/lab/v1/tools/{step['tool']}", step.get("args", {}), patient=step["tool"] in READS)  # noqa: E731  # fmt: skip
+        answer = call()
+        if answer.get("code") != "gate_summary_ack":
+            return answer
+        # The completion summaries the gate names depend on the tags of the refused call itself, so no scenario can list them
+        # in advance: answer each as a student would (``no_effect``) and make the call once more (D-172).
+        for report in sorted(
+            set(re.findall(r"\bRP-[0-9]{3,}\b", answer.get("reason", "")))
+        ):
+            lab_call(ctx, "POST", "/lab/v1/tools/acknowledge_summary", {"report": report, "value": "no_effect"}, patient=False)  # fmt: skip
+        return call()
     if "git" in step:
         done = subprocess.run(
             ["git", *GIT_IDENTITY, "-C", str(ctx.work), *step["git"]],

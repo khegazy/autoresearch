@@ -302,6 +302,25 @@ def test_a_restart_resumes_at_the_step_it_stopped_in_with_its_variables_and_repe
     ]
 
 
+def test_a_call_refused_for_unacknowledged_summaries_acknowledges_each_named_one_and_is_made_once_more(
+    tmp_path,
+):
+    """The summaries owed depend on the refused call's own tags, so no scenario can list them (D-172): the program answers them itself."""
+    refusal = {"ok": False, "code": "gate_summary_ack", "reason": "the completion summaries RP-009, RP-020 match your tags and you have not acknowledged them"}  # fmt: skip
+    answers = iter([refusal, {"ok": True, "intent": "IN-0001"}])
+    ctx, log = fake_context(tmp_path, {**QUIET, "post_intent": lambda: next(answers), "acknowledge_summary": {"ok": True}})  # fmt: skip
+    with pytest.raises(Killed):
+        agent.main(ctx, [{"name": "w", "tool": "post_intent", "args": {"problem": "P-001"}}])  # parks after the step  # fmt: skip
+    calls = [(name, body) for name, body in log if not name.startswith("hook:") and name != "messages"]  # fmt: skip
+    assert calls == [
+        ("post_intent", {"problem": "P-001"}),
+        ("acknowledge_summary", {"report": "RP-009", "value": "no_effect"}),
+        ("acknowledge_summary", {"report": "RP-020", "value": "no_effect"}),
+        ("post_intent", {"problem": "P-001"}),
+    ]
+    assert not (tmp_path / "home" / "FAILED").exists()
+
+
 def test_a_state_changing_step_that_began_and_did_not_finish_is_not_repeated_and_the_agent_fails_naming_it(
     tmp_path,
 ):
