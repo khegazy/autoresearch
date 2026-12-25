@@ -661,3 +661,42 @@ def test_cancelling_serve_unix_waits_for_the_requests_in_flight():
         asyncio.run(run())
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_serve_unix_shows_its_socket_only_once_it_listens_with_mode_0600(monkeypatch):
+    """D-187: ``bind`` makes the file before ``listen``, so a client that saw the socket and connected at once was refused
+    (CI, Python 3.13: a rehearsal step got ``ConnectionRefusedError``; 59 of 200 connects without the fix, 0 with it)."""
+    folder = socket_folder()
+    path, seen = folder / "s.sock", []
+    real_listen = socket.socket.listen
+
+    def spy(sock, *args):
+        seen.append(
+            path.exists()
+        )  # the first call is serve_unix's own, before uvicorn's
+        return real_listen(sock, *args)
+
+    monkeypatch.setattr(socket.socket, "listen", spy)
+
+    async def app(scope, receive, send):
+        pass
+
+    async def run():
+        task = asyncio.create_task(serve_unix(app, path))
+        while not path.is_socket():
+            await asyncio.sleep(0)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(path))  # not refused
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "s.sock"
+        ]  # the building name is gone
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert not path.exists()
+
+    try:
+        asyncio.run(run())
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    assert seen[0] is False

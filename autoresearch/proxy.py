@@ -1350,7 +1350,10 @@ async def serve_unix(
     cancels them.
 
     Used for every agent's proxy socket and for the control socket. ``bound`` is resolved
-    once the socket is bound.
+    once the socket is bound. The socket is bound under a name of the same length that
+    ends in ``~``, set to mode 0600 and made to listen, and only then linked to ``path``
+    (D-187): ``bind`` makes the file before ``listen``, and a client that connects in
+    between (``serve`` and the tests wait for ``path.is_socket()``) is refused.
 
     Raises
     ------
@@ -1361,6 +1364,10 @@ async def serve_unix(
         raise ValueError(f"{path} is longer than {_SUN_PATH_BYTES} bytes")
     if path.is_socket():
         path.unlink()
+    building = path.with_name(
+        path.name[:-1] + "~"
+    )  # unique per path, same length (the limit above)
+    building.unlink(missing_ok=True)  # left by a crash
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server = _Server(uvicorn.Config(
         app, http=_Connection, ws_max_size=WS_FRAME_BYTES, lifespan="off", access_log=False,
@@ -1368,9 +1375,16 @@ async def serve_unix(
     ))  # fmt: skip
     made = False  # a path that is not ours (bind failed) is never removed
     try:
-        sock.bind(str(path))
-        made = True
-        path.chmod(0o600)
+        sock.bind(str(building))
+        try:
+            building.chmod(0o600)
+            sock.listen()  # uvicorn's own ``listen`` sets the backlog
+            os.link(
+                building, path
+            )  # fails if ``path`` exists, as ``bind`` would; ``rename`` would replace it
+            made = True
+        finally:
+            building.unlink(missing_ok=True)
         if bound is not None and not bound.done():
             bound.set_result(None)
         serving = asyncio.ensure_future(server.serve(sockets=[sock]))
