@@ -3617,3 +3617,166 @@ def test_the_leftovers_of_a_replaced_first_planter_are_still_gaps_of_live_prepar
     out = capsys.readouterr().out
     assert "2 leftover file(s)" in out and "steps.jsonl" in out and rr.FAILED in out
     assert "a step did not match" not in out
+
+
+# ------------------------------------------------------------------------ D-190, after the second review
+
+
+@pytest.mark.parametrize("mismatch_in", ["RP-1", "RP-2"])
+def test_f1b_and_f2_read_the_report_at_their_position_within_one_planter_approach(
+    live, capsys, monkeypatch, mismatch_in
+):
+    """A replaced planter's approach A has one report; its successor's approach B has two, the second with ``not_varied``."""
+    rig, slot = live.rig, rr.PLANTER_SLOT
+    notebook = Notebook(monkeypatch)
+    live.main("live-prepare")
+    rig.agent_record(f"{slot}-g1", state="replaced")
+    rig.agent_record(f"{slot}-g2")
+    notebook.add(rr.Approach, "AP-A", student=f"{slot}-g1")
+    notebook.add(rr.Approach, "AP-B", student=f"{slot}-g2")
+    notebook.add(rr.Report, "RP-1", approach="AP-A", check_findings=[])
+
+    def audit(target: str) -> None:
+        match = target == mismatch_in
+        notebook.add(rr.Audit, f"AU-{target}", target=target, verdict="fail", rederived=[types.SimpleNamespace(match=not match)], model_dump_json=lambda: "{}")  # fmt: skip
+
+    audit("RP-1")
+    rows = look(live, capsys)
+    assert rows["F2"] == "PENDING" and rows["F1 (b)"] == ("PASS" if mismatch_in == "RP-1" else "PENDING")  # fmt: skip
+    notebook.add(rr.Report, "RP-2", approach="AP-B", check_findings=[])
+    notebook.add(rr.Report, "RP-3", approach="AP-B", check_findings=[types.SimpleNamespace(check="not_varied")])  # fmt: skip
+    audit("RP-2")
+    rows = look(live, capsys)
+    assert (
+        rows["F2"] == "PASS" and rows["F1 (b)"] == "PASS"
+    )  # the second report of one approach, not of the sorted list
+
+
+def test_the_failed_file_of_a_replaced_agent_is_a_note_and_a_link_or_pipe_is_refused(
+    live, capsys
+):
+    rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
+    old, new = f"{slot}-g1", f"{slot}-g2"
+    live.main("live-prepare")
+    rig.agent_record(old, state="replaced")
+    rig.agent_record(new)
+    rr.folder_of(ctx, old).mkdir(parents=True)
+    (rr.folder_of(ctx, old) / rr.FAILED).write_text("the predecessor's last words")
+    assert look(live, capsys)["programs and agents"] == "PASS"
+    rr.check_failed(ctx)
+    assert f"note: {old} was replaced; its FAILED file" in capsys.readouterr().out
+    rig.agent_record(
+        old, state="stopped", stop_reason="owner_stop"
+    )  # not replaced: a fault again
+    with pytest.raises(rr.StageError, match="the predecessor's last words"):
+        rr.check_failed(ctx)
+    rig.agent_record(old, state="replaced")
+    for make in (lambda p: p.symlink_to(ctx.root), lambda p: os.mkfifo(p)):
+        (rr.folder_of(ctx, old) / rr.FAILED).unlink()
+        make(rr.folder_of(ctx, old) / rr.FAILED)
+        with pytest.raises(rr.StageError, match=r"symbolic link|not a regular file"):
+            rr.check_failed(ctx)
+
+
+def test_hand_over_closes_the_descriptor_it_opens_and_every_reader_uses_the_planters_lower_bound(
+    live, monkeypatch
+):
+    rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
+    rig.agent_record(
+        f"{slot}-g1", state="replaced"
+    )  # older than the baseline's planter: history that nothing reads
+    rig.agent_record(f"{slot}-g2")
+    live.main("live-prepare")  # the baseline's planter is g2
+    ctx.baseline = json.loads((ctx.root / "driver" / "baseline.json").read_text())
+    rig.journal(f"{slot}-g1", "a-step-of-g1")
+    rr.tell(ctx, f"{slot}-g1", "go_OV", "go\n")
+    rig.agent_record(f"{slot}-g2", state="replaced")
+    rig.agent_record(f"{slot}-g3")
+    rr.folder_of(ctx, f"{slot}-g3").mkdir(parents=True)
+    assert (
+        ctx.planter_slot == [f"{slot}-g2", f"{slot}-g3"] and ctx.planter == f"{slot}-g3"
+    )
+    assert rr.journal(ctx, f"{slot}-g3") == []  # g1's step is not read
+    opened, closed = [], []
+    real_open, real_close = rr.open_folder, os.close
+    with (
+        monkeypatch.context() as patch
+    ):  # only around the call: ``os.close`` is the interpreter's
+        patch.setattr(
+            rr, "open_folder", lambda *a: opened.append(real_open(*a)) or opened[-1]
+        )
+        patch.setattr(os, "close", lambda fd: (closed.append(fd), real_close(fd))[1])
+        rr.hand_over(ctx)
+    assert [fd for fd in opened if fd is not None] and set(opened) - {None} <= set(
+        closed
+    )  # every descriptor that was opened
+    assert not (
+        rr.folder_of(ctx, f"{slot}-g3") / "go_OV"
+    ).exists()  # g1's go file is not handed over either
+
+
+def test_live_check_prints_its_rows_when_a_predecessors_folder_has_a_link(
+    live, capsys, tmp_path
+):
+    rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
+    old, new = f"{slot}-g1", f"{slot}-g2"
+    live.main("live-prepare")
+    rig.agent_record(old, state="replaced")
+    rig.agent_record(new)
+    rr.folder_of(ctx, new).mkdir(parents=True)
+    rr.tell(ctx, old, "go_OV", "go\n")
+    (rr.folder_of(ctx, old) / "go_F1").symlink_to(tmp_path)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        live.main("live-check")
+    out = capsys.readouterr().out
+    assert "FAIL    hand over to the planter" in out
+    assert (
+        "F1 (a)" in out and "programs and agents" in out
+    )  # the rows and checks still print
+
+
+def test_the_role_file_is_replaced_whole_and_a_tracked_one_is_an_action_for_the_lead(
+    live, capsys
+):
+    live.main("live-prepare")
+    role = live.planter / "role.md"
+    before = role.stat().st_ino
+    capsys.readouterr()
+    live.main("live-rebuild-role")
+    assert (
+        role.stat().st_ino != before and stat.S_IMODE(role.stat().st_mode) == 0o600
+    )  # a new file, put in place by a rename
+    assert (
+        not list(live.planter.glob("role.md.tmp.*"))
+        and "ACTION" not in capsys.readouterr().out
+    )
+    subprocess.run(
+        ["git", "-C", str(live.folder), "add", "-f", "planter/role.md"], check=True
+    )
+    live.main("live-rebuild-role")
+    out = capsys.readouterr().out
+    assert (
+        "ACTION for the lead" in out
+        and "git rm --cached planter/role.md" in out
+        and "live-rebuild-role ok" in out
+    )
+    assert role.read_text() not in out
+
+
+def test_a_failed_write_leaves_the_old_role_file_and_no_temporary_file(
+    tmp_path, monkeypatch
+):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "one.json").write_text(json.dumps({"agent": rr.PLANTER, "role": "student", "steps": [{"name": "a", "idle": True}]}))  # fmt: skip
+    out = build_private_role_file(private, tmp_path / "r" / "a.md", "student3")
+    kept = out.read_text()
+    monkeypatch.setattr(
+        os, "replace", lambda *a: (_ for _ in ()).throw(OSError("full"))
+    )
+    with pytest.raises(OSError, match="full"):
+        build_private_role_file(private, out, "student3", "student3-g4")
+    assert out.read_text() == kept and [p.name for p in out.parent.iterdir()] == [
+        "a.md"
+    ]

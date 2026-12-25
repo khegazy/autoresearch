@@ -107,7 +107,11 @@ class UnixConnection(http.client.HTTPConnection):
     def connect(self) -> None:
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(self.timeout)
-        self.sock.connect(str(self.path))
+        try:
+            self.sock.connect(str(self.path))
+        except BaseException:
+            self.sock.close()  # a refused connect left it open (``ResourceWarning``)
+            raise
 
 
 def unix_http(

@@ -52,6 +52,17 @@ def test_the_postdoc_is_told_when_the_audit_it_waits_for_is_submitted(rig):
     )
 
 
+def test_a_submission_is_one_event_that_each_addressee_reads_once_and_no_one_else(rig):
+    """D-186: ``Checkers.store`` writes one ``audit.submitted`` for the author and the postdoc, not one for each (the console showed two lines)."""
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    assert rig.call(rig.agent(agent_id), "write_audit", **audit_fields())["ok"]
+    rig.checkers.pool.shutdown(wait=True)
+    assert len(rig.events("audit.submitted")) == 1
+    for who, lines in (("student1-g1", 1), ("postdoc", 1), ("student2-g1", 0)):
+        assert sum("audit.submitted" in line for _, _, line in rig.view.items(who, 0)[1]) == lines, who  # fmt: skip
+
+
 def test_the_postdoc_is_told_when_the_review_it_waits_for_is_submitted(rig):
     """roles/postdoc.md: ``record_verdict`` is refused with ``unreviewed`` "until a passed review covers every commit ...; try again after
     review.submitted". The review of a report is requested by ``lab_manager`` (``Checkers.report_review``), so ``review.submitted`` goes to the

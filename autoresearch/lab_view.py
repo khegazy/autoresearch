@@ -254,8 +254,11 @@ class LabView:
             # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
             # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.
             stuck = event.event in ("agent.no_progress", "agent.idle") and role_of(agent_id) == "postdoc" and str(event.data.get("agent")).startswith("student")  # fmt: skip
+            to = event.data.get(
+                "agent"
+            )  # one agent, or a list of them (``Checkers.store`` tells the author, the requester and the postdoc of a submission with one event)
             if event_class(event) == "hidden" or event.data.get("skip") == agent_id or not (
-                news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
+                news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and agent_id in ([to] if isinstance(to, str) else to or ()))
             ):  # fmt: skip
                 continue
             if event.seq <= after:
@@ -790,7 +793,7 @@ class LabView:
             owed, line = sub.summary_due(a.id), (a.claim.splitlines() or [""])[0]
             entries.append({
                 "approach": a.id, "problem": a.problem, "status": a.status, "objections": len(a.objections),
-                "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in IN_FLIGHT],
+                "trials_in_flight": [{"trial": t, "batch": sub.runs[t].batch, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in IN_FLIGHT],
                 "flow_status": status, "task": task, "summary_due": owed and {"batch": owed["batch"]},
                 "one_line": show(line if len(line) <= 200 else line[:199] + "…", "text"),
             })  # fmt: skip
