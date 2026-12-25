@@ -125,5 +125,6 @@ def build_private_role_file(
     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
     out.touch(mode=0o600)
-    out.write_text(role_source({a: s["steps"] for a, s in scenarios.items()}))
+    # The private planter tests the lab's guards, not its pre-flight: its pre-flight answers are filled in from the live notebook (``owed``, D-177).
+    out.write_text(role_source({a: [{**step, "owed": True} if step.get("tool") == "answer_preflight" else step for step in s["steps"]] for a, s in scenarios.items()}))  # fmt: skip
     return out

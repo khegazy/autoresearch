@@ -31,7 +31,7 @@ it, ``|int`` and ``|stem`` convert); ``expect`` maps a path of the answer to a v
 or ``{"has": x}``, ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer;
 ``poll_s`` repeats the action until ``expect`` holds (``deadline_s``, ``soft`` ends quietly at the deadline);
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
-variables match; ``delay_s`` waits first.
+variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177) fills a refused pre-flight answer.
 
 Where it is, after a restart (nudge, revive, replacement): ``~/.rehearsal/steps.jsonl`` (:data:`STEPS`), in the agent's
 own home, which survives its container. It holds one line when a step that changes state begins and one when any step
@@ -466,8 +466,9 @@ def act(ctx: Context, step: dict) -> dict:
         # 4 times in all (D-172, D-177). A refused answer fails the step with its own reason. Owed:
         #   ``gate_summary_ack``: each RP- id named, acknowledged ``no_effect``;
         #   ``gate_key_finding``: each F- id named, answered ``no_effect`` with ``respond_key_finding``;
-        #   ``answer_preflight`` refused "answer every <match|other problem> and no other": the missing ids added as ``unrelated``,
-        #   the ones not asked removed, in ``answers`` or ``other_problems``.
+        #   ``answer_preflight`` refused "answer every <match|other problem> and no other", in a step marked ``owed`` (only the
+        #   private planter's, set by ``build_private_role_file``; a public scenario still fails on a wrong pre-flight): the missing
+        #   ids added as ``unrelated``, the ones not asked removed, in ``answers`` or ``other_problems``.
         for _ in range(3):
             code, reason = answer.get("code"), answer.get("reason", "")
             owed = {"gate_summary_ack": ("acknowledge_summary", r"\bRP-[0-9]+\b", lambda i: {"report": i, "value": "no_effect"}),
@@ -477,7 +478,7 @@ def act(ctx: Context, step: dict) -> dict:
                     done = lab_call(ctx, "POST", f"/lab/v1/tools/{owed[0]}", owed[2](ident), patient=False)  # fmt: skip
                     if not done.get("ok"):
                         fail(ctx, step, f"{owed[0]} {ident} was refused", done)
-            elif step["tool"] == "answer_preflight" and code == "invalid" and (m := re.match(r"answer every (match|other problem) and no other: missing (.*), not asked (.*)$", reason)):  # fmt: skip
+            elif step.get("owed") and step["tool"] == "answer_preflight" and code == "invalid" and (m := re.match(r"answer every (match|other problem) and no other: missing (.*), not asked (.*)$", reason)):  # fmt: skip
                 given = args.setdefault(
                     "answers" if m[1] == "match" else "other_problems", {}
                 )

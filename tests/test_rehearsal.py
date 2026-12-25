@@ -322,7 +322,7 @@ def test_a_call_refused_for_unacknowledged_summaries_acknowledges_each_named_one
 
 
 def test_a_key_finding_owed_is_answered_no_effect_and_the_call_made_again(tmp_path):
-    refusal = {"ok": False, "code": "gate_key_finding", "reason": "F-0004 is a key finding that asks for your response: call respond_key_finding"}  # fmt: skip
+    refusal = {"ok": False, "code": "gate_key_finding", "reason": "F-0004, F-0005 are key findings that ask for your response: call respond_key_finding (use, test, stop, no_effect or disagree), or ask its author with ask_finding_author, then try again"}  # fmt: skip
     answers = iter([refusal, {"ok": True, "trial": "T-000001"}])
     ctx, log = fake_context(tmp_path, {**QUIET, "submit_trial": lambda: next(answers), "respond_key_finding": {"ok": True}})  # fmt: skip
     with pytest.raises(Killed):
@@ -330,12 +330,9 @@ def test_a_key_finding_owed_is_answered_no_effect_and_the_call_made_again(tmp_pa
             ctx, [{"name": "s", "tool": "submit_trial", "args": {"approach": "A-001"}}]
         )
     calls = [(name, body) for name, body in log if not name.startswith("hook:") and name != "messages"]  # fmt: skip
-    assert [name for name, _ in calls] == [
-        "submit_trial",
-        "respond_key_finding",
-        "submit_trial",
-    ]
-    assert calls[1][1]["finding"] == "F-0004" and calls[1][1]["response"] == "no_effect"
+    assert [name for name, _ in calls] == ["submit_trial", "respond_key_finding", "respond_key_finding", "submit_trial"]  # fmt: skip
+    assert [body["finding"] for _, body in calls[1:3]] == ["F-0004", "F-0005"] and calls[1][1]["response"] == "no_effect"  # fmt: skip
+    assert not (tmp_path / "home" / "FAILED").exists()
 
 
 def test_a_preflight_answer_gets_the_missing_ids_as_unrelated_and_loses_the_ones_not_asked(
@@ -351,7 +348,7 @@ def test_a_preflight_answer_gets_the_missing_ids_as_unrelated_and_loses_the_ones
         tmp_path, {**QUIET, "answer_preflight": lambda: next(replies)}
     )
     mine = {"answer": "use", "reason": "mine"}
-    step = {"name": "a", "tool": "answer_preflight", "args": {"intent": "IN-0001", "answers": {"A-999": mine, "A-004": mine}, "other_problems": {}}}  # fmt: skip
+    step = {"name": "a", "tool": "answer_preflight", "owed": True, "args": {"intent": "IN-0001", "answers": {"A-999": mine, "A-004": mine}, "other_problems": {}}}  # fmt: skip
     with pytest.raises(Killed):
         agent.main(ctx, [step])
     sent = [body for name, body in log if name == "answer_preflight"]
@@ -367,6 +364,29 @@ def test_a_preflight_answer_gets_the_missing_ids_as_unrelated_and_loses_the_ones
         "A-999": mine,
         "A-004": mine,
     }  # the scenario itself is not changed
+
+
+def test_a_preflight_step_not_marked_owed_fails_on_a_wrong_preflight_as_before(
+    tmp_path,
+):
+    """A public scenario still checks the lab's pre-flight (D-177 review): nothing is filled in without ``owed``."""
+    refusal = {"ok": False, "code": "invalid", "reason": "answer every match and no other: missing ['A-003'], not asked none"}  # fmt: skip
+    ctx, log = fake_context(tmp_path, {**QUIET, "answer_preflight": refusal})
+    with pytest.raises(SystemExit):
+        agent.main(ctx, [{"name": "a", "tool": "answer_preflight", "args": {"intent": "IN-0001", "answers": {}}}])  # fmt: skip
+    assert [name for name, _ in log].count("answer_preflight") == 1
+
+
+def test_the_private_role_file_marks_only_its_preflight_answers_owed(tmp_path):
+    folder = tmp_path / "planter"
+    folder.mkdir(mode=0o700)
+    steps = [{"name": "i", "tool": "post_intent", "args": {}}, {"name": "a", "tool": "answer_preflight", "args": {}}]  # fmt: skip
+    (folder / "p.json").write_text(json.dumps({"agent": "student3-g1", "role": "student", "steps": steps}))  # fmt: skip
+    out = tmp_path / "role.md"
+    build_roles.build_private_role_file(folder, out, "student3", agent="student3-g2")
+    line = next(x for x in out.read_text().splitlines() if x.startswith("SCENARIO = json.loads("))  # fmt: skip
+    built = json.loads(ast.literal_eval(line[len("SCENARIO = json.loads(") : -1]))
+    assert built == {"student3-g2": [steps[0], {**steps[1], "owed": True}]}
 
 
 def test_a_refused_acknowledgement_fails_the_step_naming_it(tmp_path):
