@@ -3447,16 +3447,72 @@ def test_the_public_planter_notes_come_right_after_f5b_as_in_the_first_version_o
     rr.main(argv(prepared2, "phase2", "--dry-run"))
     lines = capsys.readouterr().out.splitlines()
     at = next(n for n, line in enumerate(lines) if "F5 (b)" in line)
+    assert lines[at + 1 : at + 6] == [
+        "F6: not run, the lab has no github settings (Q-GH-2)",
+        *(
+            f"{row}: not run with the public planter"
+            for row in ("F3 (b)", "T1", "T2", "T3")
+        ),
+    ]
+
+
+def test_prepare_refuses_a_source_with_github_settings_and_writes_nothing(
+    rig, monkeypatch
+):
+    """The clone would inherit the real repository and token, and F6 would open pull requests on it."""
+    real = rr.raw
+    monkeypatch.setattr(rr, "raw", lambda path: {**real(path), "github": {"repo": "owner/lab", "token_file": "secrets/github_token"}} if path == rig.source else real(path))  # fmt: skip
+    rr.main(argv(rig, "preflight"))
+    with pytest.raises(SystemExit, match="never inherit the real repository and token"):
+        rr.main(argv(rig, "prepare", "--phase", "2"))
+    assert not rig.ctx.private.exists()
+
+
+def test_prepare_leaves_f6_out_of_the_public_planters_items_and_program_because_the_lab_has_no_github(
+    rig,
+):
+    """Without ``github`` there is no ``open_pull_request``: the F6 steps would wait for 20000 s, the planter would write FAILED and F4 would never be released."""
+    rr.main(argv(rig, "preflight"))
+    rr.main(argv(rig, "prepare", "--phase", "2"))
+    items = json.loads((rig.ctx.root / "driver" / "items.json").read_text())
+    program = (rig.ctx.root / "roles" / "student.md").read_text()
     assert (
-        lines[at + 1 : at + 6]
-        == [
-            "F6: not run, the planter's scenario has no F6 item",  # a dry run has no items.json: no item
-            *(
-                f"{row}: not run with the public planter"
-                for row in ("F3 (b)", "T1", "T2", "T3")
-            ),
-        ]
+        "F6" not in items
+        and {"X1", "F4"} <= set(items)
+        and items.index("X1") + 1 == items.index("F4")
     )
+    assert "go-F4" in program and "go-F6" not in program and "F6-open" not in program
+    assert "github" not in (rig.ctx.private / "lab.yaml").read_text()
+
+
+def test_prepare_refuses_a_private_planter_scenario_with_an_f6_item(rig):
+    folder = private_folder(rig.tmp)
+    (folder / "student3-g1.json").write_text(json.dumps({"agent": "student3-g1", "role": "student", "steps": [{"name": "go-F6"}]}))  # fmt: skip
+    rr.main(argv(rig, "preflight"))
+    with pytest.raises(SystemExit, match="has an F6 item"):
+        rr.main(
+            argv(rig, "prepare", "--phase", "2", "--private-scenarios", str(folder))
+        )
+
+
+def test_live_prepare_makes_a_gap_of_an_f6_item_in_a_lab_without_github_settings(
+    live, capsys
+):
+    steps = [{"name": name} for i in [*ITEMS, "F6"] for name in (f"go-{i}", f"{i}-done")] + [{"name": "F3-submit", "args": {"template": "poisson", "seeds": list(range(2, 10))}}]  # fmt: skip
+    (live.planter / "planter.json").write_text(
+        json.dumps({"agent": rr.PLANTER, "role": "student", "steps": steps})
+    )
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "ACTION for the lead: the planter's scenario has an F6 item, but lab.yaml has no github settings" in capsys.readouterr().out  # fmt: skip
+    live.edit(
+        lambda lab: lab.update(
+            github={"repo": "owner/lab", "token_file": "secrets/github_token"}
+        )
+    )
+    live.main("live-prepare")
+    assert "ACTION" not in capsys.readouterr().out
 
 
 def test_live_prepare_takes_the_slots_newest_unreplaced_agent_as_the_planter_and_keys_its_role_file_on_it(

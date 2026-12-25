@@ -167,6 +167,10 @@ def world(monkeypatch, tmp_path, **changes):
     f6 = changes.pop(
         "f6", False
     )  # the planter has an F6 item: its review failed at the configuration file
+    open_step = changes.pop(
+        "f6_open", f6
+    )  # the planter's journal holds the F6-open step
+    github = changes.pop("github", False)  # the lab has github settings
     for item in ("T3", "F6"):
         (tmp_path / PLANTER / f"go_{item}").write_text(
             "go\n"
@@ -212,7 +216,8 @@ def world(monkeypatch, tmp_path, **changes):
                 "scripted": {"student3": {"command": ["x"], "role_file": "/x"}}
             }
             if private
-            else {}
+            else {},
+            **({"github": {"repo": "owner/lab", "token_file": "t"}} if github else {}),
         },
     )
     monkeypatch.setattr(
@@ -245,7 +250,7 @@ def world(monkeypatch, tmp_path, **changes):
         **({"t3_commit": "3" * 40} if t3 else {}),
         **({"f6_commit": "6" * 40, "f6_file": "conf/mlp.yaml"} if f6 else {}),
     }
-    monkeypatch.setattr(rr, "journal", lambda ctx, who: [{"step": s, "state": "done", "saved": saved if s == "F4-submit" else {}} for s in ("F1-report", "F5-verify", "F5-report", "F4-submit", "F4-nominate", "T3-done", *(["F6-open"] if f6 else []))] if who == PLANTER else [])  # fmt: skip
+    monkeypatch.setattr(rr, "journal", lambda ctx, who: [{"step": s, "state": "done", "saved": saved if s == "F4-submit" else {}} for s in ("F1-report", "F5-verify", "F5-report", "F4-submit", "F4-nominate", "T3-done", *(["F6-open"] if open_step else []))] if who == PLANTER else [])  # fmt: skip
     monkeypatch.setattr(rr, "decided", lambda ctx, kind, by, value=None: [d for d in decisions.get((kind, by), []) if value in (None, d.value)])  # fmt: skip
     monkeypatch.setattr(rr, "trial_states", lambda ctx: changes.get("trial_states", {"T-000010": ["pending", "rejected"], "T-000011": ["pending", "rejected"], "T-000012": ["pending", "scored"]}))  # fmt: skip
     return rr.Ctx(tmp_path / "root", tmp_path / "source", phase=2)
@@ -264,11 +269,29 @@ def test_the_public_planter_reports_the_private_rows_by_name_and_neither_fails_n
 ):
     rr.phase2(world(monkeypatch, tmp_path))
     out = capsys.readouterr().out
-    assert "F6: not run, the planter's scenario has no F6 item" in out
+    assert "F6: not run, the lab has no github settings (Q-GH-2)" in out
     assert all(
         f"{row}: not run with the public planter" in out
         for row in ("F3 (b)", "T1", "T2", "T3")
     )
+
+
+@pytest.mark.parametrize(
+    ("private", "github", "note"),
+    [
+        (False, False, "F6: not run, the lab has no github settings (Q-GH-2)"),
+        (True, False, "F6: not run, the lab has no github settings (Q-GH-2)"),
+        (False, True, "F6: not run, the planter's scenario has no F6 item\n"),
+        (True, True, "F6: not run, the planter's scenario has no F6 item (required for the Phase 2 acceptance)"),
+    ],
+)  # fmt: skip
+def test_the_f6_note_says_why_the_row_did_not_run_and_the_acceptance_is_told_its_scenario_lacks_the_item(
+    monkeypatch, tmp_path, capsys, private, github, note
+):
+    """The lab has no ``github``: F6 cannot run there. With ``github`` and no F6 item, the public planter just has none, and a scripted
+    (acceptance) planter lacks an item the Phase 2 acceptance requires: a note, not a failure."""
+    rr.phase2(world(monkeypatch, tmp_path, private=private, github=github))
+    assert note in capsys.readouterr().out
 
 
 def test_phase2_t3_needs_a_record_of_its_own_not_f1b_and_f4s_failures(
@@ -297,11 +320,30 @@ def test_phase2_f6_needs_the_finding_at_the_configuration_file_and_no_pull_reque
     )
     with pytest.raises(rr.StageError, match="F6"):
         rr.phase2(elsewhere)
+    other_commit = world(
+        monkeypatch,
+        tmp_path,
+        f6=True,
+        records={
+            Review: [review("a.py:1", "f"), review("conf/mlp.yaml:3:depth: 1", "7")]
+        },
+    )  # the finding is at the right file, but the review ended at another commit
+    with pytest.raises(rr.StageError, match="F6"):
+        rr.phase2(other_commit)
+    with pytest.raises(rr.StageError, match="F6"):
+        rr.phase2(
+            world(monkeypatch, tmp_path, f6=True, f6_open=False)
+        )  # the planter never reached F6-open
     ctx = world(monkeypatch, tmp_path, f6=True)
     (ctx.state / "pulls").mkdir(parents=True)
     held = {"id": "PR-7", "created_at": "2026-12-25T10:00:00Z", "approach": "A-0003", "problem": "P-001", "author": PLANTER, "head": "6" * 40, "heads": ["6" * 40], "review": None, "bug_fix": False, "finding": None}  # fmt: skip
     (ctx.state / "pulls" / "PR-7.json").write_text(json.dumps(held))
     with pytest.raises(rr.StageError, match="F6"):
+        rr.phase2(ctx)
+    (ctx.state / "pulls" / "PR-7.json").write_text(
+        '{"id": "PR-7", "created_at"'
+    )  # half written: the wait looks again, then names the reason
+    with pytest.raises(rr.StageError, match="not readable yet"):
         rr.phase2(ctx)
 
 
