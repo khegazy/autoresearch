@@ -661,3 +661,67 @@ def test_cancelling_serve_unix_waits_for_the_requests_in_flight():
         asyncio.run(run())
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_serve_unix_shows_its_socket_only_once_it_listens_with_mode_0600(monkeypatch):
+    """D-187: ``bind`` makes the file before ``listen``, so a client that saw the socket and connected at once was refused
+    (CI, Python 3.13: a rehearsal step got ``ConnectionRefusedError``; 59 of 200 connects without the fix, 0 with it)."""
+    folder = socket_folder()
+    path, seen = folder / "s.sock", []
+    real_listen = socket.socket.listen
+
+    def spy(sock, *args):
+        seen.append(
+            path.exists()
+        )  # the first call is serve_unix's own, before uvicorn's
+        return real_listen(sock, *args)
+
+    monkeypatch.setattr(socket.socket, "listen", spy)
+
+    async def app(scope, receive, send):
+        pass
+
+    async def run():
+        task = asyncio.create_task(serve_unix(app, path))
+        deadline = time.monotonic() + 30  # a bound: a regression must fail, not hang
+        while not path.is_socket():
+            if task.done():
+                task.result()  # raises the server's error
+            assert time.monotonic() < deadline, "serve_unix never showed its socket"
+            await asyncio.sleep(0)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(path))  # not refused
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "s.sock"
+        ]  # the building name is gone
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert not path.exists()
+
+    try:
+        asyncio.run(run())
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    assert seen[0] is False
+
+
+def test_serve_unix_refuses_a_name_ending_in_its_mark_and_keeps_a_file_at_its_building_name():
+    """D-187: the socket is set up at ``<name minus its last character>~``; a name that is its own building name could never be linked,
+    and a file at the building name that is not a socket is not ours to remove (only a socket left by a crash is)."""
+    folder = socket_folder()
+
+    async def app(scope, receive, send):
+        pass
+
+    try:
+        with pytest.raises(ValueError, match="ends in"):
+            asyncio.run(serve_unix(app, folder / "s.soc~"))
+        (folder / "s.soc~").write_text("not ours")
+        with pytest.raises(OSError):  # bind finds the name taken
+            asyncio.run(serve_unix(app, folder / "s.sock"))
+        assert (folder / "s.soc~").read_text() == "not ours" and not (
+            folder / "s.sock"
+        ).exists()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)

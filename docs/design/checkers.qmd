@@ -69,7 +69,7 @@ Each role has `checkers.<role>.max_tool_calls` and `max_minutes` (Section 2.3; t
 4. **At a limit** `Control.end_checkers` stops the session with reason `limit_reached` through the retire pool (a wind-down waits for the
    agent, so it never runs in the control cycle) and emits `checker.limit_reached` to the owner. When the wind-down has ended and the
    checker wrote no record, `Checkers.step` writes the lab's record (originator `lab_manager`): an audit with `concerns` and "not
-   finished: <limit> reached", a review that fails with one finding "not finished", an investigation `not_finished`. A checker that
+   finished: <limit> reached", a review with the verdict `not_finished` and one finding "not finished" (it fails nothing, D-186), an investigation `not_finished`. A checker that
    submits during its grace time keeps its own record.
 5. **After a `budget_review` refusal** a `submit_checker_trial` that the review budget refused leaves `budget_needed`, which holds the
    problem, the milli-node-hours needed and `after`, the length of the decision log at that moment. At a limit the session is stopped
@@ -160,8 +160,8 @@ How to test it: `uv run pytest tests/test_investigator.py tests/scorer/test_inve
 2. `Investigation.fault` is new and required (the fault request id). The existing sample of `tests/test_records.py` gained it.
 3. The seven answer keys are `fault_real`, `results_changed`, `acceptance_easier`, `planted_faults`, `narrower_change`,
    `raised_after_failure` and `verdict_reason`. The plan lists seven questions; the choice of key names is mine.
-4. `NOT_FINISHED` ("not finished") marks the lab's record at a limit. Package C's coverage rule needs it to tell an unfinished review
-   from a failed one.
+4. `NOT_FINISHED` ("not finished") marks the lab's record at a limit. Package C's coverage rule needed it to tell an unfinished review
+   from a failed one; since D-186 a review's verdict says so (`not_finished`), and a review of the old form is read as one.
 5. A reviewer's `review_test` runs the template's `max_steps`. That is right only if package C's test template sets it sensibly.
 6. The proxy socket of a finished checker is removed by unlinking its socket file; the running proxy keeps no per-agent state to
    remove, and a cold start leaves finished checkers out. A proxy method that closes the listener would be cleaner.
@@ -269,7 +269,7 @@ reach it through `Submission.checkers` (set when `Checkers` is made). Nothing be
 **Coverage.** Reviews are taken in the order they were submitted. A passed review covers its head, any commit of its range with the same tree (the reviewer saw only that state as a whole), each commit it vouched for, and the exempt changes above those. A failed review's
 *failed range* is the commits of its range that no pass (of any approach of the problem) covered when it was requested, so a failure never takes away coverage of change judged before it was requested; a pass whose range holds a failed commit is dropped, in either order of the two reviews. A new review starts at the covered head of the problem that leaves the smallest range. A commit is
 covered when it is covered by a passed review and in no failed range, so a later pass over a failed range does not cure it, and a recheck,
-whose range starts at the failed head, covers only its own head. A review the lab wrote at a checker's limit (originator `lab_manager`, one
+whose range starts at the failed head, covers only its own head. A review the lab wrote at a checker's limit (originator `lab_manager`, verdict `not_finished`, one
 finding "not finished") has no failed range, so the next trigger starts another review. When a failed review's range also holds commits an
 earlier passed review covered, the lab emits `review.submitted` to the postdoc with `data.earlier_reviews`, and uncounts nothing.
 
