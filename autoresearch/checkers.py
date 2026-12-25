@@ -631,17 +631,15 @@ class Checkers:
         # commit is the owner's: a fast-forward of a student's branch puts the student's commits on it (the lab refuses that, ``adopt_main``, but a ``main`` adopted
         # before that is judged here), and the history of a merged pull request is not on it at all. A student's commit gets on the chain only that way, and keeps its
         # own first-parent line, so the author's commits of a review are those on the first-parent line of its range, whatever the review's age (a legacy or voided review
-        # included; a voided one cuts nothing): a commit that a student's merge of ``main`` brought in through its second parent is not on it. A merge with ``main`` as
+        # included; a voided one cuts nothing), and, where the assignment records a ``main_commit``, not at or below it (a student who branches from ``main``'s tip and asks
+        # for a review from the baseline commit puts ``main``'s chain on the line too): a commit that a student's merge of ``main`` brought in through its second parent is not on it. A merge with ``main`` as
         # the first parent puts ``main``'s commits on the line, which fails closed. A review that failed cuts the chain at its commit: every later commit
         # holds it. A later chain commit is the owner's if its first parent is (or is the baseline commit): never because that parent is a reviewed head, since an
         # unreviewed child of a reviewed head can be a student's commit that the owner fast-forwarded ``main`` to.
         main = sub.lab.project.main_ref
         chain = {c: (ps[0] if ps else None) for c, *ps in (line.split() for line in lab_git(repo, "rev-list", "--first-parent", "--parents", f"{baseline}..{main}").splitlines())} if baseline and self.git_ok("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}") else {}  # fmt: skip
         trees = rev_range(repo, f"{baseline}..{next(iter(chain))}") if chain else {}  # commit -> tree, for the whole chain  # fmt: skip
-        lines = {
-            r.id: rev_range(repo, r.commit_range, first_parent=True)
-            for r, _ in everyone
-        }  # per review: the author's commits
+        lines = {r.id: rev_range(repo, r.commit_range, first_parent=True).keys() - (rev_range(repo, a.detail["main_commit"]) if a.detail.get("main_commit") else {}).keys() for r, a in everyone}  # fmt: skip  # per review: the author's commits
         own: dict[str, str] = {}
         for c in reversed(chain):
             theirs = [r for r, line in lines.items() if c in line]

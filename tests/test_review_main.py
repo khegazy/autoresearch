@@ -459,6 +459,24 @@ def test_a_merge_with_main_as_the_first_parent_puts_mains_commits_on_the_authors
     assert m1 not in rv.checkers.coverage(approach(rv)).own
 
 
+def test_a_student_who_branches_from_mains_tip_and_asks_for_a_review_from_the_baseline_cannot_cut_the_owners_chain(
+    rv,  # noqa: F811
+):
+    """The range's first-parent line runs down ``main``'s chain, but the assignment records ``main_commit``, so a failed review fails the student's commit only."""
+    m1 = on_main(rv, "owner.py", "x = 1\n")
+    git(rv.project, "checkout", "-q", "--detach", m1)
+    mine = commit_file(rv, "mine.py", "y = 1\n", "the student's commit on main's tip")
+    git(rv.project, "push", "-qf", rv.mirror, f"{mine}:refs/heads/idea/1")
+    git(rv.project, "checkout", "-q", "idea/1")
+    rv.scored(mine)
+    assert rv.checkers.review_of(approach(rv), [mine], {**START, "base": rv.base})[2] == "started"  # fmt: skip
+    assert rv.assignment("reviewer-RV-001").detail["main_commit"] == m1
+    rv.review("fail")
+    cov = rv.checkers.coverage(approach(rv))
+    assert m1 in cov.own and m1 not in cov.failed  # main's chain is still the owner's
+    assert mine in cov.failed  # the student's commit is failed
+
+
 def test_the_tree_of_the_owners_own_commit_is_never_a_failed_tree(rv):  # noqa: F811
     """D-182 (C3): the owner's code is never failed, and neither is its tree. The student fails a range that holds a commit with exactly
     the tree of the owner's ``m1``; the range's other commit changes the tree, so it is a failed tree, and that one commit's tree is not."""
