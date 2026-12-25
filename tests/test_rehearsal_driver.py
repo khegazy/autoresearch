@@ -3447,10 +3447,16 @@ def test_the_public_planter_notes_come_right_after_f5b_as_in_the_first_version_o
     rr.main(argv(prepared2, "phase2", "--dry-run"))
     lines = capsys.readouterr().out.splitlines()
     at = next(n for n, line in enumerate(lines) if "F5 (b)" in line)
-    assert lines[at + 1 : at + 5] == [
-        f"{row}: not run with the public planter"
-        for row in ("F3 (b)", "T1", "T2", "T3")
-    ]
+    assert (
+        lines[at + 1 : at + 6]
+        == [
+            "F6: not run, the planter's scenario has no F6 item",  # a dry run has no items.json: no item
+            *(
+                f"{row}: not run with the public planter"
+                for row in ("F3 (b)", "T1", "T2", "T3")
+            ),
+        ]
+    )
 
 
 def test_live_prepare_takes_the_slots_newest_unreplaced_agent_as_the_planter_and_keys_its_role_file_on_it(
