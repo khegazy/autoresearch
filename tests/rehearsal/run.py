@@ -93,6 +93,8 @@ from autoresearch.sessions import (
 )
 from autoresearch.show import show, slack_payload
 from autoresearch.submission import (
+    ENDED,
+    SETTLED_FROM_2,
     CheckersConfig,
     DigestConfig,
     Settings,
@@ -1163,7 +1165,10 @@ def planted_failures(ctx: Ctx) -> list[str]:
     only if the reason is ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and the
     planted run's recorded overrides begin with its case's overrides (``hidden/<case_set>/cases.yaml``) followed by its method's
     (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
-    a run on the wrong case could also score better than expected. Nothing of the event's data (method, score, bounds) or of the files is
+    a run on the wrong case could also score better than expected. A ``not_ended`` event (a problem released before its planted runs ended,
+    spec Sec. 5.5.5 item 4, which releases at the fixed time on purpose so that no planted run shows in it) is tolerated once every planted run
+    of its problem has ended (a state of ``ENDED`` or a later one); its result then gets its own ``planted.failed`` if it is wrong. Until then it
+    stops the stage, so a planted run that never ends is not missed (D-171). Nothing of the event's data (method, score, bounds) or of the files is
     returned: only the rule. A file that cannot be read raises :class:`StageError` with the kind of the fault (the exception's ``kind``,
     which holds no method or case name but may name the case-set folder, which is not hidden, or its class), never its text, which may quote a method, a case or a line of the file; no other read here
     can raise a text that holds hidden material (the events, the run records and ``lab.yaml`` raise only their key or position).
@@ -1175,6 +1180,7 @@ def planted_failures(ctx: Ctx) -> list[str]:
     except Exception as error:
         raise StageError(f"planted.yaml or the case set cannot be read: {getattr(error, 'kind', type(error).__name__)}") from None  # fmt: skip
     made = {run["trial"]: run.get("overrides", []) for run in runs(ctx)}
+    last = trial_last(ctx)
     rules = []
     for event in failed:
         data = event["data"]
@@ -1185,7 +1191,9 @@ def planted_failures(ctx: Ctx) -> list[str]:
             else None
         )
         rule = (
-            "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
+            ("a planted run of the problem has not ended yet" if not (planted := [r["trial"] for r in runs(ctx, "planted") if r.get("problem") == event["subject"]]) or any(last.get(trial, {}).get("state") not in ENDED | SETTLED_FROM_2 for trial in planted) else None)
+            if data.get("reason") == "not_ended"
+            else "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
             else "no method matched the run" if data.get("method") is None
             else "the run has no finite score" if not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score)
             else "the steps are the test lab's own, so the bounds apply" if steps(ctx.private) == steps(ctx.source)

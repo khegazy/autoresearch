@@ -3631,6 +3631,17 @@ the student role say the same. *Why:* a refusal that names neither the field nor
 looked like a lab fault. The new code reveals nothing about which records exist, since it depends on the pattern of
 the id alone. *Reverse if:* `links` comes to accept other kinds of record.
 
+**D-171. The driver's planted check tolerates a problem released before its planted runs ended, once they end (the
+lead, 25 Dec 2026; found by the Phase 2 acceptance run).** *What:* the lab releases a problem at the last noise run's
+end plus one noise job's walltime, and leaves the planted runs out of that time on purpose so that no hidden run shows in
+it (spec Sec. 5.5.5 item 4). A planted run still in the Slurm queue at that time gives the owner `planted.failed` with
+`not_ended`, and the planted run is checked when it ends, with its own `planted.failed` if its answer is wrong. In the
+acceptance run P-008's planted run had not ended at its release, and the driver's `planted_failures` counted the
+notice as a failure for the rest of the run. It now counts a `not_ended` event only while a planted run of that problem
+has not ended (no state yet, or a state before `finished`), or when the problem has no planted run. Once every one has
+ended, the later check decides. *Why:* the lab does what the spec asks, and a FAIL that can never clear hides any later
+one. *Reverse if:* the lab comes to wait for planted runs before a release; then `not_ended` should not occur at all.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

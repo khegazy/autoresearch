@@ -1167,7 +1167,6 @@ PLANTED_CASES = [  # (what the event says, the rule that must stop the stage; No
     ({"reason": "wrong_answer", "method": "m", "score": None, "expected": BOUNDS}, "no finite score"),
     ({"reason": "wrong_answer", "method": "m", "score": float("nan"), "expected": BOUNDS}, "no finite score"),
     ({"reason": "wrong_answer", "method": "m", "score": float("inf"), "expected": BOUNDS}, "no finite score"),
-    ({"reason": "not_ended"}, "not wrong_answer"),
     ({"reason": "lab_fault", "method": "m", "score": 0.9, "expected": BOUNDS}, "not wrong_answer"),
 ]  # fmt: skip
 
@@ -1209,6 +1208,42 @@ def test_planted_failures_tolerates_only_a_wrong_answer_of_a_shortened_wired_run
         for v in (data.get("method"), data.get("score"))
         if v is not None
     )  # nothing of the hidden data is named
+
+
+@pytest.mark.parametrize(
+    "state, rule",
+    [
+        (None, "has not ended yet"),  # no state yet: queued in the lab
+        ("running", "has not ended yet"),
+        ("finished", None),
+        ("scored", None),
+        ("failed", None),
+        (
+            "no run",
+            "has not ended yet",
+        ),  # the event names a problem with no planted run of its own
+    ],
+)
+def test_a_problem_released_before_its_planted_run_ended_stops_the_stage_only_until_the_run_ends(
+    prepared2, state, rule
+):
+    """``not_ended`` (D-171): the release time leaves planted runs out on purpose, so a late one is a fault only while it has not ended."""
+    ctx = prepared2.ctx
+    plant_wiring(ctx)
+    run = ctx.state / "runs" / "L-000001" / "run.json"
+    run.write_text(
+        json.dumps(
+            {
+                **json.loads(run.read_text()),
+                "problem": "P-002" if state == "no run" else "P-001",
+            }
+        )
+    )
+    if state and state != "no run":
+        prepared2.event("trial.state", "L-000001", hidden=True, state=state)
+    prepared2.event("planted.failed", "P-001", hidden=True, reason="not_ended")
+    got = rr.planted_failures(ctx)
+    assert (not got) if rule is None else (len(got) == 1 and rule in got[0]), got
 
 
 @pytest.mark.parametrize(
