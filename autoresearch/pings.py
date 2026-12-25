@@ -82,6 +82,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "lab_manager.restarted": ("owner", True, "operations"),
     "scorer.failed": ("owner", True, "operations"),
     "lab.io_stalled": ("owner", True, "operations"),
+    "lab.io": ("owner", False, "hidden"),  # ``Submission.score_record`` skipped a score record it cannot read (D-185): the file name, once for each file
     "backup.failed": ("owner", True, "operations"),  # the nightly backup failed (backup.run_backups); retried after an hour
     "wandb.failed": ("owner", False, "operations"),  # Submission.upload: the upload to Weights & Biases failed four times in a row (retried at the next fixed time; nothing else is affected)
     "agent.folder_limit": ("owner", False, "operations"),  # watchdog: an agent's folders passed the limit, or are under it again (the agent is told too)

@@ -370,7 +370,7 @@ def stage_evaluator(
     repo: Path,
     commit: str,
     dest: Path,
-    private: tuple[Path, str] | None = None,
+    private: tuple[Path, str, *tuple[str, ...]] | None = None,
     patch: tuple[Path, str] | None = None,
 ) -> Path:
     """Export ``commit`` of the lab's clone to ``dest`` (once): the folder :func:`score_trial` takes as ``eval_src``.
@@ -389,10 +389,11 @@ def stage_evaluator(
         Forty hexadecimal digits (``project.working_evaluator.commit``).
     dest : pathlib.Path
         Folder to make, for example ``<scratch>/evaluator/<commit>``.
-    private : tuple of (pathlib.Path, str), optional
-        The private repository and its commit, for a hidden kind: only its ``evaluator/`` folder is
-        extracted, over the export of ``commit`` (so the private evaluator finds the public package
-        it imports). Never the cases or references: those are staged apart (``refs_src``).
+    private : tuple of (pathlib.Path, str, str, ...), optional
+        The private repository, its commit and the other folders of it to extract (the case set's ``refs/``, which the caller
+        then names as ``refs_src`` below ``dest``), for a hidden kind: its ``evaluator/`` folder and those folders are
+        extracted, over the export of ``commit`` (so the private evaluator finds the public package it imports),
+        all as of the private commit, so the version name says what is scored with.
     patch : tuple of (pathlib.Path, str), optional
         A unified diff (a fault report's, ``state/patches/<sha256>.diff``) and the one file or folder it may change (``WorkingEvaluator.scope``), applied with ``git apply`` to the export of ``commit``
         *before* the private overlay, so on a hidden run the parts of the patch in files the overlay replaces are undone (spec
@@ -427,7 +428,11 @@ def stage_evaluator(
     try:
         for source, rev, paths in (
             (repo, commit, []),
-            *([(private[0], private[1], ["evaluator"])] if private else []),
+            *(
+                [(private[0], private[1], ["evaluator", *private[2:]])]
+                if private
+                else []
+            ),
         ):
             lab_git(
                 source, "archive", "--format=tar", f"--output={archive}", rev, *paths

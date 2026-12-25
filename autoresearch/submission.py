@@ -984,6 +984,9 @@ class Submission:
         self.checked: set[str] = (
             set()
         )  # planted runs whose check was made (the result is in a ``planted.failed`` or ``planted.passed`` event, so it is not repeated after a restart)
+        self.unreadable: set[Path] = (
+            set()
+        )  # score records that :meth:`score_record` skipped and told the owner of (in memory: told again after a restart)
         self.rechecking: set[str] = (
             set()
         )  # scored planted runs whose one failure found no score record (D-185): checked again, once; rebuilt by :meth:`load`
@@ -3195,7 +3198,8 @@ class Submission:
            is scored by the private evaluator (``project.private_evaluator``, the ``evaluator/`` folder
            of the private repository at the start's commit, laid over the working evaluator's export,
            which holds the public package it imports) with the case set's ``refs/`` staged at ``/refs``
-           (spec Sec. 1.3, "Scorer"); its record is ``<working commit>-<private commit>.json``. A
+           (spec Sec. 1.3, "Scorer"; the refs come from the same private commit as the evaluator, beside it in the staged folder, so a file that is not committed is not scored with);
+           its record is ``<working commit>-<private version>.json`` (:meth:`private_version`). A
            ``planted`` run is scored the same way, and :meth:`check_planted` then compares its score with its method's.
 
         4. **What-if units** (spec Sec. 5.5.7): a ``WI-`` job's visible runs are scored with its patch after the visible trials, and
@@ -3229,7 +3233,7 @@ class Submission:
                     / "runs"
                     / trial
                     / "scores"
-                    / f"{self.record_name(trial)}.json"
+                    / f"{child.request['kwargs']['version']}.json"  # the name in the request: a reload may have changed this start's versions since
                 )
                 try:
                     record = (
@@ -3306,6 +3310,8 @@ class Submission:
         )
         hidden = hw or (job is None and self.runs[trial].kind in HIDDEN_SCORED)
         version = self.record_name(trial) if job is None else self.what_if_version(job)
+        staged = self.root / "evaluator" / (version if job is None else self.what_if_version(job, full=True))  # fmt: skip
+        refs = f"hidden/{self.lab.project.case_set}/refs"  # staged from the private commit, with the evaluator
         patch = (
             job
             and job.patch_sha256
@@ -3317,15 +3323,15 @@ class Submission:
         kwargs = {
             "trial_dir": str(self.root / "trials" / (job.id if hw else trial)),
             "scores_dir": str(self.state_dir / "runs" / trial / "scores" if job is None else self.state_dir / "what_if" / job.id / trial),
-            "eval_src": str(self.root / "evaluator" / (version if job is None else self.what_if_version(job, full=True))), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
+            "eval_src": str(staged), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
             "version": version, "case_set": self.lab.project.case_set,
-            "refs_src": str(self.case_dir / "refs") if hidden else None,
+            "refs_src": str(staged / refs) if hidden else None,
             "lab": self.lab.lab.instance, "podman_scratch": str(self.site.containers.podman_scratch),
             "flags": self.site.containers.scorer_flags, "timeout_s": timeout - HW_STAGING_S if hw else timeout, "attempts": 1 if hw else SCORER_ATTEMPTS,
         }  # fmt: skip
         if keep:
             kwargs |= {"keep_dir": str(self.state_dir / "outputs" / trial), "keep_room": max(0, int(self.lab.evaluation.keep_hidden_outputs_gib * 2**30) - self.outputs_kept())}  # fmt: skip
-        request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": job.working_commit if job else evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.private), job.private_commit if job else private] if hidden else None, "patch": patch and [str(patch), evaluator.scope], "stage": str(self.state_dir / "outputs" / trial) if hw else None}  # fmt: skip
+        request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": job.working_commit if job else evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.private), job.private_commit if job else private, refs] if hidden else None, "patch": patch and [str(patch), evaluator.scope], "stage": str(self.state_dir / "outputs" / trial) if hw else None}  # fmt: skip
         if hw:
             write_durable(
                 self.state_dir / "what_if" / job.id / "started", utc_now()
@@ -3347,7 +3353,7 @@ class Submission:
         )
 
     def what_if_version(self, job: WhatIfJob, full: bool = False) -> str:
-        """Return the evaluator version a job scores with, the file stem of its records: the job's working commit, ``-p<patch>`` (12 digits of its hash) and for ``HW-`` the private commit.
+        """Return the evaluator version a job scores with, the file stem of its records: the job's working commit, ``-p<patch>`` (12 digits of its hash) and for ``HW-`` the private version (:meth:`private_version`).
 
         ``full`` gives the patch's whole sha256: the name of the staged copy, which a shorter name could confuse with another patch's (a version is limited to 128 characters).
         """
@@ -3356,7 +3362,9 @@ class Submission:
             if job.patch_sha256
             else ""
         )
-        private = f"-{job.private_commit}" if job.private_commit else ""
+        private = (
+            f"-{self.private_version(job.private_commit)}" if job.private_commit else ""
+        )
         return job.working_commit + patch + private
 
     def what_if_units(self, prefix: str) -> list[tuple[WhatIfJob, str]]:
@@ -3555,19 +3563,23 @@ class Submission:
             logger.exception("the upload to Weights & Biases failed")
 
     def record_name(self, trial: str) -> str:
-        """Return the file stem of the score record that is written now for a trial: the working evaluator's commit, and for a hidden kind the private evaluator's too and 8 digits of the hash of ``project.private_evaluator`` (the evaluator versions of this start). To read a record that exists, use :meth:`score_record`."""
+        """Return the file stem of the score record that is written now for a trial: the working evaluator's commit, and for a hidden kind the private version too (:meth:`private_version`; the evaluator versions of this start). To read a record that exists, use :meth:`score_record`."""
         private = (
-            f"-{self.provenance['evaluator']['private_commit']}-{hashlib.sha256(self.lab.project.private_evaluator.encode()).hexdigest()[:8]}"  # the setting that picks the evaluator file is in no commit of evaluator/
+            f"-{self.private_version(self.provenance['evaluator']['private_commit'])}"
             if self.runs[trial].kind in HIDDEN_SCORED
             else ""
         )
         return self.lab.project.working_evaluator.commit + private
 
+    def private_version(self, commit: str) -> str:
+        """Return the private part of an evaluator version: ``commit`` and 8 digits of the hash of ``project.private_evaluator``, the setting that picks the evaluator file and is in no commit of ``evaluator/`` (D-185)."""
+        return f"{commit}-{hashlib.sha256(self.lab.project.private_evaluator.encode()).hexdigest()[:8]}"
+
     def score_record(self, trial: str) -> dict[str, Any] | None:
         """Return the score record of a run that exists, whatever evaluator version wrote it, or ``None`` (D-185).
 
         This is the one reading of an existing run's score. It is the latest record, and a ``failed`` record never replaces an ``ok``
-        or ``invalid`` one (D-028). A file that does not parse or lacks ``status`` or ``scored_at`` is skipped with a warning that names it. :meth:`record_name` names only a record that is being written now: a run keeps the versions it was
+        or ``invalid`` one (D-028). A file that does not parse or lacks ``status`` or ``scored_at`` is skipped, with a warning in the log that names it and, once for each file, a hidden ``lab.io`` event. :meth:`record_name` names only a record that is being written now: a run keeps the versions it was
         scored with, so a later version never hides its record.
         """
         found = []
@@ -3583,6 +3595,9 @@ class Submission:
                 logger.warning(
                     "the score record %s cannot be read and is skipped", path
                 )
+                if path not in self.unreadable:  # told once, in the journal as well
+                    self.unreadable.add(path)
+                    emit(self.events, "lab.io", trial, f"a score record of {trial} cannot be read and is skipped", data={"hidden": True, "file": path.name})  # fmt: skip
                 continue
             found.append(record)
         return max(found, key=lambda r: (r["status"] != "failed", r["scored_at"]), default=None)  # fmt: skip
@@ -3888,6 +3903,10 @@ def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:
         private, "log", "-1", "--format=%H", "--", "evaluator"
     ):  # the hidden kinds (phase 2) are scored by it
         raise ValueError(f"the private repository {private} has no commit that touched its evaluator/ folder, which the hidden kinds are scored with (project.private_evaluator)")  # fmt: skip
+    if lab.lab.phase >= 2 and not lab.project.private_evaluator.startswith(
+        "evaluator/"
+    ):  # only that folder is laid in
+        raise ValueError(f"project.private_evaluator {lab.project.private_evaluator!r} is not below evaluator/ of the private repository, the only folder of it that the scorer lays in")  # fmt: skip
     return {
         "evaluator": {
             "working_commit": lab.project.working_evaluator.commit,

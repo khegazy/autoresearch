@@ -14,8 +14,11 @@ import numpy as np
 import pytest
 import yaml
 from autoresearch import scorer, trial
-from autoresearch.pings import emit
+from autoresearch.pings import Event, emit, event_class
+from autoresearch.records import WhatIfJob
+from autoresearch.trial import utc_now
 
+from helpers import plant_run
 from test_baseline import (  # noqa: F401  (crafted_child is an autouse fixture there; imported so it applies here too)
     BEST,
     CASES,
@@ -421,7 +424,14 @@ def test_a_score_record_that_cannot_be_read_is_skipped_with_a_warning_that_names
     (scores / "0-no-time.json").write_text('{"status": "ok", "cases": {}}')
     with caplog.at_level("WARNING"):
         assert lab.sub.score_record(t) == good
+        assert lab.sub.score_record(t) == good
     assert "0-truncated.json" in caplog.text and "0-no-time.json" in caplog.text
+    told = events_named(lab, "lab.io")  # once for each file, hidden class
+    assert sorted(e["data"]["file"] for e in told) == [
+        "0-no-time.json",
+        "0-truncated.json",
+    ]
+    assert all(event_class(Event.model_validate(e)) == "hidden" for e in told)
 
 
 def test_the_record_name_of_a_hidden_kind_follows_the_private_evaluator_setting(
@@ -436,3 +446,29 @@ def test_the_record_name_of_a_hidden_kind_follows_the_private_evaluator_setting(
     )
     lab.sub.lab = lab.sub.lab.model_copy(update={"project": project})
     assert lab.sub.record_name(hidden) != before and before.startswith(lab.sub.record_name(visible))  # fmt: skip
+    job = WhatIfJob(id="HW-000001", created_at=utc_now(), problem="P-001", trials=["H-000001"], patch_sha256=None, working_commit="a" * 40, approval="AR-000001", private_commit="b" * 40)  # fmt: skip
+    assert lab.sub.what_if_version(job) == "a" * 40 + "-" + lab.sub.private_version(
+        "b" * 40
+    )  # one rule for both
+
+
+def test_a_reload_while_a_scoring_is_in_flight_still_finds_its_record(tmp_path):
+    """D-185: the record is read by the name in the request, not by the versions of the start that is current when the child ends."""
+    lab = make_p2(tmp_path)
+    version = "a" * 40 + "-" + "e" * 40 + "-12345678"
+    t = plant_run(lab, "planted", 0, state="running", batch="HB-000090", version=version, cases={"c1": {"rel_l2": 0.1}})  # fmt: skip
+    lab.sub.move([t], "finished")
+
+    class Ended:
+        returncode, timed_out, stderr = 0, False, ""
+
+        def __init__(self):
+            self.request = {"kwargs": {"version": version}}
+
+        def poll(self):
+            return True
+
+    lab.sub.scorer = (t, Ended())
+    lab.sub.provenance = {**lab.sub.provenance, "evaluator": {**lab.sub.provenance["evaluator"], "private_commit": "f" * 40}}  # the reload  # fmt: skip
+    lab.sub.step()
+    assert lab.sub.state(t) == "scored" and lab.sub.score_stalls == {}

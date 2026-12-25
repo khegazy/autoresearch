@@ -253,6 +253,27 @@ def test_provenance_refuses_a_private_repository_without_an_evaluator_commit_fro
     assert provenance(phase1, private, sites / "test.yaml")["evaluator"]["private_commit"] is None  # fmt: skip
     with pytest.raises(ValueError, match=r"private repository .*evaluator/ folder"):
         provenance(phase2, private, sites / "test.yaml")
+    (private / "evaluator").mkdir()
+    (private / "evaluator" / "full_eval.py").write_text("v1\n")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "evaluator")
+    assert provenance(phase2, private, sites / "test.yaml")["evaluator"][
+        "private_commit"
+    ]
+    elsewhere = {
+        "project": {
+            **SUBMISSION_LAB["project"],
+            "private_evaluator": "methods/full_eval.py",
+        }
+    }
+    with pytest.raises(
+        ValueError, match="not below evaluator/"
+    ):  # only that folder is laid into a scoring
+        provenance(
+            Settings.model_validate({**phase2.model_dump(), **elsewhere}),
+            private,
+            sites / "test.yaml",
+        )
 
 
 def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
