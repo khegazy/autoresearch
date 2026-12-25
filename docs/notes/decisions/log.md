@@ -3665,9 +3665,11 @@ gap), builds `planter/role.md` with the scenario keyed on that id (`build_privat
 scenario), and records `planter` in `driver/baseline.json`. `live-check` reads the journal, the go files, the `FAILED` file and the
 saved values of `Ctx.planter` (the baseline's, or `student3-g1` for a baseline without the key); the `planter` fault fires when a newer
 agent of the slot exists. The refusal for a successor is gone: replaced predecessors are history (their leftover files are still a gap
-of `live-prepare` to remove by hand). The rehearsal's planter is unchanged. *Why:* the postdoc replaced the scripted planter, which had been idle
-4.3 hours after its program failed (a real lab's correct behaviour), and the run could not continue. *Reverse if:* the lab stops
-replacing an idle agent; then the planter can be fixed again.
+of `live-prepare` to remove by hand). `live-prepare` also refuses a planter the lab will not run (paused, or stopped by the owner or a
+rule), and the `planter` fault fires when the baseline's planter is missing or cannot run. The rehearsal's planter is unchanged. *Why:* the postdoc replaced the scripted planter, which had been idle
+4.3 hours after its program failed (a real lab's correct behaviour), and the run could not continue. The adversarial review found 2 medium
+and 3 low findings, all fixed. *Reverse if:* the scripted program comes to key its scenario on the slot, so that a successor continues it;
+then the baseline need not name the agent.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 

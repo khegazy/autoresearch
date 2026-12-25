@@ -224,8 +224,8 @@ class Ctx:
 
     @property
     def planter(self) -> str:
-        """The id of the scripted planter: the one ``live-prepare`` recorded in the baseline (a baseline without ``planter`` is :data:`PLANTER`), :data:`PLANTER` in the rehearsal."""
-        return (self.baseline or {}).get("planter", PLANTER)
+        """The id of the scripted planter: the one ``live-prepare`` recorded in the baseline (a baseline without ``planter``, or with a null one, is :data:`PLANTER`), :data:`PLANTER` in the rehearsal."""
+        return (self.baseline or {}).get("planter") or PLANTER
 
     @property
     def cast(self) -> tuple[str, ...]:
@@ -424,6 +424,14 @@ def agents(ctx: Ctx) -> dict[str, dict]:
 def generation(agent: str) -> int:
     """The generation of a student id that :func:`slot_of` accepts (``student3-g2`` is 2)."""
     return int(agent.rsplit("-g", 1)[1])
+
+
+def can_run(record: dict) -> bool:
+    """Will the lab run this agent? The rule of ``Sessions.resume_all`` (``should_run``, without its checker clause): ``running``, or ``stopped`` as ``created`` or ``start_failed``."""
+    return record["state"] == "running" or (
+        record["state"] == "stopped"
+        and record["stop_reason"] in ("created", "start_failed")
+    )
 
 
 def slot_of(agent: object) -> str | None:
@@ -1273,7 +1281,7 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
     ``memory headroom``: the free memory (read once, never waited for, only while a checker runs; 0.0 is a value) is below ``admission_min_free_gib``. In the live lab it is this node's, not necessarily the one ``serve`` runs on.
     ``planted_failures``: a ``planted.failed`` event of the journal that is not tolerated (:func:`planted_failures`).
     ``events journal``, ``decisions journal`` (live only): the file is not the one the baseline was taken from (the line with the baseline's last ``seq`` is missing or another: a restore or a rotation, :func:`line_hash`).
-    ``planter`` (live only): a newer agent of the planter's slot than :attr:`Ctx.planter` (the baseline's) exists. It idles (``agent.scenario_of`` keys the scenario on the planter's id), so the scripted run cannot continue.
+    ``planter`` (live only): a newer agent of the planter's slot than :attr:`Ctx.planter` (the baseline's) exists (it idles: ``agent.scenario_of`` keys the scenario on the planter's id), or the planter is missing or cannot run (:func:`can_run`: paused, or stopped by the owner or a rule); either way the scripted run cannot continue.
     In the live lab a check that crashes is a fault named by the exception's type only (its text may hold a path or a hidden run).
     """
 
@@ -1288,15 +1296,20 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
     def journal_kept(path: Path, seq: str, last: str) -> Callable[[], str]:  # live only: the baseline's last line is still in the file
         return lambda: "" if ctx.baseline is None or line_hash(path, ctx.baseline[seq]) == ctx.baseline[last] else f"{path.name} changed since the baseline (restore or rotation)"
 
-    def replaced() -> str:
-        return "planter replaced; the scripted run cannot continue" if ctx.live and any(slot_of(a) == PLANTER_SLOT and generation(a) > generation(ctx.planter) for a in agents(ctx)) else ""
+    def planter_lost() -> str:
+        if not ctx.live:
+            return ""
+        if any(slot_of(a) == PLANTER_SLOT and generation(a) > generation(ctx.planter) for a in agents(ctx)):
+            return "planter replaced; the scripted run cannot continue"
+        record = agents(ctx).get(ctx.planter)
+        return "" if record and can_run(record) else f"planter {ctx.planter} is {record['state'] if record else 'missing'}; the scripted run cannot continue"
 
     checks = {
         "programs and agents": lambda: check_failed(ctx),
         "memory headroom": headroom,
         "events journal": journal_kept(ctx.state / "events.jsonl", "seq", "last"),
         "decisions journal": journal_kept(ctx.notebook / "decisions.jsonl", "decision_seq", "decision_last"),
-        "planter": replaced,
+        "planter": planter_lost,
         "planted_failures": lambda: (broken := planted_failures(ctx)) and f"planted.failed in the journal (hidden), not a tolerated one; rules broken: {broken}",
     }  # fmt: skip
     found = dict.fromkeys(names, "")
@@ -1434,18 +1447,19 @@ def live_prepare(ctx: Ctx) -> None:
     if baseline.exists() and not ctx.force:
         raise StageError(f"{baseline} exists: running live-prepare again would move the baseline, and live-check counts only what comes after it; add --force if that is meant")  # fmt: skip
     planter = max((a for a, r in agents(ctx).items() if slot_of(a) == PLANTER_SLOT and r["state"] != "replaced"), key=generation, default=None)  # the slot's newest agent: its predecessors are history
+    record = agents(ctx).get(planter)
     try:
         (ctx.root / "driver").mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ctx.root / "driver") as tmp:  # the running planter's file is not rewritten if the scenario is the same; the copy stays under --root (mode 700 folder)
             fresh = build_private_role_file(folder, Path(tmp) / "role.md", PLANTER_SLOT, planter or PLANTER)
             if not role.exists() or role.read_bytes() != fresh.read_bytes():
                 build_private_role_file(folder, role, PLANTER_SLOT, planter or PLANTER)
-        scenario = load_scenarios(folder=folder)[PLANTER]  # the scenario file's own key
+        (scenario,) = (s for a, s in load_scenarios(folder=folder).items() if a.split("-")[0] == PLANTER_SLOT)  # the slot's one scenario, under whatever key its file names
         write_items(ctx, scenario)
     except (ValueError, KeyError) as error:
         raise StageError(f"the planter's role file cannot be built from {folder}: {error!r}") from error
     at = lambda dotted: reduce(lambda d, k: d.get(k) if isinstance(d, dict) else None, dotted.split("."), s)  # noqa: E731
-    gaps = [] if planter else [f"the lab has no agent of {PLANTER_SLOT} that was not replaced, which could be the planter: start serve once so that it makes one"]
+    gaps = [] if record and can_run(record) else [f"the planter must be one the lab runs, and {PLANTER_SLOT} has " + (f"{planter} in state {record['state']}" if record else "no agent that was not replaced")]
 
     def attempt(check: Callable[[], object]) -> None:  # a failed check is a gap; the others still run. Git's text lists the repository's file names: only its first line is printed
         try:

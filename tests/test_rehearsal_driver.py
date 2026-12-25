@@ -3268,7 +3268,7 @@ def test_live_prepare_makes_a_gap_of_a_slot_with_no_agent_that_is_not_replaced(
     live.rig.agent_record("student3-g1", state="replaced")
     with pytest.raises(SystemExit, match=r"1 gap"):
         live.main("live-prepare")
-    assert "no agent of student3 that was not replaced" in capsys.readouterr().out
+    assert "student3 has no agent that was not replaced" in capsys.readouterr().out
     assert not (live.ctx.root / "driver" / "baseline.json").exists()
 
 
@@ -3325,14 +3325,13 @@ def test_live_check_reads_the_journal_and_folder_of_the_baselines_planter(live, 
     assert look(live, capsys, raises=True)["programs and agents"] == "FAIL"
 
 
-def test_a_baseline_without_a_planter_key_means_the_first_id(live, capsys):
+@pytest.mark.parametrize("damage", ["missing", "null"])
+def test_a_baseline_without_a_planter_means_the_first_id(live, capsys, damage):
     live.main("live-prepare")
     path = live.ctx.root / "driver" / "baseline.json"
-    old = {k: v for k, v in json.loads(path.read_text()).items() if k != "planter"}
+    old = json.loads(path.read_text())
+    old.pop("planter") if damage == "missing" else old.update(planter=None)
     path.write_text(json.dumps(old))
-    assert (
-        rr.Ctx(live.ctx.root, live.folder).planter == rr.PLANTER
-    )  # the rehearsal's has no baseline
     live.rig.journal(rr.PLANTER, "F1-report")
     rows = look(live, capsys)
     assert rows["F1 (a)"] == "PASS" and rows["planter"] == "PASS"
@@ -3348,3 +3347,52 @@ def test_an_agent_newer_than_the_baselines_planter_is_a_fail_an_older_one_is_not
     live.rig.agent_record("student3-g3")
     out = look(live, capsys, raises=True)
     assert out["planter"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"state": "paused"}, "student3-g2 in state paused"),
+        ({"state": "stopped", "stop_reason": "owner"}, "student3-g2 in state stopped"),
+        ({"state": "stopped", "stop_reason": "created"}, None),  # the lab starts it
+        ({"state": "stopped", "stop_reason": "start_failed"}, None),
+    ],
+)
+def test_live_prepare_makes_a_gap_of_a_newest_agent_the_lab_does_not_run(
+    live, capsys, fields, named
+):
+    live.rig.agent_record("student3-g1", state="replaced")
+    live.rig.agent_record("student3-g2", **fields)
+    if named is None:
+        live.main("live-prepare")
+        assert rr.marked(live.ctx, "baseline")["planter"] == "student3-g2"
+        return
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert named in out and not (live.ctx.root / "driver" / "baseline.json").exists()
+
+
+@pytest.mark.parametrize("lost", ["missing", "paused", "stopped"])
+def test_a_baseline_planter_that_is_missing_or_cannot_run_is_a_fail(live, capsys, lost):
+    live.main("live-prepare")
+    if lost == "missing":
+        shutil.rmtree(live.ctx.state / "agents" / rr.PLANTER)
+    else:
+        live.rig.agent_record(rr.PLANTER, state=lost, stop_reason="owner")
+    out = look(live, capsys, raises=True)
+    assert out["planter"] == "FAIL"
+
+
+def test_the_leftovers_of_a_replaced_first_planter_are_still_gaps_of_live_prepare(
+    live, capsys
+):
+    live.rig.agent_record("student3-g1", state="replaced")
+    live.rig.agent_record("student3-g2")
+    live.rig.journal(rr.PLANTER, "start")
+    (rr.folder_of(live.ctx, rr.PLANTER) / rr.FAILED).write_text("a step did not match")
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert "2 leftover file(s)" in out and "steps.jsonl" in out and rr.FAILED in out
+    assert "a step did not match" not in out
