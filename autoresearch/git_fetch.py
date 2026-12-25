@@ -247,11 +247,13 @@ def fetch_agent_branch(
 
 
 class FetchRefused(ValueError):  # noqa: N818
-    """Gate 3 refuses a commit; ``attack`` is true for the refusals a confused agent cannot cause (spec Sec. 5.1)."""
+    """Gate 3 refuses a commit; ``attack`` is true for the refusals a confused agent cannot cause (spec Sec. 5.1); ``path`` is the protected file that differs from ``main``'s, if that is the reason (D-184)."""
 
-    def __init__(self, reason: str, attack: bool = False) -> None:
+    def __init__(
+        self, reason: str, attack: bool = False, path: str | None = None
+    ) -> None:
         super().__init__(reason)
-        self.attack = attack
+        self.attack, self.path = attack, path
 
 
 # Names no fetched tree may hold at any depth (spec Sec. 5.3 gate 3.4; Sec. 1.4; review M2). ``__pycache__``: Python runs an
@@ -360,7 +362,7 @@ def check_tree(
     Raises
     ------
     FetchRefused
-        With ``attack`` true for a ``.the_lab`` entry.
+        With ``attack`` true for a ``.the_lab`` entry, and ``path`` set for a protected file that differs from ``main_branch``'s.
     """
     entries, main = (
         tree_entries(lab_repo, commit),
@@ -397,7 +399,8 @@ def check_tree(
     for path in sorted(set(entries) | set(main)):
         if is_protected(path) and entries.get(path) != main.get(path):
             raise FetchRefused(
-                f"{path} is protected: it must be the same as on {main_branch}; merge {main_branch} into your branch"
+                f"{path} is protected: it must be the same as on {main_branch}; merge {main_branch} into your branch",
+                path=path,
             )
     held = {module(path) for path in main if is_protected(path)} - {None}
     for path in entries:  # a package next to a protected module (or the reverse) would decide what ``import`` finds

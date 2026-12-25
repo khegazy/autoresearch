@@ -12,11 +12,12 @@ import os
 import subprocess
 
 import pytest
-from autoresearch.records import Approach
+from autoresearch.lab_tools import Refusal
+from autoresearch.records import Approach, Report, Review, list_records
 
-from helpers import GIT_IDENTITY
+from helpers import GIT_IDENTITY, wait_for
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
-from test_review import rv  # noqa: F401  (``rv`` is a fixture)
+from test_review import REPORT, rv  # noqa: F401  (``rv`` is a fixture)
 from test_review_early import cover
 
 START = {"kind": "request", "requested_by": "lab_manager", "purpose": "p"}
@@ -446,3 +447,60 @@ def test_the_tree_of_the_owners_own_commit_is_never_a_failed_tree(rv):  # noqa: 
         git(rv.project, "rev-parse", f"{rv.head}^{{tree}}") in cov.failed_trees
     )  # ... a tree the owner never had is a failed tree
     assert tree not in cov.failed_trees  # ... and the owner's tree is not
+
+
+# ------------------------------------------------------------------ a head older than main's protected files (D-184)
+# The rig's protected file is ``evaluate.py``; the owner changing it on ``main`` is the owner adding the review-test runner in the live lab.
+
+
+def test_a_report_review_at_a_head_that_lacks_mains_protected_file_starts_no_reviewer(
+    rv,  # noqa: F811
+):
+    on_main(rv, "evaluate.py", "x = 2\n")
+    refused = rv.call(rv.student, "submit_report", **REPORT)
+    assert refused["code"] == "invalid" and not rv.pending(), refused
+    assert "evaluate.py" in refused["reason"] and "merge main" in refused["reason"] and "run again the trials the report cites" in refused["reason"]  # fmt: skip
+    assert not [
+        r for r in list_records(rv.p.notebook, Report) if r.id != "RP-001"
+    ]  # no report was written
+    with pytest.raises(
+        Refusal, match="merge main"
+    ) as caught:  # a review of another kind is refused too, with no word about trials
+        rv.checkers.review_of(approach(rv), [rv.head], START)
+    assert "trials" not in str(caught.value) and not rv.pending()
+
+
+def test_a_head_that_holds_mains_protected_files_is_reviewed_as_before(rv):  # noqa: F811
+    on_main(rv, "evaluate.py", "x = 2\n")
+    merged = merge_main(rv)
+    assert status(rv, merged, START) == "started" and rv.pending() == [
+        "reviewer-RV-001"
+    ]
+
+
+def test_a_pending_review_whose_head_lacks_mains_protected_file_is_ended_as_not_finished(
+    rv,  # noqa: F811
+):
+    assert rv.call(rv.student, "submit_report", **REPORT)["ok"]
+    assert rv.pending() == ["reviewer-RV-001"]
+    rv.sessions.start(
+        "reviewer-RV-001"
+    )  # the lab's queue does this when the slot is free
+    rv.checkers.step()  # main has not moved: the review goes on
+    assert rv.pending() == ["reviewer-RV-001"]
+    on_main(rv, "evaluate.py", "x = 2\n")
+    rv.checkers.step()
+    assert not rv.pending()
+    (review,) = list_records(rv.p.notebook, Review)
+    assert (review.originator, review.verdict) == ("lab_manager", "fail")
+    assert [f.description for f in review.findings] == ["not finished: the head predates main's protected files (evaluate.py): merge main"]  # fmt: skip
+    wait_for(lambda: rv.sessions.read_record("reviewer-RV-001").state == "stopped", "the reviewer's session to end")  # fmt: skip
+    cov = rv.checkers.coverage(approach(rv))
+    assert (
+        not cov.failed and not cov.failed_trees and not cov.unresolved
+    )  # it fails nothing of the author's
+    merged = merge_main(
+        rv
+    )  # the author merges main: the next review is a first review, not a recheck
+    assert status(rv, merged, START) == "started"
+    assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == []

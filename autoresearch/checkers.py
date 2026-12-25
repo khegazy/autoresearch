@@ -47,7 +47,7 @@ from autoresearch.flow_tools import (
     leaves,
     unaudited,
 )
-from autoresearch.git_fetch import lab_git
+from autoresearch.git_fetch import FetchRefused, check_tree, lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent
@@ -564,6 +564,20 @@ class Checkers:
         """Say whether the lab's clone holds ``commit``."""
         return self.git_ok("rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
 
+    def outdated(self, head: str) -> str | None:
+        """Return the first protected file of the lab's ``main`` that commit ``head`` lacks or holds differently, or ``None`` (D-184).
+
+        This is :func:`~autoresearch.git_fetch.check_tree`, the test that ``fetch_commit`` and ``submit_trial`` apply to a commit when they take it;
+        a commit taken before ``main`` moved is not tested again unless a review is about to use it. Any other refusal of ``check_tree`` is not
+        this test's: it was decided when the commit was fetched.
+        """
+        project = self.sub.lab.project
+        try:
+            check_tree(self.sub.root / "project", head, project.protected_files, project.main_branch)  # fmt: skip
+        except FetchRefused as error:
+            return error.path
+        return None
+
     def tip(self, approach: Approach) -> str | None:
         """Return the commit of the approach's branch as published on the mirror, or ``None`` if no trial has published it yet."""
         try:
@@ -796,7 +810,7 @@ class Checkers:
         While the approach has an unresolved failed review (no passed recheck by this approach) or the commit descends from the failed head of
         another approach's, a new review must be that review's recheck (D-135): the commit has to descend from the failed head, and the range then starts there with ``recheck_of`` set (where a first review would start, if the failure's own base is not sound: its original was voided, D-180). Otherwise, or if that review is itself a
         recheck or its one recheck has failed, the call is refused with ``review_failed`` (a report gets the failed review as its answer instead,
-        or the pending recheck). A recheck that is still pending, or a ``recheck_of`` the caller gave that is not the review awaiting its
+        or the pending recheck). A review that would start at a head that predates ``main``'s protected files (:meth:`outdated`) starts nothing: the call is refused with ``invalid``, naming the file and telling the author to merge ``main`` (D-184). A recheck that is still pending, or a ``recheck_of`` the caller gave that is not the review awaiting its
         recheck, or a base that is not a proper ancestor of the commit, is refused with ``invalid``.
 
         Parameters
@@ -910,6 +924,11 @@ class Checkers:
             )  # a pass of this commit would not count: failed content lies below it that nothing rechecks
         if dry:
             return head, None, "uncovered"
+        if (
+            path := self.outdated(head)
+        ):  # D-184: no reviewer for a head that cannot run the owner's tests; its trials, if a report cites them, ran on the old code
+            main = self.sub.lab.project.main_branch
+            raise Refusal("invalid", f"commit {head[:12]} predates {main}'s protected files ({path}), so no review was started: merge {main} into your branch and work at the merged head" + (f", then run again the trials the report cites at a commit that holds {main}" if start["kind"] == "report" else ""))  # fmt: skip
         agent_id = self.assign(
             "reviewer", target=f"{base}..{head}", kind=start["kind"], inputs=[], problem=approach.problem,
             detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": rechecked, "commits": [c for c in dict.fromkeys(commits) if c not in cov.covered and c in rev_range(repo, f"{base}..{head}")]},
@@ -1315,6 +1334,9 @@ class Checkers:
         0. **Audits** (:meth:`start_audits`).
         1. **Clock.** A checker whose record says ``running`` and that has none of its own trials in flight is charged the time since its last
            tick (at most :data:`MAX_TICK_S`); a paused or stopped one, or one waiting for its trial, is not (item 3).
+        1b. **Stale head (D-184).** A running reviewer with no record whose head lacks or changes a protected file of ``main`` (:meth:`outdated`; ``main``
+           moved after the review started) gets the lab's "not finished" record with that reason, and its session is ended as in item 4. It fails
+           nothing of the author's (:meth:`coverage`).
         2. **Limit record.** A checker stopped as ``limit_reached`` whose wind-down has ended and that wrote no record gets the lab's record
            (:meth:`write_limit_record`); one that submitted during its grace time is left alone.
         3. **Budget wait.** A checker stopped as ``budget_review`` whose marker says how much it needed is resumed (the marker and its usage are
@@ -1339,6 +1361,9 @@ class Checkers:
             last, self.ticked[agent_id] = self.ticked.get(agent_id), now
             try:  # one checker's damaged record must not stop the others' clocks
                 if record.state == "running":
+                    if role_of(agent_id) == "reviewer" and self.written(agent_id) is None and (path := self.outdated(assignment.target.split("..")[1])):  # fmt: skip
+                        main = sub.lab.project.main_branch  # D-184: ``main`` moved after this review started; the lab ends it as not finished, and the session is ended just below
+                        self.write_limit_record(agent_id, assignment, f"the head predates {main}'s protected files ({path}): merge {main}")  # fmt: skip
                     if (
                         self.written(agent_id) is not None
                     ):  # submitted, but the session is still up (its stop failed, or serve restarted): end it
@@ -1742,14 +1767,18 @@ class Checkers:
         self.finish(agent)
         return {"investigation": record.id}
 
-    def write_limit_record(self, agent_id: str, assignment: Assignment) -> None:
+    def write_limit_record(
+        self, agent_id: str, assignment: Assignment, why: str | None = None
+    ) -> None:
         """Write the record of a checker that reached a limit, originator ``lab_manager`` (spec Sec. 5.5.1, item 3), and tell who it concerns.
+
+        ``why`` replaces the limit as the reason, for a record the lab writes for another cause (a review whose head predates ``main``'s protected files, D-184).
 
         An audit says ``concerns`` and "not finished: <limit> reached" in ``method_vs_code``; a review fails with one finding "not finished";
         an investigation is ``not_finished`` with ``not_checked`` "the study did not finish".
         """
         calls, minutes = self.limits(agent_id)
-        limit = (
+        limit = why or (
             f"tool-call limit of {calls} reached"
             if self.usage(agent_id)["calls"] >= calls
             else f"time limit of {minutes:g} minutes reached"
@@ -1780,7 +1809,7 @@ class Checkers:
             record = self.make(Investigation, agent_id, originator="lab_manager", answers={}, verdict="not_finished", not_checked="the study did not finish", proposal=detail["proposal"], fault=assignment.target)  # fmt: skip
         self.store(
             record,
-            f"## {record.KIND.capitalize()}\n\nThe lab wrote this record: the checker reached its {limit}.\n",
+            f"## {record.KIND.capitalize()}\n\nThe lab wrote this record: {why or f'the checker reached its {limit}'}.\n",
             assignment,
         )
 
