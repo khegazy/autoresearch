@@ -52,9 +52,12 @@ STANDIN_STOP_HOOK = {
 READ_DIRS = ["/lab"]
 # The lab tools (server ``lab``, called ``mcp__lab__<name>``) that skip Claude Code's auto-mode safety classifier, and those that
 # stay under it (Q-PERM-1 (c), D-193). A tool is allowed if it only reads the lab, or only writes the caller's own record or message,
-# which others then judge. It stays reviewed if it spends compute or budget, starts, stops or cancels a run, nominates, moves budget,
-# agrees, returns or accepts someone's work, records a verdict or mark, promotes or retires a finding, opens a pull request, or
-# changes another agent's state. ``tests/test_roles.py`` fails if a tool of the code is in neither list, so a new tool is classified
+# which others then judge. It stays reviewed if it spends compute or budget itself, starts, stops or cancels a run, nominates, moves
+# budget, agrees, returns or accepts someone's work, records a verdict or mark, promotes or retires a finding, opens a pull request, or
+# changes another agent's state. Two allowed tools start checker work through the lab's own step, within the lab's limits:
+# ``submit_report`` (a review and an audit, one report per stage and approach) and ``post_finding`` with ``key`` (a skeptic's quick
+# check, within the student's key-finding allowance). The classifier no longer reads the text these tools carry, and the act tools
+# that later decide on it pass ids, so the text is judged by the agents who read it. ``tests/test_roles.py`` fails if a tool of the code is in neither list, so a new tool is classified
 # when it is added. A refused call of a tool in ``LAB_ACT_TOOLS`` goes to the postdoc as a ``blocked`` request (D-106, D-108).
 LAB_READ_RECORD_TOOLS = frozenset({
     "lab_state", "wound_down", "get_trial", "leaderboard", "read_rules", "write_approach_note", "amend_approach", "request_postdoc", "submit_report", "post_checkpoint", "post_idea_note", "comment_idea_note", "similar_idea_notes",
