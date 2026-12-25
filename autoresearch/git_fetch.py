@@ -415,9 +415,11 @@ def record_student_commits(lab_repo: Path, commits: Iterable[str]) -> None:
 
     The record is what :func:`autoresearch.pulls.adopt_main` reads to tell student work from the owner's (D-179): the branch that held a commit may be
     replaced by the student's next submit, and ``refs/lab/incoming/<agent>`` always is. :func:`fetch_commit` records each commit it takes; ``serve`` records
-    those of the run records at its start (a lab from before D-179 has none). A commit the clone lacks (pruned) is skipped.
+    those of the run records at its start (a lab from before D-179 has none). A commit the clone lacks (pruned) is skipped, and so is anything that is not a full lower-case commit id.
     """
-    if not (wanted := sorted(set(commits))):
+    if not (
+        wanted := sorted({c for c in commits if re.fullmatch(r"[0-9a-f]{40}", c)})
+    ):  # a full id only: the text goes to git's input
         return
     seen = lab_git(
         lab_repo, "cat-file", "--batch-check", stdin="".join(f"{c}\n" for c in wanted)

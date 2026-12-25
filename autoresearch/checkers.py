@@ -612,7 +612,8 @@ class Checkers:
                 if e["event"] == "review.submitted":
                     self.order.setdefault(e["subject"], e["seq"])
         order = self.order
-        rows = sorted(((r, a) for r in list_records(sub.notebook, Review) if not r.voided and (a := assigned.get(r.id)) and a.detail.get("approach") in siblings), key=lambda ra: (order.get(ra[0].id, -1), ra[0].id))  # fmt: skip
+        everyone = sorted(((r, a) for r in list_records(sub.notebook, Review) if (a := assigned.get(r.id)) and a.detail.get("approach") in siblings), key=lambda ra: (order.get(ra[0].id, -1), ra[0].id))  # fmt: skip  # voided ones too: only the owner's own code is told from the author's by them
+        rows = [(r, a) for r, a in everyone if not r.voided]
         by = {r.id: r for r, _ in rows}
         x_of = {r.id: a.detail["approach"] for r, a in rows}
         asked = {r.id: a.detail.get("requested_at", -1) if r.id in order else -1 for r, a in rows}  # fail closed: no request or no journal position of the review, nothing was covered at the request  # fmt: skip
@@ -623,19 +624,18 @@ class Checkers:
         # The owner's own code (D-179): the first-parent chain of ``main`` above the baseline commit (``chain``: commit -> first parent, newest first). Not every chain
         # commit is the owner's: a fast-forward of a student's branch puts the student's commits on it (the lab refuses that, ``adopt_main``, but a ``main`` adopted
         # before that is judged here), and the history of a merged pull request is not on it at all. A chain commit lies in the range of a review and is the
-        # author's, not the owner's, unless the review's ``main_commit`` has it below it (what the range merged from ``main``); an assignment written before D-179 has
+        # author's, not the owner's, unless the review's ``main_commit`` has it below it (what the range merged from ``main``); a voided review's range counts here
+        # (a commit that only a voided review read is not the owner's for that), though it cuts nothing; an assignment written before D-179 has
         # none and brings nothing, which fails closed (the owner voids such a review, D-180). A review that failed cuts the chain at its commit: every later commit
         # holds it. A later chain commit is the owner's if its first parent is (or is the baseline commit): never because that parent is a reviewed head, since an
         # unreviewed child of a reviewed head can be a student's commit that the owner fast-forwarded ``main`` to.
         main = sub.lab.project.main_ref
         chain = {c: (ps[0] if ps else None) for c, *ps in (line.split() for line in lab_git(repo, "rev-list", "--first-parent", "--parents", f"{baseline}..{main}").splitlines())} if baseline and self.git_ok("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}") else {}  # fmt: skip
         trees = rev_range(repo, f"{baseline}..{next(iter(chain))}") if chain else {}  # commit -> tree, for the whole chain  # fmt: skip
-        brought = {r.id: rev_range(repo, a.detail["main_commit"]) if a.detail.get("main_commit") else {} for r, a in rows}  # fmt: skip
+        brought = {r.id: (rev_range(repo, r.commit_range), rev_range(repo, a.detail["main_commit"]) if a.detail.get("main_commit") else {}) for r, a in everyone}  # fmt: skip  # per review: its range, and what ``main`` brought into it
         own: dict[str, str] = {}
         for c in reversed(chain):
-            theirs = [
-                r for r, below in brought.items() if c in span[r] and c not in below
-            ]
+            theirs = [r for r, (inside, below) in brought.items() if c in inside and c not in below]  # fmt: skip
             if any(r in fails for r in theirs):
                 break
             if not theirs and (chain[c] in own or chain[c] not in trees):
@@ -886,12 +886,14 @@ class Checkers:
             if want not in (None, *owed):
                 raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck ({', '.join(owed)})")  # fmt: skip
             owner = want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))  # fmt: skip
-            if cov.unresolved[
-                owner
-            ][
-                3
-            ]:  # a failure whose own base is not sound (its original was voided) is rechecked from where a first review starts, in ``base`` already
+            if all(cov.unresolved[f][3] for f in owed):  # the recheck starts at the failed head; if a failure's own base is not sound (its original was voided), ``base`` stays where a first review starts and the chain is that of the pass that covers it  # fmt: skip
                 base = owed[owner][0]
+            elif (
+                base != baseline and base not in cov.covered
+            ):  # a base the caller gave: a failed head
+                raise Refusal("invalid", f"{', '.join(f for f in owed if not cov.unresolved[f][3])} has no sound base (its original was voided): the recheck starts at the baseline commit or the head of a passed review")  # fmt: skip
+            else:
+                owner = cov.covered.get(base)
         elif want:
             raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck")  # fmt: skip
         rechecked = list(owed)  # S1: every unresolved failure below the commit
@@ -1031,7 +1033,7 @@ class Checkers:
 
         The approach is the failed review's for a recheck, else the caller's newest agreed approach whose published branch holds the head (a
         student's own approaches only; the postdoc's choice is the newest among all). ``base`` must be the problem's baseline commit or
-        the head of a passed review of the problem (any approach) and an ancestor of ``head``; for a recheck it is the failed review's head, and a failed
+        the head of a passed review of the problem (any approach) and an ancestor of ``head``; for a recheck it is the failed review's head (the base of a first review, if the failure's own base is not sound: its original was voided, D-180), and a failed
         review has one recheck (:meth:`review_of` refuses a second, and makes a recheck of any range that holds a failed head). Returns ``{review, status}`` with ``status`` ``started``, ``covered`` or ``pending``.
 
         Raises
@@ -1070,7 +1072,7 @@ class Checkers:
             )
         if failed is not None and failed.id not in cov.overlap:
             raise Refusal("invalid", f"{failed.id} is not a failed review that found a fault")  # fmt: skip
-        if failed is not None and cov.unresolved.get(failed.id, (None, None, None, True))[3]:  # a failure whose own base is not sound (its original was voided, D-180) is rechecked from where a first review starts  # fmt: skip
+        if failed is not None and (failed.id not in cov.unresolved or cov.unresolved[failed.id][3]):  # a failure whose own base is not sound (its original was voided, D-180) is rechecked from where a first review starts  # fmt: skip
             if base != failed.commit_range.split("..")[1]:
                 raise Refusal("invalid", f"a recheck of {failed.id} starts at its head, {failed.commit_range.split('..')[1]}")  # fmt: skip
         elif (

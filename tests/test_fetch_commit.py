@@ -203,7 +203,7 @@ def test_the_record_of_student_commits_is_idempotent_skips_a_missing_commit_and_
     tip = fx.commit(model="x = 2\n")
     git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
     for _ in range(2):  # the second call changes nothing
-        record_student_commits(fx.lab, [tip, tip, "e" * 40])
+        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]])  # only a full lower-case id  # fmt: skip
     assert refs(fx.lab).count("refs/lab/student/") == 1 and f"refs/lab/student/{tip} {tip}" in refs(fx.lab)  # fmt: skip
     record_student_commits(fx.lab, [])
 

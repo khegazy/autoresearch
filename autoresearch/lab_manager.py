@@ -914,7 +914,7 @@ async def serve(
             check_scoring_commits(
                 root / "project", settings, fetch=True
             )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
-            record_student_commits(root / "project", (json.loads(p.read_bytes())["commit"] for p in (private / "state" / "runs").glob("*/run.json")))  # a lab from before D-179 has no record of the commits it took; ``adopt_main`` needs it  # fmt: skip
+            record_student_commits(root / "project", (r["commit"] for p in (private / "state" / "runs").glob("*/run.json") if (r := json.loads(p.read_bytes()))["kind"] in ("agent", "review_test")))  # the commits that students and reviewers submitted (a lab-made run may be at an owner's commit not adopted yet); a lab from before D-179 has no record of them, and ``adopt_main`` needs it  # fmt: skip
             follow_main(root, settings, events)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)

@@ -604,7 +604,7 @@ class Pulls:
                                 emit(
                                     sub.events,
                                     "main.diverged",
-                                    pr.id,
+                                    sub.lab.project.main_branch,
                                     f"GitHub's {refusal}",
                                 )
                             continue

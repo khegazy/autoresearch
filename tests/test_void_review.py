@@ -16,7 +16,7 @@ from autoresearch.lab_view import ADDRESSED
 from autoresearch.records import Approach, Review, find_record, read_decisions
 
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
-from test_review import rv  # noqa: F401  (``rv`` is a fixture)
+from test_review import rv, second_approach  # noqa: F401  (``rv`` is a fixture)
 from test_review_early import batch, refused
 from test_review_main import START, changed, commit_file, merge_main, on_main, status
 
@@ -320,6 +320,69 @@ def test_the_live_shape_a_failure_on_a_merge_of_main_voided_then_its_recheck_sta
     )  # the reviewer's diff holds none of main's commits
     rv.review("pass")
     assert v in coverage(rv).covered
+
+
+def test_a_commit_that_only_a_voided_review_read_is_not_the_owners_though_main_holds_it(
+    rv, void
+):
+    """RV-001 fails on base..first; ``main`` (adopted before the guard) is fast-forwarded to ``first``; RV-002 fails on first..second; the owner voids RV-001. The voided review's range still says ``first`` is the author's."""
+    first = rv.head
+    rv.nominate(first)
+    rv.review("fail")  # RV-001
+    git(rv.project, "update-ref", "refs/heads/main", first)
+    second = rv.commit("fix")
+    rv.nominate(second)
+    rv.review("fail")  # RV-002
+    assert void("RV-001")["ok"]
+    cov = coverage(rv)
+    assert first not in cov.own and first not in cov.covered
+
+
+def test_request_review_for_a_failure_with_an_unsound_base_takes_the_baseline_or_a_covered_head_not_the_failed_head(
+    rv, void
+):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001
+    second = rv.commit("fix")
+    rv.nominate(second)
+    rv.review("fail")  # RV-002, a recheck
+    assert void("RV-001")["ok"]  # RV-002 is a first failure, its base unread
+    third = rv.commit("fix thrice")
+
+    def recheck(base):
+        return rv.call(rv.student, "request_review", commit_range=f"{base}..{third}", purpose="p", recheck_of="RV-002")  # fmt: skip
+
+    refused = recheck(second)
+    assert refused["code"] == "invalid" and "baseline commit or the head of a passed review" in refused["reason"], refused  # fmt: skip
+    started = recheck(rv.base)
+    assert started["ok"] and started["status"] == "started", started
+    assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == ["RV-002"] and rv.assignment("reviewer-RV-003").target == f"{rv.base}..{third}"  # fmt: skip
+
+
+def test_two_owed_failures_one_with_a_sound_base_and_one_without_are_rechecked_from_where_a_first_review_starts(
+    rv, void
+):
+    """A-001: RV-001 and its recheck RV-002 fail, RV-001 is voided (RV-002's base is unread). A-002: RV-003 fails on base..c1 (a sound base). A review of A-001 that names RV-003 must not start at c1."""
+    c1 = rv.head
+    rv.nominate(c1)
+    rv.review("fail")  # RV-001, A-001
+    c2 = rv.commit("fix")
+    rv.nominate(c2)
+    rv.review("fail")  # RV-002, A-001's recheck
+    assert void("RV-001")["ok"]
+    nominate_two = second_approach(rv, c1)
+    assert nominate_two()["code"] == "unreviewed"
+    rv.review("fail")  # RV-003, A-002 over base..c1
+    c3 = rv.commit("fix thrice")
+    rv.scored(c3)
+    first = rv.sub.find(Approach, "A-001")[0]
+    got = rv.checkers.review_of(first, [c3], {**START, "recheck_of": "RV-003"})
+    assert got[2] == "started"
+    detail = rv.assignment("reviewer-RV-004").detail
+    assert sorted(detail["recheck_of"]) == ["RV-002", "RV-003"]
+    assert (
+        rv.assignment("reviewer-RV-004").target == f"{rv.base}..{c3}"
+    )  # not c1..c3, which would leave base..c1 of RV-002 unread
 
 
 def test_a_voided_failed_recheck_leaves_its_failure_open_for_a_new_recheck(rv, void):
