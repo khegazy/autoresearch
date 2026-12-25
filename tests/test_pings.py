@@ -177,7 +177,7 @@ SPEC_EVENTS = {
     "alert.cleared", "lab.paused", "agent.paused", "agent.policy_refusals", "security.refused", "security.console_login",
     "lab_manager.takeover", "lab_manager.restarted", "scorer.failed", "lab.io_stalled", "claude_token.expiring",
     "usage.reading_missing", "usage.reading_disputed", "budget.site_ceiling", "budget.lab_checks", "evaluation.cases_exhausted",
-    "planted.failed", "problem.opening_waits", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
+    "planted.failed", "planted.passed", "problem.opening_waits", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
     "budget.80_percent", "agent.no_progress", "agent.tool_refused", "agent.idle", "lab.idle", "lab.stalled", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
     "pr.opened", "pr.conflict",
     "github.failed", "pr.rejection_lifted", "pr.merged", "pr.closed", "capability.rejected",  # pull requests and their polling (package F, D-143; spec Section 8)

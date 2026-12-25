@@ -194,6 +194,8 @@ def reload_rig(lab, tmp_path):
     (tmp_path / "p1").mkdir()
     phase1 = make_phase1(tmp_path / "p1", problem={"baseline_commit": "f" * 40})
     lab.write_config()
+    (lab.private / "evaluator").mkdir()
+    (lab.private / "evaluator" / "full_eval.py").write_text("# made up\n")
     edit(lab.private / "lab.yaml", lambda d: d.update(full, communication={"message_max_chars": 4000, **SUBMISSION_LAB["communication"]}))  # fmt: skip
     commit_config(lab)
     rig = make_control(lab, "postdoc", start=False)
@@ -222,9 +224,12 @@ def test_a_reload_gives_later_run_records_the_new_commits_and_writes_a_config_re
     edit(lab.private / "lab.yaml", lambda d: d["acceptance"].update(delta=0.3))
     commit_config(lab)
     head = git(lab.private, "rev-parse", "HEAD")
+    evaluator_commit = git(lab.private, "log", "-1", "--format=%H", "--", "evaluator")
     assert "acceptance.delta" in reload()
     assert phase1.sub.provenance["config_commits"]["lab_yaml"] == head
-    assert phase1.sub.provenance["evaluator"]["private_commit"] == head
+    assert (
+        phase1.sub.provenance["evaluator"]["private_commit"] == evaluator_commit != head
+    )  # a commit outside evaluator/ does not change the evaluator version (D-185)
     (entry,) = [d for d in read_jsonl(phase1.sub.decisions.path) if d["kind"] == "config_reload"]  # fmt: skip
     assert (entry["by"], entry["value"]["lab_yaml"]) == ("owner", head)
     assert "0.3" not in json.dumps(

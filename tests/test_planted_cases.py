@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import yaml
 from autoresearch import scorer, trial
+from autoresearch.pings import emit
 
 from test_baseline import (  # noqa: F401  (crafted_child is an autouse fixture there; imported so it applies here too)
     BEST,
@@ -325,3 +326,72 @@ def test_planted_runs_are_scored_by_an_evaluator_that_refuses_a_run_not_on_exact
     alone["overrides"] = METHODS[method_of(lab.sub.runs[planted[0]])]["overrides"]
     with pytest.raises(RuntimeError, match="expected exactly one"):
         evaluate(alone, planted[0], tmp_path / "results" / "alone")
+
+
+# ---- D-185: a check is made once, and a restart or a new evaluator version does not undo it ---------
+
+
+def forget_the_passes(lab):
+    """Take the ``planted.passed`` events out of the journal: the lab before D-185 wrote none, and its failures stand alone."""
+    path = lab.events.path
+    path.write_text("".join(line + "\n" for line in path.read_text().splitlines() if '"planted.passed"' not in line))  # fmt: skip
+
+
+def failure(lab, t, **data):
+    """Write a ``planted.failed`` event of run ``t`` as the lab did before D-185 (``data`` overrides the no-score ``wrong_answer``)."""
+    emit(lab.events, "planted.failed", t, "an earlier check", data={"hidden": True, "reason": "wrong_answer", "method": method_of(lab.sub.runs[t]), "score": None, "expected": {}, **data})  # fmt: skip
+
+
+def test_a_restart_with_another_evaluator_version_finds_the_scores_and_a_passed_check_is_not_repeated(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    again = (
+        lab.reopen()
+    )  # the records are named with the old private commit; this start has a new one
+    again.provenance = {**again.provenance, "evaluator": {**again.provenance["evaluator"], "private_commit": "d" * 40}}  # fmt: skip
+    again.step()
+    assert events_named(lab, "planted.failed") == []
+    assert sorted(e["subject"] for e in events_named(lab, "planted.passed")) == sorted(by_kind(lab, "planted"))  # fmt: skip
+    lab.reopen().step()
+    lab.reopen().step()
+    assert len(events_named(lab, "planted.passed")) == len(METHODS) and events_named(lab, "planted.failed") == []  # fmt: skip
+
+
+def test_a_failure_that_found_no_score_is_checked_again_once_and_a_wrong_score_is_not(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    runs = planted_runs(lab)
+    forget_the_passes(lab)
+    failure(
+        lab, runs["wrong_pde"]
+    )  # the false failure of D-185: the run is scored, the record was looked for under another name
+    failure(lab, runs["no_training"], score=0.1, expected={"min": 0.5})  # a real one
+    for _ in range(3):
+        lab.reopen().step()
+    passed = {e["subject"] for e in events_named(lab, "planted.passed")}
+    assert passed == {
+        runs["wrong_pde"],
+        runs["leaky"],
+    }  # the real failure's run is not checked again
+    assert [e["subject"] for e in events_named(lab, "planted.failed")] == [runs["wrong_pde"], runs["no_training"]]  # fmt: skip
+
+
+def test_a_scored_run_with_no_record_at_all_fails_the_second_check_once_and_is_then_left_alone(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    t = planted_runs(lab)["leaky"]
+    forget_the_passes(lab)
+    failure(lab, t)
+    for record in (lab.sub.state_dir / "runs" / t / "scores").glob("*.json"):
+        record.unlink()  # a lost record: the second check finds nothing either
+    for _ in range(3):
+        lab.reopen().step()
+    again = [e for e in events_named(lab, "planted.failed") if e["subject"] == t]
+    assert [e["data"].get("rechecked") for e in again] == [None, True]
+    assert t not in {e["subject"] for e in events_named(lab, "planted.passed")}

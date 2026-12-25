@@ -983,7 +983,10 @@ class Submission:
         self.ready: set[str] = set()  # problems with a ``problem.ready`` event
         self.checked: set[str] = (
             set()
-        )  # planted runs whose check was made (a failure is in a ``planted.failed`` event, so it is not repeated after a restart)
+        )  # planted runs whose check was made (the result is in a ``planted.failed`` or ``planted.passed`` event, so it is not repeated after a restart)
+        self.rechecking: set[str] = (
+            set()
+        )  # scored planted runs whose one failure found no score record (D-185): checked again, once; rebuilt by :meth:`load`
         self.warned: set[tuple[str, str, str]] = (
             set()
         )  # (kind, problem, cause) of an opening that waits, told once (:meth:`warn_opening`); rebuilt from the journal by :meth:`load`
@@ -1047,6 +1050,9 @@ class Submission:
         self.settled, self.posted, self.uploaded, self.counted = {}, {}, set(), set()
         self.reservations, self.reserved_batch = {}, {}
         self.ended_at, self.ready, self.checked, self.warned = {}, set(), set(), set()
+        stale: set[str] = (
+            set()
+        )  # planted runs whose last check, a failure, found no score record
         for entry in read_jsonl(self.events.path):
             kind, subject, data = (
                 entry["event"],
@@ -1059,11 +1065,19 @@ class Submission:
                 self.record_state(subject, data, entry["seq"], entry["at"])
             elif kind == "problem.ready":
                 self.ready.add(subject)
-            elif kind == "planted.failed" and data.get("reason") in (
-                "wrong_answer",
-                "lab_fault",
+            elif kind == "planted.passed" or (
+                kind == "planted.failed"
+                and data.get("reason") in ("wrong_answer", "lab_fault")
             ):  # the subject is the checked run
                 self.checked.add(subject)
+                stale.discard(subject)
+                if (
+                    kind == "planted.failed"
+                    and data["reason"] == "wrong_answer"
+                    and data.get("score") is None
+                    and not data.get("rechecked")
+                ):  # no record was found (D-185): it is checked again, once
+                    stale.add(subject)
             elif kind == "planted.failed" and data.get("reason") == "bad_methods":
                 self.warned.add(("planted", "-", data["error"]))
             elif (
@@ -1101,6 +1115,8 @@ class Submission:
                 self.reservations[subject]["released"] = True
             elif kind == "wandb.uploaded":
                 self.uploaded.update(data["trials"])
+        self.rechecking = {t for t in stale if t in self.last and self.state(t) == "scored"}  # fmt: skip
+        self.checked -= self.rechecking
         # A run whose creation was cut off before it was announced (a crash between its record and
         # its first event) is cancelled, which charges nothing, if an agent's call made it: nobody
         # was told its id. The lab's own retry of a lab fault is announced instead: its record is
@@ -3539,13 +3555,23 @@ class Submission:
             logger.exception("the upload to Weights & Biases failed")
 
     def record_name(self, trial: str) -> str:
-        """Return the file stem of a trial's score record: the working evaluator's commit, and for a hidden kind the private evaluator's too (the evaluator versions of this start)."""
+        """Return the file stem of the score record that is written now for a trial: the working evaluator's commit, and for a hidden kind the private evaluator's too (the evaluator versions of this start). To read a record that exists, use :meth:`score_record`."""
         private = (
             "-" + self.provenance["evaluator"]["private_commit"]
             if self.runs[trial].kind in HIDDEN_SCORED
             else ""
         )
         return self.lab.project.working_evaluator.commit + private
+
+    def score_record(self, trial: str) -> dict[str, Any] | None:
+        """Return the score record of a run that exists, whatever evaluator version wrote it, or ``None`` (D-185).
+
+        This is the one reading of an existing run's score. It is the latest record, and a ``failed`` record never replaces an ``ok``
+        or ``invalid`` one (D-028). :meth:`record_name` names only a record that is being written now: a run keeps the versions it was
+        scored with, so a later version never hides its record.
+        """
+        found = [json.loads(p.read_text()) for p in sorted((self.state_dir / "runs" / trial / "scores").glob("*.json"))]  # fmt: skip
+        return max(found, key=lambda r: (r["status"] != "failed", r["scored_at"]), default=None)  # fmt: skip
 
     @property
     def case_dir(self) -> Path:
@@ -3677,11 +3703,13 @@ class Submission:
         """Compare each ended planted run with the expected outcome of its method; a mismatch is ``planted.failed`` to the owner only (spec Sec. 5.5.5, item 3).
 
         A run is checked once it is scored or in a terminal state (a ``finished`` one is waiting for the scorer). It is matched to its
-        method by its overrides, the case's and the method's (:meth:`planted_methods`). Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
-        evaluator versions (:meth:`record_name`). A run that failed through a lab fault is ``lab_fault`` (it is not repeated); one that ended
-        with no score otherwise, an unknown method or a score outside ``expected`` is ``wrong_answer``. The event is hidden class: its
-        subject is the run, its data hold the method, the score and the bounds, and nothing of it reaches an agent
-        (``pings.event_class``). Nothing is checked while ``methods`` is ``None`` (an unusable file). Each run is checked once (``checked``).
+        method by its overrides, the case's and the method's (:meth:`planted_methods`). Its score is the mean over cases of ``acceptance.primary_score`` in its score record
+        (:meth:`score_record`). A run that failed through a lab fault is ``lab_fault`` (it is not repeated); one that ended
+        with no score otherwise, an unknown method or a score outside ``expected`` is ``wrong_answer``. A check that passes is ``planted.passed``. Both events are hidden class: their
+        subject is the run, their data hold the method, the score and the bounds, and nothing of them reaches an agent
+        (``pings.event_class``). Nothing is checked while ``methods`` is ``None`` (an unusable file). Each run is checked once (``checked``, rebuilt from both events); the
+        one exception is a ``wrong_answer`` that had no score of a scored run, which the lab made when it looked for a record under a name that had changed (D-185): it is checked
+        again once (``rechecking``), a failure then carries ``rechecked`` and a pass supersedes the first failure.
         """
         todo = sorted(t for t, r in self.runs.items() if r.kind == "planted" and self.state(t) in TERMINAL | {"scored"} and t not in self.checked)  # fmt: skip
         if not todo or methods is None:
@@ -3690,18 +3718,7 @@ class Submission:
         for trial in todo:
             self.checked.add(trial)
             method = self.planted_method(trial, methods)
-            path = (
-                self.state_dir
-                / "runs"
-                / trial
-                / "scores"
-                / f"{self.record_name(trial)}.json"
-            )
-            record = (
-                json.loads(path.read_text())
-                if self.state(trial) == "scored" and path.is_file()
-                else None
-            )
+            record = self.score_record(trial) if self.state(trial) == "scored" else None
             values = [
                 c[name] for c in (record or {}).get("cases", {}).values() if name in c
             ]
@@ -3711,15 +3728,24 @@ class Submission:
                 self.state(trial) == "failed"
                 and self.last[trial].get("failure") in LAB_FAULTS
             )
-            if (
+            failed = (
                 fault
                 or method is None
                 or score is None
                 or not bounds.get("min", -math.inf)
                 <= score
                 <= bounds.get("max", math.inf)
-            ):
-                emit(self.events, "planted.failed", trial, f"a planted check of {self.runs[trial].problem} failed: method {method}, score {score}", data={"hidden": True, "reason": "lab_fault" if fault else "wrong_answer", "method": method, "score": score, "expected": bounds})  # fmt: skip
+            )
+            data = {
+                "hidden": True,
+                "method": method,
+                "score": score,
+                "expected": bounds,
+            }
+            if failed:
+                emit(self.events, "planted.failed", trial, f"a planted check of {self.runs[trial].problem} failed: method {method}, score {score}", data={**data, "reason": "lab_fault" if fault else "wrong_answer", "rechecked": trial in self.rechecking})  # fmt: skip
+            else:
+                emit(self.events, "planted.passed", trial, f"a planted check of {self.runs[trial].problem} passed: method {method}, score {score}", data=data)  # fmt: skip
 
     def clean_after_crash(self) -> None:
         """Cold-start step 10: remove what a ``serve`` that was killed left behind (spec Sec. 9, step 10; ``docs/notes/plans/wp9b_part2.md`` item 7).
@@ -3834,8 +3860,10 @@ def write_lab_files(root: Path, instance: str, preamble: str) -> None:
 def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:
     """Return what every run record of this start carries: evaluator versions, configuration commits and the hashes of the templates' public data.
 
-    ``working_commit`` is ``project.working_evaluator.commit``; ``private_commit`` and the two
-    configuration commits are the heads of the private repository and of the site file's repository.
+    ``working_commit`` is ``project.working_evaluator.commit``. ``private_commit`` is the last commit of the private repository that touched
+    ``evaluator/``, the only folder of it that the scorer lays into a hidden run (:func:`autoresearch.scoring.stage_evaluator`), so a commit
+    elsewhere in the repository (a planter file, ``lab.yaml``) never changes the evaluator version (D-185). The two configuration commits are the
+    heads of the private repository and of the site file's repository.
     """
     heads = {
         name: lab_git(folder, "rev-parse", "HEAD")
@@ -3844,7 +3872,10 @@ def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:
     return {
         "evaluator": {
             "working_commit": lab.project.working_evaluator.commit,
-            "private_commit": heads["lab_yaml"],
+            "private_commit": lab_git(
+                private, "log", "-1", "--format=%H", "--", "evaluator"
+            )
+            or None,
             "case_set": lab.project.case_set,
         },
         "config_commits": heads,

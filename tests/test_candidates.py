@@ -187,7 +187,9 @@ def test_a_nomination_reaches_accepted_or_rejected_and_writes_one_acceptance_dec
     assert decision.by == "lab_manager" and decision.target == got.id
     assert decision.value["verdict"] == expected
     assert decision.value["rounded_full_score"] == got.rounded_full_score
-    assert got.test == "welch" and got.rule_commit == "b" * 40 and got.evaluated_at
+    assert (
+        got.test == "welch" and got.rule_commit == "c" * 40
+    )  # the head of the private repository (lab.yaml), not its evaluator's version (D-185) and got.evaluated_at
     assert lab.sub.reservations[got.id]["released"]  # the slots are free again
     assert not lab.sub.holding(got.id)
     # the leaderboard shows the released verdict

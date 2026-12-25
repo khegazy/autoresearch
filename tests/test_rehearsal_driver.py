@@ -1270,6 +1270,24 @@ def test_planted_failures_stops_when_the_run_was_not_made_with_its_cases_overrid
     ]
 
 
+def test_a_later_planted_passed_supersedes_the_failure_of_the_same_run_and_an_earlier_one_does_not(
+    prepared2,
+):
+    """D-185: a failure that found no score is checked again; the pass of that run comes after it."""
+    ctx = prepared2.ctx
+    plant_wiring(ctx)
+    prepared2.event(
+        "planted.failed", "L-000001", hidden=True, **PLANTED_CASES[5][0]
+    )  # no score: stops the stage
+    assert len(rr.planted_failures(ctx)) == 1
+    prepared2.event("planted.passed", "L-000001", hidden=True)
+    assert rr.planted_failures(ctx) == []
+    prepared2.event(
+        "planted.failed", "L-000001", hidden=True, **PLANTED_CASES[5][0]
+    )  # a failure after the pass is not superseded
+    assert len(rr.planted_failures(ctx)) == 1
+
+
 def test_planted_failures_stops_when_the_steps_are_the_test_labs_own(prepared2):
     ctx = prepared2.ctx
     plant_wiring(ctx)

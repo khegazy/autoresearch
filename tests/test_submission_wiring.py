@@ -170,6 +170,7 @@ def git(repo, *args):
 def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_hashes_of_public_data(
     tmp_path,
 ):
+    """``private_commit`` is the last commit that touched ``evaluator/``, not the head: a commit elsewhere keeps it, a commit in ``evaluator/`` moves it (D-185)."""
     private, sites, data = tmp_path / "private", tmp_path / "sites", tmp_path / "data"
     for repo in (private, sites):
         repo.mkdir()
@@ -177,6 +178,15 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
         (repo / "f").write_text(repo.name)
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "x")
+    (private / "evaluator").mkdir()
+    (private / "evaluator" / "full_eval.py").write_text("v1\n")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "evaluator")
+    evaluator_commit = git(private, "rev-parse", "HEAD")
+    (private / "methods").mkdir()
+    (private / "methods" / "planted.yaml").write_text("{}\n")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "a planter file")
     (data / "sub").mkdir(parents=True)
     (data / "a.npy").write_bytes(b"aaa")
     (data / "sub" / "b.npy").write_bytes(b"bbb")
@@ -193,9 +203,14 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
     }
     assert found["evaluator"] == {
         "working_commit": "a" * 40,
-        "private_commit": git(private, "rev-parse", "HEAD"),
+        "private_commit": evaluator_commit,
         "case_set": "sel-v1",
     }
+    assert evaluator_commit != git(private, "rev-parse", "HEAD")
+    (private / "evaluator" / "full_eval.py").write_text("v2\n")
+    git(private, "commit", "-qam", "evaluator again")
+    moved = provenance(lab, private, sites / "test.yaml")["evaluator"]["private_commit"]
+    assert moved == git(private, "rev-parse", "HEAD") != evaluator_commit
     assert found["data_sha256"] == {
         str(data / "a.npy"): hashlib.sha256(b"aaa").hexdigest(),
         str(data / "sub" / "b.npy"): hashlib.sha256(b"bbb").hexdigest(),
