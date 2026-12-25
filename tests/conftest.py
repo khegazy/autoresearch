@@ -39,6 +39,7 @@ from helpers import (
     build_lab,
     child_subreaper,
     descendants,
+    reap_orphan_zombies,
     write_fake,
 )
 
@@ -95,9 +96,8 @@ def no_process_outlives_the_tests():
     ends its own fakes after each test, so what is left here is a test's helper that nothing ended. Python's own helper
     processes of this worker (``INFRASTRUCTURE``) are not a test's, and only a process found here is killed.
 
-    Adopted orphans that end stay zombies until the worker ends, which is harmless where "alive" means "not a zombie"
-    (``lab_manager.process_start``, ``helpers.gone``, ``tests/fakes/process_alive.py``); the worker never waits for them, so
-    no ``subprocess.Popen`` of a test can lose its exit status to it.
+    Adopted orphans that end are reaped after each test (:func:`reap_adopted_zombies`): left as zombies until the worker
+    ended, they reached thousands in a full run, and a shared login node's staff asked for them to stop (25 Dec 2026).
     """
     if not LINUX:
         yield
@@ -115,6 +115,14 @@ def no_process_outlives_the_tests():
                 os.kill(pid, signal.SIGKILL)
         time.sleep(0.1)
     assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left.items())  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def reap_adopted_zombies():
+    """After each test, reap the adopted orphans that have ended (:func:`helpers.reap_orphan_zombies`)."""
+    yield
+    if LINUX:
+        reap_orphan_zombies()
 
 
 @pytest.fixture(autouse=True)
