@@ -187,7 +187,7 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
    a trial before the postdoc has answered: call `request_postdoc` with reason `overlap`, and say whether you stay,
    change course or join.
 4. **Acknowledge summaries.** A closing report that the professor approved and whose tags touch your problems
-   or methods is a completion summary. Read it in the notebook and call `acknowledge_summary` with `affects_me` or
+   or methods is a completion summary. Read it in the notebook (the refusal names its path; it may be a report of another problem) and call `acknowledge_summary` with `affects_me` or
    `no_effect`. The lab refuses your next `post_intent` while one is not acknowledged.
 5. **Tag your closing report.** If you answered `addresses` or `informs` about another problem, the `tags` of your
    `close` report must name that problem, so that its students and the postdoc hear of the result.
