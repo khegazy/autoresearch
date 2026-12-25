@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from helpers import FAKES, LINUX, descendants, gone
+from helpers import FAKES, LINUX, descendants, gone, reap_orphan_zombies, wait_for
 
 pytestmark = pytest.mark.skipif(
     not LINUX, reason="needs Linux (child subreaper, /proc)"
@@ -63,3 +63,14 @@ def test_a_child_of_the_worker_keeps_its_exit_status_while_other_threads_are_bus
         stop.set()
         for hog in hogs:
             hog.join()
+
+
+def test_an_adopted_orphan_that_ended_is_reaped_but_a_popen_child_keeps_its_exit_status():
+    """Adopted zombies are reaped after each test (25 Dec 2026: they reached thousands in a full run on a login node), and a
+    child that a live ``Popen`` owns is left to it, so its exit status is not lost."""
+    pid = orphan(0)
+    owned = subprocess.Popen(["sh", "-c", "exit 3"])
+    wait_for(lambda: descendants().get(pid, ("Z",))[0] == "Z" and descendants().get(owned.pid, ("",))[0] == "Z", "both to end")  # fmt: skip
+    assert reap_orphan_zombies() >= 1
+    assert pid not in descendants() and owned.pid in descendants()
+    assert owned.wait(timeout=10) == 3
