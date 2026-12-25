@@ -56,7 +56,7 @@ def test_an_hw_scoring_applies_the_patch_to_the_working_commit_the_owner_approve
     )
     (job,) = lab.sub.what_if_jobs("HW")
     path = lab.sub.state_dir / "what_if" / job.id / f"{job.trials[0]}.request.json"
-    deadline = time.time() + 10
+    deadline = time.time() + 30
     while not path.exists() and time.time() < deadline:
         time.sleep(0.05)
     assert json.loads(path.read_text())["commit"] == approved

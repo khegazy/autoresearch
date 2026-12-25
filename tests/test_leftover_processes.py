@@ -40,7 +40,7 @@ def test_an_adopted_zombie_counts_as_ended_for_the_lab_the_helpers_and_the_fakes
     pid = orphan(62)
     assert fakes.alive(pid) and not gone(pid)
     os.kill(pid, signal.SIGKILL)
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 30
     while descendants()[pid][0] != "Z" and time.monotonic() < deadline:
         time.sleep(0.02)
     assert descendants()[pid][0] == "Z" and gone(pid) and not fakes.alive(pid)

@@ -511,7 +511,7 @@ def test_the_server_gets_a_built_environment(lab, monkeypatch):
         )  # added by the fake's Python itself (PEP 538), not by the lab manager
     finally:
         server.terminate()
-        server.wait(10)
+        server.wait(30)
     assert env == {
         "PATH": "/usr/bin:/bin", "HOME": str(lab.scratch / "servers" / "thelab"),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -534,7 +534,7 @@ def test_a_server_is_reachable_on_its_socket_only(lab):
         assert httpx.Client(transport=httpx.HTTPTransport(uds=str(lab.sockets / "thelab.sock")), base_url="http://t").get("/openapi.json").status_code == 401  # fmt: skip
     finally:
         server.terminate()
-        server.wait(10)
+        server.wait(30)
 
 
 def test_a_leftover_socket_file_is_replaced(lab):
@@ -543,7 +543,7 @@ def test_a_leftover_socket_file_is_replaced(lab):
         leftover.bind(str(stale))  # nothing listens: a file left by a killed server
     server = start_server(*server_args(lab))
     server.terminate()
-    server.wait(10)
+    server.wait(30)
 
 
 def test_a_socket_that_something_listens_on_is_refused(lab):
@@ -1358,7 +1358,9 @@ def test_a_command_sent_while_serve_starts_waits_for_its_socket_then_says_why(
         LockHeld, match=r"pid 4242\) has not opened .*control.sock after 1 s"
     ):
         lab_manager.send_command(tmp_path, "resume", {})
-    assert 1.0 <= time.monotonic() - started < 5.0
+    assert (
+        1.0 <= time.monotonic() - started < 60.0
+    )  # the wait is 1 s; the bug waits the default 300 s
 
 
 def test_the_owner_pauses_resumes_and_replaces_through_the_control_socket(lab, capsys):

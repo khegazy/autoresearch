@@ -536,7 +536,9 @@ def test_wait_wakes_for_a_message_to_the_proxys_identity_and_not_for_a_spoofed_o
     assert result["honest"][0] == 200 and result["honest"][1]["event"] == "message", (
         result
     )
-    assert time.monotonic() - started < 10
+    assert (
+        time.monotonic() - started < 15
+    )  # a wake that does not come ends at the wait's own 20 s timeout
 
 
 def test_the_messages_websocket_carries_the_proxys_identity(real, agents):

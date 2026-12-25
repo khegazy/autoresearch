@@ -913,7 +913,11 @@ def test_the_date_in_a_backups_name_is_the_date_in_the_configured_zone(
                 stop,
             )
         )
-        await asyncio.sleep(0.5)
+        await asyncio.to_thread(
+            wait_for,
+            lambda: list_backups(backups / zone.replace("/", "_")),
+            "the backup",
+        )
         stop.set()
         await task
 
@@ -932,10 +936,10 @@ def test_the_loop_backs_up_when_due_then_waits_and_stops_when_told(roots, backup
                 roots, backups, BackupConfig(time="00:00", timezone="UTC"), stop
             )
         )
-        await asyncio.sleep(0.5)
+        await asyncio.to_thread(wait_for, lambda: list_backups(backups), "the backup")
         assert not task.done()
         stop.set()
-        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, 30)
 
     asyncio.run(go())
     (date,) = list_backups(backups)
@@ -959,14 +963,20 @@ def test_a_failing_backup_is_logged_and_does_not_end_the_loop(
                 roots, backups, BackupConfig(time="00:00", timezone="UTC"), stop
             )
         )
-        await asyncio.sleep(0.4)
+        await asyncio.to_thread(
+            wait_for,
+            lambda: "backup failed" in caplog.text,
+            "the first attempt to fail",
+        )
         assert not task.done()
         roots["hidden"].with_name("moved").rename(
             roots["hidden"]
         )  # the trouble goes away
-        await asyncio.sleep(0.4)
+        await asyncio.to_thread(
+            wait_for, lambda: list_backups(backups), "the retry to succeed"
+        )
         stop.set()
-        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, 30)
 
     with caplog.at_level(logging.ERROR):
         asyncio.run(go())
@@ -1108,7 +1118,7 @@ def test_a_lock_claim_waits_for_a_restore_in_progress(labbed, monkeypatch):
 
     monkeypatch.setattr(lab_manager, "restore", slow)
     restore_lab(labbed.private, "2026-12-13", ["visible/messages.json"])
-    seen["claimer"].join(5)
+    seen["claimer"].join(30)
     assert seen["blocked"] and seen["record"]["pid"] == os.getpid()
 
 
@@ -1178,7 +1188,7 @@ def test_serve_backs_up_when_due_and_restore_waits_for_it_to_stop(lab):
     with pytest.raises(LockHeld, match="restore needs the lab stopped"):
         restore_lab(lab.private, date)
     stop_serve(lab)
-    process.wait(10)
+    process.wait(30)
     assert restore_lab(lab.private, date)["completed"]
 
 
@@ -1268,12 +1278,18 @@ def test_the_backup_loop_survives_an_error_outside_the_copy(
                 roots, backups, BackupConfig(time="00:00", timezone="UTC"), stop
             )
         )
-        await asyncio.sleep(0.4)
+        await asyncio.to_thread(
+            wait_for,
+            lambda: "backup failed" in caplog.text,
+            "the first attempt to fail",
+        )
         done = task.done()
         backups.chmod(0o700)  # the trouble goes away
-        await asyncio.sleep(0.4)
+        await asyncio.to_thread(
+            wait_for, lambda: list_backups(backups), "the retry to succeed"
+        )
         stop.set()
-        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, 30)
         return done
 
     try:
@@ -1301,9 +1317,9 @@ def test_a_serve_started_during_a_long_restore_gives_up_instead_of_starting_afte
         fcntl.flock(restoring, fcntl.LOCK_EX)
         claimer = threading.Thread(target=claim, daemon=True)
         claimer.start()
-        claimer.join(5)
+        claimer.join(30)
         gave_up = not claimer.is_alive()
-    claimer.join(5)
+    claimer.join(30)
     assert gave_up and "restore" in seen.get("refused", "")
     # A short hold (a racing start's claim) is waited out.
     with (labbed.state / "serve.lock.claim").open("a") as racing:
@@ -1311,5 +1327,5 @@ def test_a_serve_started_during_a_long_restore_gives_up_instead_of_starting_afte
         claimer = threading.Thread(target=claim, daemon=True)
         claimer.start()
         claimer.join(0.2)
-    claimer.join(5)
+    claimer.join(30)
     assert seen["record"]["pid"] == os.getpid()

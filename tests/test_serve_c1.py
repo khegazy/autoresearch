@@ -278,7 +278,11 @@ def test_a_failed_backup_is_an_event(lab, monkeypatch):
         task = asyncio.create_task(
             run_backups({}, lab.root / "b", BackupConfig(time=dt.time(0, 0)), stop, log)
         )
-        await asyncio.sleep(0.3)
+        await asyncio.to_thread(
+            wait_for,
+            lambda: log.path.exists() and "backup.failed" in log.path.read_text(),
+            "the failed backup's event",
+        )
         stop.set()
         await task
 
@@ -399,10 +403,12 @@ def test_a_digest_is_written_at_digest_time_with_no_hidden_fact(tmp_path, monkey
                 lab.sub, lab.tools.candidates, config, lock, stop, lambda: now["t"]
             )
         )
-        await asyncio.sleep(0.5)
-        first = sorted((lab.sub.notebook / "digests").glob("D-*.md"))
+        digests = lambda: sorted((lab.sub.notebook / "digests").glob("D-*.md"))  # noqa: E731
+        first = await asyncio.to_thread(wait_for, digests, "the first digest")
         now["t"] = dt.datetime(2026, 12, 15, 7, 1, tzinfo=zone)
-        await asyncio.sleep(0.5)
+        await asyncio.to_thread(
+            wait_for, lambda: len(digests()) == 2, "the second digest"
+        )
         stop.set()
         await task
         return first

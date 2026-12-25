@@ -60,8 +60,6 @@ os.execve(cmd[0], cmd, env)
 
 FAKE_PODMAN = f"""#!{sys.executable}
 import json, os, signal, sys, time
-sys.path.insert(0, {str(REPO)!r})
-from autoresearch import trial
 log, argv = "@LOG@", sys.argv[1:]
 with open(f"{{log}}/podman_{{time.time_ns()}}.json", "w") as f:
     json.dump({{"argv": argv, "env": sorted(os.environ), "cuda": os.environ.get("CUDA_VISIBLE_DEVICES")}}, f)
@@ -71,6 +69,8 @@ if argv[0] == "kill":  # the "container" is the process that runs the launcher
     except (FileNotFoundError, ProcessLookupError):
         sys.exit(125)  # podman: no such container
     sys.exit(0)
+sys.path.insert(0, {str(REPO)!r})  # imported only after the kill branch: the supervisor gives a kill poll_s, which a slow runner can use up importing it
+from autoresearch import trial
 mounts, it = {{}}, iter(argv)
 for a in it:
     if a == "-v":
@@ -593,7 +593,7 @@ def test_cancelling_a_running_trial_kills_its_container_and_not_its_siblings(
     )
     results = {}
     threads = [
-        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2)))
+        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=1.0)))
         for f in (sleeper, sibling)
     ]  # fmt: skip
     for t in threads:
@@ -636,27 +636,33 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
     monkeypatch.setattr(
         trial, "HOST_PATH", f"{lab['code'].parent / 'bin'}:/usr/bin:/bin"
     )
-    (lab["log"] / "start_delay").write_text("1.0")
+    (lab["log"] / "start_delay").write_text(
+        "3.0"
+    )  # several 1 s checks pass before the container exists
     folder = make_trial(lab, overrides={"sleep": 30})
     result = {}
     thread = threading.Thread(
         target=lambda: result.setdefault(
             "code",
             trial.run_step(
-                lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2
+                lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=1.0
             ),
         )
     )
     thread.start()
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     while not (folder / "started").exists() and time.monotonic() < deadline:
         time.sleep(0.01)
-    (folder / "cancel").touch()  # before the container exists (it starts after 1 s)
+    (folder / "cancel").touch()  # before the container exists (it starts after 3 s)
     thread.join(timeout=20)
     assert not thread.is_alive(), "the supervisor did not stop the late container"
     containers = list(lab["log"].glob("container_T-000001-*"))
     assert len(containers) == 1  # the container did start, after the cancel
     assert not alive(int(containers[0].read_text()))
+    kills = [c for p in lab["log"].glob("podman_*.json") if (c := json.loads(p.read_text()))["argv"][0] == "kill"]  # fmt: skip
+    assert (
+        len(kills) >= 2
+    )  # the first kill found no container; the supervisor kept killing
     assert result["code"] == -9
     assert json.loads((folder / "exit").read_text())["exit_code"] == -9
 
@@ -664,7 +670,9 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
 # --- limits on a running trial: logs, out/ -------------------------------------------------
 
 
-def supervise(lab, folders, monkeypatch, poll_s=0.2):
+def supervise(
+    lab, folders, monkeypatch, poll_s=1.0
+):  # a kill must finish within poll_s: 1 s is clear of a slow runner
     """Run :func:`trial.run_step` for each folder in a thread of its own; return ``{trial id: exit code}``."""
     monkeypatch.setattr(
         trial, "HOST_PATH", f"{lab['code'].parent / 'bin'}:/usr/bin:/bin"
@@ -833,8 +841,8 @@ def test_the_supervisor_finishes_when_a_leftover_process_still_holds_the_pipes(
     try:
         assert supervise(lab, [folder], monkeypatch, poll_s=0.5) == {"T-000001": 0}
         assert (
-            time.monotonic() - begin < 10
-        )  # the join is bounded by poll_s, not by the container
+            time.monotonic() - begin < 20
+        )  # the join is bounded by poll_s, not by the container (sleeps 30 s: the bug waits for it)
         assert json.loads((folder / "exit").read_text())["exit_code"] == 0
     finally:
         for pid_file in lab["log"].glob("container_T-000001-*"):
@@ -1246,7 +1254,7 @@ def test_a_trial_that_ends_by_itself_after_a_limit_was_passed_is_not_recorded_as
     )
 
     def measure_as_the_trial_ends(root, *args):
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 30
         while (
             list(lab["log"].glob("pid_*")) or not list(lab["log"].glob("container_*"))
         ) and time.monotonic() < deadline:
@@ -1317,19 +1325,23 @@ def test_a_podman_kill_that_hangs_is_given_up_and_tried_again_at_the_next_check(
     slow = lab["code"].parent / "slow"
     slow.mkdir()
     (slow / "podman-hpc").write_text(
-        f'#!/bin/sh\nif [ "$1" = kill ] && [ ! -e {slow}/seen ]; then touch {slow}/seen; sleep 5 & echo $! > {slow}/sleeper; wait; fi\nexec {real} "$@"\n'
+        f'#!/bin/sh\nif [ "$1" = kill ] && [ ! -e {slow}/seen ]; then touch {slow}/seen; sleep 30 & echo $! > {slow}/sleeper; wait; fi\nexec {real} "$@"\n'
     )  # the first kill hangs (in a child that holds the pipes, if there are any)
     (slow / "podman-hpc").chmod(0o755)
     folder = make_trial(lab, overrides={"sleep": 60})
     monkeypatch.setattr(trial, "HOST_PATH", f"{slow}:/usr/bin:/bin")
-    thread = threading.Thread(target=lambda: trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2))  # fmt: skip
+    # poll_s is 2 s: the first kill hangs and costs one poll; the retry must finish within one, even on a slow runner
+    thread = threading.Thread(target=lambda: trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=2.0))  # fmt: skip
     thread.start()
     while not (folder / "out" / "sleeping").exists():
         time.sleep(0.01)
     (folder / "cancel").touch()
     began = time.monotonic()
     thread.join(timeout=30)
-    assert not thread.is_alive() and time.monotonic() - began < 3
+    assert not thread.is_alive()
+    assert (
+        time.monotonic() - began < 15
+    )  # the hung kill sleeps 30 s and the bug waits for it; the poll is 2 s
     assert "took more than" in capfd.readouterr().err
     with contextlib.suppress(
         ProcessLookupError

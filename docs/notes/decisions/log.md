@@ -3535,6 +3535,23 @@ Reviewed adversarially (1 high, 2 medium and 2 low findings; all fixed). *Open:*
 orphaned `rread` children only by parent pid 1, which a host whose orphans go to a subreaper (a systemd user session)
 would miss. *Reverse if:* a CI runner that refuses `prctl` or hides `/proc`; then run the check only where `prctl` succeeds.
 
+**D-165. Timing bounds in the tests clear a slow runner, and a slow-runner check before pull requests that touch
+them (the lead, 24 Dec 2026; timing audit).** *What:* every wall-clock bound in `tests/` was audited (about 70 sites in
+27 files). An assertion bound is now well above the normal time on a slow, shared runner and below the time the bug it
+guards would take, with a comment giving both; a wait for something that must happen is 30 s through `wait_for`; a
+fixed sleep that waited for a result now waits on the result. `scripts/test_slow_runner.sh` runs pytest pinned with
+`taskset` to 4 cpus with 8 workers (the full suite takes about 32 minutes there; pass test files to run a subset). On
+main the pinned full run found no failure; a harsher run (2 cpus, 8 workers, the 35 timing-sensitive files) found one:
+the fake `podman-hpc` in `tests/test_trial.py` imported `autoresearch.trial` before it handled `kill`, and the
+supervisor allows a kill only `poll_s` (0.2 s in the cancel tests), so every cancel test could time out on a slow
+runner. The fake now handles `kill` first and the cancel tests use `poll_s` of 1 s (the `supervise` test helper's default; the lab's `CANCEL_POLL_S` is 30 s). The lease test of the
+D-160 driver used a 0.3 s lease and failed on any stall longer than that; it uses 2 s. The full pinned run and the harsh run both passed after the audit changes (made before the lease change, which passed on its own).
+*Why:* four CI-only timing failures on recent pull requests (among them #56 and #59) each cost a 25-minute CI round, and none showed on a
+quiet login node. *Left unchanged:* the hook bound of 14 s against the hook's own 10 s deadline (`tests/test_hooks.py`),
+since a wider bound would stop guarding the 15 s the spec allows; lower bounds and sleeps before "nothing must happen"
+assertions, which slowness cannot break. The edits to `tests/the_lab_api/test_slurm_patches.py` first broke the CI job of the patched the_lab.api (they imported `tests/helpers.py`, which that Python cannot import) and were then run locally with that install's Python (`CLAUDE.md`). *Reverse if:* the pinned check misses CI failures again; then measure the GitHub
+runner's load and pin to match it.
+
 **D-166. The Phase 2 acceptance run on the live test lab is checked by two read-only driver stages scoped by a
 baseline (the lead, 24 Dec 2026; live acceptance tooling).** *What:* the rehearsal driver (`tests/rehearsal/run.py`)
 was rehearsal-only: `prepare` rewrites settings, its lease ends the lab after three hours, and `phase2` waits for the

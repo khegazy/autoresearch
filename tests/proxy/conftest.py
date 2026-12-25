@@ -194,7 +194,7 @@ class Harness:
 
         asyncio.run_coroutine_threadsafe(finish(), self.loop).result(30)
         self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join(10)
+        self.thread.join(30)
         self.loop.close()
 
 
@@ -309,7 +309,7 @@ class FakeUpstream:
             self.task.result(timeout=30)
         finally:
             self.loop.call_soon_threadsafe(self.loop.stop)
-            self.thread.join(10)
+            self.thread.join(30)
         self.loop.close()
 
 

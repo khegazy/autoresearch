@@ -346,7 +346,10 @@ def test_the_retirement_waits_in_a_worker_thread_not_in_the_cycle_and_is_begun_o
     )
     started = time.monotonic()
     futures = rig.control.retire()
-    assert len(futures) == 1 and time.monotonic() - started < 5
+    assert len(futures) == 1
+    assert (
+        time.monotonic() - started < 30
+    )  # the bug waits for wind_down, which holds out 60 s
     assert held.wait(30) and rig.control.retire() == []  # under way: not begun again
     release.set()
     wait(futures, timeout=60)
