@@ -209,6 +209,25 @@ def test_a_start_is_refused_for_a_pinned_commit_that_neither_the_clone_nor_origi
     assert not (lab.state / "serve.lock").exists() and not (lab.scratch / "servers" / "thelab").exists()  # fmt: skip
 
 
+@pytest.mark.parametrize("kind", ["missing path", "ext transport"])
+def test_an_origin_that_cannot_be_fetched_refuses_the_start_and_runs_no_command(
+    lab, tmp_path, kind
+):
+    pinned_lab(lab, tmp_path, "d" * 40)
+    marker = tmp_path / "ran"
+    url = (
+        str(tmp_path / "gone")
+        if kind == "missing path"
+        else f"ext::sh -c touch% {marker}"
+    )
+    git(lab.scratch / "project", "remote", "set-url", "origin", url)
+    sockets, _ = choose_sockets(None, lab.holder)
+    with pytest.raises(ValueError) as refused:
+        asyncio.run(lab_manager.serve(lab.private, sockets))
+    assert "fetching its origin failed" in str(refused.value) and f"(its origin: {url})" in str(refused.value)  # fmt: skip
+    assert not marker.exists() and not (lab.state / "serve.lock").exists()
+
+
 def test_a_reload_cannot_change_the_working_evaluator(lab):
     lab.write_config()
     full = {

@@ -391,13 +391,14 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
     The only such commit is ``project.working_evaluator.commit`` (:func:`~autoresearch.scoring.stage_evaluator` runs ``git archive`` of it
     in the clone, and a what-if job takes its ``working_commit`` from the same setting). The clone is made once, so a commit pinned after it was made is
     missing and every visible trial then fails as ``lab_io`` ("not a tree object", 25 Dec 2026). With ``fetch`` (``serve``'s start) a missing commit
-    is fetched once from the clone's ``origin`` (any transport but ``ext::``, as :func:`make_lab_folders` clones it); without it (the
-    self-check) nothing is changed.
+    is fetched once from the clone's ``origin`` (any transport but ``ext::``, as :func:`make_lab_folders` clones it; an unreachable origin is also a
+    refusal); without it (the self-check) nothing is changed.
 
     Raises
     ------
     ValueError
-        If the commit is still missing; the message names the setting, the commit and the clone, for the owner.
+        If the commit is still missing; the message names the setting, the commit, the clone and the clone's origin URL (the one it was made from, which
+        is not necessarily the current ``project.repo``), for the owner.
     """
     commit = settings.project.working_evaluator.commit
 
@@ -409,14 +410,29 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
         return None
 
     problem = missing()
+    origin = lab_git(
+        clone, "config", "--default", "none", "remote.origin.url"
+    )  # where the clone came from, not necessarily the current project.repo
+    where = f"project.working_evaluator.commit {commit} is not in the lab's clone {clone} (its origin: {origin})"
     if problem and fetch:
         try:
             lab_git(clone, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin")  # fmt: skip
-        except RuntimeError as error:
-            raise ValueError(f"project.working_evaluator.commit {commit} is not in the lab's clone {clone}, and fetching its origin failed: {error}") from error  # fmt: skip
+        except (
+            RuntimeError,
+            subprocess.TimeoutExpired,
+        ) as error:  # an origin that cannot be reached, or does not answer
+            raise ValueError(
+                f"{where}, and fetching its origin failed: {error}"
+            ) from error
         problem = missing()
+    if problem and fetch:
+        raise ValueError(
+            f"{where}, nor in its origin: pin a commit that is on the project's main branch ({problem})"
+        )
     if problem:
-        raise ValueError(f"project.working_evaluator.commit {commit} is not in the lab's clone {clone}" + (" nor in its origin: pin a commit that is on the project's main branch" if fetch else "; start the lab (it fetches from origin) or fetch it into the clone") + f" ({problem})")  # fmt: skip
+        raise ValueError(
+            f"{where}; start the lab (it fetches from origin) or fetch it into the clone ({problem})"
+        )
 
 
 # ------------------------------------------------------------------------------ lock record

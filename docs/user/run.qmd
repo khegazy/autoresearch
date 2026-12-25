@@ -54,7 +54,8 @@ postdoc and the students and starts them.
    only in the lab manager's log.
    One such check: the commit in `project.working_evaluator.commit` must be in the lab's own clone of the project. If
    the clone lacks it, the lab manager fetches it from the clone's origin once; if it is still missing, the start is
-   refused and the log names the setting and the commit (push the commit to the project's main branch, then start again).
+   refused and the log names the setting, the commit and the clone's origin (the repository the clone was made from, which is not
+   necessarily the current `project.repo`). Push the commit to the project's main branch, then start again.
 4. On a new lab the first start makes the postdoc and the number of students in `students.count` and starts them.
    You do not run `resume`. After a `stop`, `start` alone does not bring the agents back ([step 9](#restart)).
 5. An agent waits to start while free memory on the node is below `lab_manager.admission_min_free_gib` (4 GiB).

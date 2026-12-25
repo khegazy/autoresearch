@@ -9,7 +9,6 @@ environment (marker ``the_lab_api``) at the end.
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -19,7 +18,7 @@ from autoresearch.backup import MANIFEST, backup, backup_roots
 from autoresearch.lab_manager import main
 from autoresearch.selfcheck import self_check
 
-from helpers import GIT_IDENTITY, SUBMISSION_LAB, write_case_set
+from helpers import SUBMISSION_LAB, pin_project, write_case_set
 
 PYTHON = (
     Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
@@ -59,20 +58,9 @@ def ready(lab, tmp_path):
 def phase2(ready):
     """``ready`` with a phase 2 ``lab.yaml`` (the settings of ``SUBMISSION_LAB``), a complete made-up case set of two cases and a methods file of two methods, one on each case."""
     config = yaml.safe_load((ready.private / "lab.yaml").read_text())
-    repo, env = (
-        ready.scratch / "project",
-        {**os.environ, **GIT_IDENTITY},
-    )  # a clone that holds the commit the settings pin
-    for args in (
-        ["init", "-q", "-b", "main"],
-        ["add", "-A"],
-        ["commit", "-q", "-m", "base"],
-    ):
-        subprocess.run(["git", "-C", repo, *args], check=True, env=env)
-    ready.pinned = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True, text=True, env=env).stdout.strip()  # fmt: skip
-    pin = {"project": {**SUBMISSION_LAB["project"], "working_evaluator": {**SUBMISSION_LAB["project"]["working_evaluator"], "commit": ready.pinned}}}  # fmt: skip
-    config |= {**SUBMISSION_LAB, **pin, "lab": {**config["lab"], "phase": 2}}
+    config |= {**SUBMISSION_LAB, "lab": {**config["lab"], "phase": 2}}
     (ready.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    pin_project(ready)  # a clone that holds the commit the settings pin
     ready.cases = ready.private / "hidden" / SUBMISSION_LAB["project"]["case_set"]
     write_case_set(ready, {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}})
     ready.methods = ready.private / "methods" / "planted.yaml"

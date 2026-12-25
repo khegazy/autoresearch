@@ -219,10 +219,12 @@ def self_check(
                 case_set = settings[0].project.case_set
                 step(
                     "the scoring commits are in the lab's clone",
-                    lambda: check_scoring_commits(
-                        lab.paths.scratch / "project", settings[0], fetch=False
-                    )
-                    or "project.working_evaluator.commit is in the clone",
+                    lambda: (
+                        check_scoring_commits(
+                            lab.paths.scratch / "project", settings[0], fetch=False
+                        )
+                        or "project.working_evaluator.commit is in the clone"
+                    ),
                 )
                 step(
                     "the hidden case set is complete",
