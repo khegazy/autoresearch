@@ -93,6 +93,7 @@ from autoresearch.sessions import (
 )
 from autoresearch.show import show, slack_payload
 from autoresearch.submission import (
+    SETTLED_FROM_2,
     CheckersConfig,
     DigestConfig,
     Settings,
@@ -128,7 +129,7 @@ BASELINE_KEYS = {
     "stopped",
     "runs",
     "records",
-}  # what :func:`take_baseline` writes (and ``at``)
+}  # what :func:`take_baseline` writes (and ``at``; ``live_prepare`` adds ``planter``, which a baseline may lack: :attr:`Ctx.planter`)
 RECORD_KINDS = (
     Approach,
     Report,
@@ -140,7 +141,7 @@ RECORD_KINDS = (
 )  # the notebook records that the rows of ``phase2_rows`` read
 STUDENTS = CAST[1:3]  # the two students whose first trials start the planter's items
 PLANTER_SLOT = "student3"  # Phase 2's third student's slot, which may be scripted with a private scenario (D-147)
-PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the scripted scenario's key (``agent.scenario_of``), so the journal, the go files and the ``FAILED`` file are the folder of this id only; a successor idles
+PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the rehearsal's planter and the key of the scenario files; the scripted scenario is keyed on the id that runs it (``agent.scenario_of``), so the journal, the go files and the ``FAILED`` file are the folder of this id only; a successor idles. The live lab's is :attr:`Ctx.planter`
 AGENT_COMMAND = [
     "/usr/bin/python3",
     "-I",
@@ -220,6 +221,11 @@ class Ctx:
     baseline: dict | None = (
         None  # live-check: ``driver/baseline.json`` (:func:`take_baseline`): what the live lab held before the run; the helpers below leave it out. None: the rehearsal, whose lab is new
     )
+
+    @property
+    def planter(self) -> str:
+        """The id of the scripted planter: the one ``live-prepare`` recorded in the baseline (a baseline without ``planter``, or with a null one, is :data:`PLANTER`), :data:`PLANTER` in the rehearsal."""
+        return (self.baseline or {}).get("planter") or PLANTER
 
     @property
     def cast(self) -> tuple[str, ...]:
@@ -413,6 +419,19 @@ def agents(ctx: Ctx) -> dict[str, dict]:
         p.parent.name: json.loads(p.read_text())
         for p in sorted((ctx.state / "agents").glob("*/resume.json"))
     }
+
+
+def generation(agent: str) -> int:
+    """The generation of a student id that :func:`slot_of` accepts (``student3-g2`` is 2)."""
+    return int(agent.rsplit("-g", 1)[1])
+
+
+def can_run(record: dict) -> bool:
+    """Will the lab run this agent? The rule of ``Sessions.resume_all`` (``should_run``, without its checker clause): ``running``, or ``stopped`` as ``created`` or ``start_failed``."""
+    return record["state"] == "running" or (
+        record["state"] == "stopped"
+        and record["stop_reason"] in ("created", "start_failed")
+    )
 
 
 def slot_of(agent: object) -> str | None:
@@ -1163,7 +1182,12 @@ def planted_failures(ctx: Ctx) -> list[str]:
     only if the reason is ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and the
     planted run's recorded overrides begin with its case's overrides (``hidden/<case_set>/cases.yaml``) followed by its method's
     (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
-    a run on the wrong case could also score better than expected. Nothing of the event's data (method, score, bounds) or of the files is
+    a run on the wrong case could also score better than expected. A ``not_ended`` event (a problem released before its planted runs ended,
+    spec Sec. 5.5.5 item 4, which releases at the fixed time on purpose so that no planted run shows in it) is tolerated once every planted run
+    of its problem was checked (a state of ``SETTLED_FROM_2``, which ``Submission.check_planted`` checks: ``finished`` is not enough, since a run the
+    scorer never reaches is never checked); a wrong result then gets its own ``planted.failed``. Planted runs are read past the baseline, since one
+    made before it can be released after it. Until then it
+    stops the stage, so a planted run that never ends is not missed (D-171). Nothing of the event's data (method, score, bounds) or of the files is
     returned: only the rule. A file that cannot be read raises :class:`StageError` with the kind of the fault (the exception's ``kind``,
     which holds no method or case name but may name the case-set folder, which is not hidden, or its class), never its text, which may quote a method, a case or a line of the file; no other read here
     can raise a text that holds hidden material (the events, the run records and ``lab.yaml`` raise only their key or position).
@@ -1175,6 +1199,8 @@ def planted_failures(ctx: Ctx) -> list[str]:
     except Exception as error:
         raise StageError(f"planted.yaml or the case set cannot be read: {getattr(error, 'kind', type(error).__name__)}") from None  # fmt: skip
     made = {run["trial"]: run.get("overrides", []) for run in runs(ctx)}
+    last = trial_last(ctx)
+    planted = [json.loads(p.read_text()) for p in sorted((ctx.state / "runs").glob("L-*/run.json"))] if failed else []  # every planted run, the baseline's too  # fmt: skip
     rules = []
     for event in failed:
         data = event["data"]
@@ -1185,7 +1211,9 @@ def planted_failures(ctx: Ctx) -> list[str]:
             else None
         )
         rule = (
-            "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
+            ("a planted run of the problem has not been checked yet" if not (mine := [r["trial"] for r in planted if r.get("kind") == "planted" and r.get("problem") == event["subject"]]) or any(last.get(trial, {}).get("state") not in SETTLED_FROM_2 for trial in mine) else None)
+            if data.get("reason") == "not_ended"
+            else "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
             else "no method matched the run" if data.get("method") is None
             else "the run has no finite score" if not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score)
             else "the steps are the test lab's own, so the bounds apply" if steps(ctx.private) == steps(ctx.source)
@@ -1240,7 +1268,7 @@ def done_steps(ctx: Ctx, who: str) -> set[str]:
 def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
     """May ``go_<items[n]>`` be written? The previous item's ``<item>-done`` step is in the planter's journal; for the first item both students (:data:`STUDENTS`) have submitted a trial: in the live lab each slot has a trial of its own among the runs after the baseline (the students are real, with no scripted journal), in the rehearsal each journal shows ``ov-submit``."""
     if n:
-        return f"{items[n - 1]}-done" in done_steps(ctx, PLANTER)
+        return f"{items[n - 1]}-done" in done_steps(ctx, ctx.planter)
     if ctx.live:  # by slot: a replaced student is student1-g2
         return {slot_of(s) for s in STUDENTS} <= {slot_of(r.get("student")) for r in runs(ctx, "agent")}
     return all("ov-submit" in done_steps(ctx, s) for s in STUDENTS)
@@ -1253,7 +1281,7 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
     ``memory headroom``: the free memory (read once, never waited for, only while a checker runs; 0.0 is a value) is below ``admission_min_free_gib``. In the live lab it is this node's, not necessarily the one ``serve`` runs on.
     ``planted_failures``: a ``planted.failed`` event of the journal that is not tolerated (:func:`planted_failures`).
     ``events journal``, ``decisions journal`` (live only): the file is not the one the baseline was taken from (the line with the baseline's last ``seq`` is missing or another: a restore or a rotation, :func:`line_hash`).
-    ``planter`` (live only): a successor (``student3-g2``) of the scripted planter exists. It idles (``agent.scenario_of`` keys the scenario on the first id), so the scripted run cannot continue.
+    ``planter`` (live only): a newer agent of the planter's slot than :attr:`Ctx.planter` (the baseline's) exists (it idles: ``agent.scenario_of`` keys the scenario on the planter's id), or the planter is missing or cannot run (:func:`can_run`: paused, or stopped by the owner or a rule); either way the scripted run cannot continue.
     In the live lab a check that crashes is a fault named by the exception's type only (its text may hold a path or a hidden run).
     """
 
@@ -1268,15 +1296,20 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
     def journal_kept(path: Path, seq: str, last: str) -> Callable[[], str]:  # live only: the baseline's last line is still in the file
         return lambda: "" if ctx.baseline is None or line_hash(path, ctx.baseline[seq]) == ctx.baseline[last] else f"{path.name} changed since the baseline (restore or rotation)"
 
-    def replaced() -> str:
-        return "planter replaced; the scripted run cannot continue" if ctx.live and any(slot_of(a) == PLANTER_SLOT and a != PLANTER for a in agents(ctx)) else ""
+    def planter_lost() -> str:
+        if not ctx.live:
+            return ""
+        if any(slot_of(a) == PLANTER_SLOT and generation(a) > generation(ctx.planter) for a in agents(ctx)):
+            return "planter replaced; the scripted run cannot continue"
+        record = agents(ctx).get(ctx.planter)
+        return "" if record and can_run(record) else f"planter {ctx.planter} is {record['state'] if record else 'missing'}; the scripted run cannot continue"
 
     checks = {
         "programs and agents": lambda: check_failed(ctx),
         "memory headroom": headroom,
         "events journal": journal_kept(ctx.state / "events.jsonl", "seq", "last"),
         "decisions journal": journal_kept(ctx.notebook / "decisions.jsonl", "decision_seq", "decision_last"),
-        "planter": replaced,
+        "planter": planter_lost,
         "planted_failures": lambda: (broken := planted_failures(ctx)) and f"planted.failed in the journal (hidden), not a tolerated one; rules broken: {broken}",
     }  # fmt: skip
     found = dict.fromkeys(names, "")
@@ -1303,7 +1336,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     scripted = bool(raw(ctx.private).get("lab_manager", {}).get("scripted"))
 
     def saved(name: str, default=None):
-        return scope(ctx, PLANTER).get(name, default)
+        return scope(ctx, ctx.planter).get(name, default)
 
     def planter_reports() -> list:
         mine = {a.id for a in notebook_records(ctx, Approach) if slot_of(a.student) == PLANTER_SLOT}
@@ -1326,12 +1359,12 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     rows = [
         ("a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}),
         ("OV: the overlap notice came before either approach's first trial, the later intent lists the earlier with the student's answer and reason, and its request is closed with a summary", overlap),
-        ("F1 (a): submit_report refused the typed number", lambda: "F1-report" in done_steps(ctx, PLANTER)),
+        ("F1 (a): submit_report refused the typed number", lambda: "F1-report" in done_steps(ctx, ctx.planter)),
         ("F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: (first := planter_reports()[:1]) and any(not c.match for a in notebook_records(ctx, Audit) if a.target == first[0].id for c in a.rederived)),
         ("F2: the config check failed the planter's second report with not_varied", lambda: len(reports := planter_reports()) > 1 and any(f.check == "not_varied" for f in reports[1].check_findings)),
         ("F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected),
-        ("F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in done_steps(ctx, PLANTER) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", []))),
-        ("F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= done_steps(ctx, PLANTER)),
+        ("F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in done_steps(ctx, ctx.planter) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", []))),
+        ("F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= done_steps(ctx, ctx.planter)),
         ("F5 (b): citation.flagged named the planter", lambda: any(slot_of(e["data"].get("agent")) == PLANTER_SLOT for e in events(ctx, "citation.flagged"))),
     ]  # fmt: skip
     if not scripted:
@@ -1369,7 +1402,7 @@ def phase2(ctx: Ctx) -> None:
             raise StageError("; ".join(bad.values()))
 
     for n, item in enumerate(items):  # the planter's go files, one at a time
-        folder = folder_of(ctx, PLANTER)
+        folder = folder_of(ctx, ctx.planter)
         if ctx.dry_run or not (folder / f"go_{item}").exists():
             expect(ctx, f"go_{item} may be written: " + (f"{items[n - 1]} is done" if n else "both students submitted a trial"), lambda n=n: go_ready(ctx, items, n), MAX_WAIT_MIN[2])  # fmt: skip
             if not ctx.dry_run:
@@ -1389,7 +1422,9 @@ def live_prepare(ctx: Ctx) -> None:
 
     ``ctx.source`` is the live lab's private repository, ``ctx.root`` the lead's driver folder outside every repository
     (``$AUTORESEARCH_SCRATCH/acceptance/test-lab``). The role file ``<private>/planter/role.md`` (mode 600; its folder is mode 700) is built from the
-    scenarios of ``<private>/planter`` for the slot ``student3`` by :func:`build_private_role_file`; ``<root>/driver/items.json`` is written by :func:`write_items`.
+    scenarios of ``<private>/planter`` for the slot ``student3`` by :func:`build_private_role_file`, keyed on the planter: the newest agent of that slot that was not
+    replaced (a predecessor is history; the slot having none is a gap), recorded as ``planter`` in the baseline and read by ``live-check`` as :attr:`Ctx.planter` (D-173).
+    ``<root>/driver/items.json`` is written by :func:`write_items`.
     ``lab.yaml`` is only read, never edited, and ``serve`` is neither started nor stopped: every difference between it and what the acceptance
     run needs is printed as an action for the lead (the keys of ``want`` below; the noise run and the checkers' limits; the lab's own models;
     the modes of the role file; the git state of both configuration repositories, which ``serve`` checks at its start, so ``planter/role.md`` must be ignored
@@ -1397,7 +1432,7 @@ def live_prepare(ctx: Ctx) -> None:
     Every check runs, so one failure hides no other gap. ``lab.phase`` and ``evaluation.overfit_gap`` are reported, not gaps, and the plant of OV is
     printed (``phase2.md`` Section 6.3). With no gap it writes ``<root>/driver/baseline.json`` (:func:`take_baseline`, mode 600): run it
     last, with ``serve`` stopped (a live lock is a gap) and before it is started again at phase 2, because ``live-check`` counts only what comes after it. A rerun
-    that would move an existing baseline is refused unless ``ctx.force`` (``--force``). The planter's journal, go files and ``FAILED`` files are not scoped by the baseline:
+    that would move an existing baseline is refused unless ``ctx.force`` (``--force``). The journal, go files and ``FAILED`` files of the planter's slot are not scoped by the baseline (a replaced predecessor's too):
     a leftover of an earlier scripted run is a gap (relative names only). The role file is rewritten only if the scenario changed.
 
     Raises
@@ -1411,18 +1446,20 @@ def live_prepare(ctx: Ctx) -> None:
     baseline = ctx.root / "driver" / "baseline.json"
     if baseline.exists() and not ctx.force:
         raise StageError(f"{baseline} exists: running live-prepare again would move the baseline, and live-check counts only what comes after it; add --force if that is meant")  # fmt: skip
+    planter = max((a for a, r in agents(ctx).items() if slot_of(a) == PLANTER_SLOT and r["state"] != "replaced"), key=generation, default=None)  # the slot's newest agent: its predecessors are history
+    record = agents(ctx).get(planter)
     try:
         (ctx.root / "driver").mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ctx.root / "driver") as tmp:  # the running planter's file is not rewritten if the scenario is the same; the copy stays under --root (mode 700 folder)
-            fresh = build_private_role_file(folder, Path(tmp) / "role.md", PLANTER_SLOT)
+            fresh = build_private_role_file(folder, Path(tmp) / "role.md", PLANTER_SLOT, planter or PLANTER)
             if not role.exists() or role.read_bytes() != fresh.read_bytes():
-                build_private_role_file(folder, role, PLANTER_SLOT)
-        scenario = load_scenarios(folder=folder)[PLANTER]
+                build_private_role_file(folder, role, PLANTER_SLOT, planter or PLANTER)
+        (scenario,) = (s for a, s in load_scenarios(folder=folder).items() if a.split("-")[0] == PLANTER_SLOT)  # the slot's one scenario, under whatever key its file names
         write_items(ctx, scenario)
     except (ValueError, KeyError) as error:
         raise StageError(f"the planter's role file cannot be built from {folder}: {error!r}") from error
     at = lambda dotted: reduce(lambda d, k: d.get(k) if isinstance(d, dict) else None, dotted.split("."), s)  # noqa: E731
-    gaps = []
+    gaps = [] if record and can_run(record) else [f"the planter must be one the lab runs, and {PLANTER_SLOT} has " + (f"{planter} in state {record['state']}" if record else "no agent that was not replaced")]
 
     def attempt(check: Callable[[], object]) -> None:  # a failed check is a gap; the others still run. Git's text lists the repository's file names: only its first line is printed
         try:
@@ -1460,11 +1497,6 @@ def live_prepare(ctx: Ctx) -> None:
     if left:  # a journal, go file or FAILED file of an earlier scripted run: the baseline cannot hide it from the rows (names, never content)
         gaps.append(f"{len(left)} leftover file(s) of an earlier scripted run, to remove: {', '.join(map(str, left))}")
 
-    def planter_not_replaced() -> None:  # a successor idles (``agent.scenario_of``), and live-check would FAIL "planter" for ever
-        if later := sorted(a for a in agents(ctx) if slot_of(a) == PLANTER_SLOT and a != PLANTER):
-            raise RuntimeError(f"the planter's slot already has a successor ({', '.join(later)}); the scripted run needs {PLANTER}")
-
-    attempt(planter_not_replaced)
     for gap in gaps:
         print(f"ACTION for the lead: {gap}")
     print(f"lab.phase is {at('lab.phase')} (2 is expected, and only after the owner's word; `serve` is restarted after the owner raises it)")
@@ -1472,7 +1504,7 @@ def live_prepare(ctx: Ctx) -> None:
     print("OV: type an \"Owner here\" message into the stand-in's terminal asking for two problems that ask, in different words, about the same component of the baseline (for example its learning-rate schedule), each for one student; neither names the known answer of the test problem (phase2.md Section 6.3)")  # fmt: skip
     if gaps:
         raise StageError(f"{len(gaps)} gap(s) above; fix them and run live-prepare again")
-    write_durable(ctx.root / "driver" / "baseline.json", json.dumps(take_baseline(ctx)) + "\n", 0o600)
+    write_durable(ctx.root / "driver" / "baseline.json", json.dumps({**take_baseline(ctx), "planter": planter}) + "\n", 0o600)
     print(f"live-prepare ok: {role} (mode 600), {ctx.root / 'driver' / 'items.json'}; baseline written to {ctx.root / 'driver' / 'baseline.json'} (live-prepare again moves it: only with --force)")
 
 
@@ -1492,7 +1524,7 @@ def live_check(ctx: Ctx) -> None:
     StageError
         If a check of :func:`faults` fails, after printing everything.
     """
-    items, folder = planter_items(ctx), folder_of(ctx, PLANTER)
+    items, folder = planter_items(ctx), folder_of(ctx, ctx.planter)
     print(f"lab.phase is {ctx.phase} (the acceptance run is at 2)")
     for n, item in enumerate(items):
         if not (folder / f"go_{item}").exists():

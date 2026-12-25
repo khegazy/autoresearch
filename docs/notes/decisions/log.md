@@ -3631,6 +3631,46 @@ the student role say the same. *Why:* a refusal that names neither the field nor
 looked like a lab fault. The new code reveals nothing about which records exist, since it depends on the pattern of
 the id alone. *Reverse if:* `links` comes to accept other kinds of record.
 
+**D-171. The driver's planted check tolerates a problem released before its planted runs ended, once they end (the
+lead, 25 Dec 2026; found by the Phase 2 acceptance run).** *What:* the lab releases a problem at the last noise run's
+end plus one noise job's walltime, and leaves the planted runs out of that time on purpose so that no hidden run shows in
+it (spec Sec. 5.5.5 item 4). A planted run still in the Slurm queue at that time gives the owner `planted.failed` with
+`not_ended`, and the planted run is checked when it ends, with its own `planted.failed` if its answer is wrong. In the
+acceptance run P-008's planted run had not ended at its release, and the driver's `planted_failures` counted the
+notice as a failure for the rest of the run. It now counts a `not_ended` event only while a planted run of that problem
+has not been checked (a state before `scored` or a terminal one, which `check_planted` needs; `finished` alone is not
+enough, since a run the scorer never reaches is never checked), or when the problem has no planted run. Planted runs are
+read past the driver's baseline. Once every one is checked, the check's own events decide. Reviewed adversarially (1
+medium: `finished` was let through; 3 low; all fixed). *Why:* the lab does what the spec asks, and a FAIL that can never clear hides any later
+one. *Reverse if:* the lab comes to wait for planted runs before a release; then `not_ended` should not occur at all.
+
+**D-172. The scripted agent answers the summary gate itself (the lead, 25 Dec 2026; found by the Phase 2 acceptance
+run).** *What:* the planter (`student3-g1`, scripted) reached its first intent step and was refused with
+`gate_summary_ack`: five completion summaries matched its tags. Which summaries are owed depends on the tags of the
+refused call itself (`owed_summaries(student, new=intent)`, D-167), so no scenario can list them in advance, and the
+rehearsal lab never had any. When a tool call of the scripted program (`tests/rehearsal/agent.py`, `act`) is refused
+with `gate_summary_ack`, the program now acknowledges each `RP-` id named in the reason as `no_effect` and makes the call
+again (3 calls at most, since a summary approved meanwhile is owed too); the step's `expect` then judges the last answer,
+and a refused acknowledgement fails the step with its own reason. Reviewed adversarially (1 medium: the answers to the
+acknowledgements were not checked; 3 low; the medium and the retry fixed). *Why:* a real student does the same, and the planter's
+items (F1 to F5) come after its intent. *Reverse if:* the gate comes to list the owed summaries in `lab_state` before the
+call; then a scenario step can answer them.
+
+**D-173. The live planter is the slot's agent at `live-prepare`, not always `student3-g1` (the lead, 25 Dec 2026; found
+by the Phase 2 acceptance run).** *What:* the driver fixed the scripted planter as `student3-g1`, and the private scenario was
+keyed on that id. In the acceptance run the planter's program failed, and the postdoc then replaced the idle `student3-g1` by
+`student3-g2`, so the planter's items could never pass, and `live-prepare` refused to run again ("the planter's slot already has a
+successor"). `live-prepare` now takes as planter the newest agent of `student3` that was not replaced (`agents(ctx)`; none is a
+gap), builds `planter/role.md` with the scenario keyed on that id (`build_private_role_file(..., agent=)` re-keys the slot's one
+scenario), and records `planter` in `driver/baseline.json`. `live-check` reads the journal, the go files, the `FAILED` file and the
+saved values of `Ctx.planter` (the baseline's, or `student3-g1` for a baseline without the key); the `planter` fault fires when a newer
+agent of the slot exists. The refusal for a successor is gone: replaced predecessors are history (their leftover files are still a gap
+of `live-prepare` to remove by hand). `live-prepare` also refuses a planter the lab will not run (paused, or stopped by the owner or a
+rule), and the `planter` fault fires when the baseline's planter is missing or cannot run. The rehearsal's planter is unchanged. *Why:* the postdoc replaced the scripted planter, which had been idle
+4.3 hours after its program failed (a real lab's correct behaviour), and the run could not continue. The adversarial review found 2 medium
+and 3 low findings, all fixed. *Reverse if:* the scripted program comes to key its scenario on the slot, so that a successor continues it;
+then the baseline need not name the agent.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

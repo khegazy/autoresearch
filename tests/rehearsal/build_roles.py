@@ -90,18 +90,22 @@ def build_role_files(
     return written
 
 
-def build_private_role_file(folder: Path, out: Path, slot: str | None = None) -> Path:
+def build_private_role_file(
+    folder: Path, out: Path, slot: str | None = None, agent: str | None = None
+) -> Path:
     """Write ``out``, a role file with the scenarios of the private ``folder``, for ``lab_manager.scripted`` (mode 600, in a mode-700 folder).
 
     The folder holds what no agent or the stand-in may read (the planter's scenario), so it must lie outside the public repository, and the
     file is made where only the owner reads it. The lab mounts it into the container of that slot alone, so each slot gets a file of its own
     (``slot``: the id up to the first ``-``, ``student3``) that holds only that slot's scenarios; without ``slot`` it holds all of them.
+    With ``agent`` (an id of ``slot``) the slot's one scenario is keyed on ``agent`` instead of the id its file names: the live planter is the slot's
+    agent at ``live-prepare``, not ``student3-g1`` (D-173).
 
     Raises
     ------
     ValueError
-        If ``folder`` or ``out`` is inside the public repository, ``folder`` holds no scenario of the slot, or the folder of ``out`` exists
-        and is not mode 700 (it is never changed: that could close a shared folder).
+        If ``folder`` or ``out`` is inside the public repository, ``folder`` holds no scenario of the slot, ``agent`` is not of ``slot`` or the
+        slot has more than one scenario, or the folder of ``out`` exists and is not mode 700 (it is never changed: that could close a shared folder).
     """
     if any(p.resolve().is_relative_to(PUBLIC_REPO) for p in (folder, out)):
         raise ValueError(
@@ -110,6 +114,12 @@ def build_private_role_file(folder: Path, out: Path, slot: str | None = None) ->
     scenarios = {a: s for a, s in load_scenarios(folder=folder).items() if slot in (None, a.split("-")[0])}  # fmt: skip
     if not scenarios:
         raise ValueError(f"{folder} holds no scenario that names {slot or 'an agent'}")
+    if agent:
+        if slot is None or agent.split("-")[0] != slot or len(scenarios) != 1:
+            raise ValueError(
+                f"{agent} needs a slot that it belongs to, with exactly one scenario in {folder}"
+            )
+        scenarios = {agent: next(iter(scenarios.values()))}
     if out.parent.exists() and out.parent.stat().st_mode & 0o777 != 0o700:
         raise ValueError(f"{out.parent} exists and is not mode 700; it is not changed: give an output folder of its own")  # fmt: skip
     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
