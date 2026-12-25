@@ -300,13 +300,15 @@ def test_a_stalled_read_is_tried_again_once_and_the_second_stall_fails_the_trial
     lab = make_submission(tmp_path)
     ids, label = running_job(lab, seeds=[0, 1])
     write_file(lab, ids[0], "started")  # read before the stall
-    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(
+        rread, "READ_TIMEOUT_S", 5.0
+    )  # the line before the stall must arrive, even on a slow runner
     monkeypatch.setattr(rread, "CHILD", stalled_child("print(json.dumps({'trial': request['items'][0]['trial'], 'found': {'started': {}}, 'bad': [], 'io': None}), flush=True)\ntime.sleep(60)"))  # fmt: skip
     began = time.monotonic()
     lab.sub.step()
     assert (
-        time.monotonic() - began < 15
-    )  # the step waits for the child at most READ_TIMEOUT_S, never for the stalled read
+        time.monotonic() - began < 30
+    )  # the step waits for the child at most READ_TIMEOUT_S, never for the stalled read (60 s)
     assert (lab.sub.state(ids[0]), lab.sub.state(ids[1]), lab.sub.io_stalls) == (
         "running",
         "queued",

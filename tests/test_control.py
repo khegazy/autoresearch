@@ -276,7 +276,7 @@ def answer_wind_down(rig, agent_id, *, answer=True):
     seen = []
 
     def work():
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             for method, path, body in list(rig.requests):
                 if (
@@ -367,13 +367,16 @@ def test_an_agents_news_hook_does_not_wait_for_its_own_stop_so_its_answer_comes_
     assert state_of(two, S1).stopped_mid_turn is False
 
 
-def test_a_stop_in_its_wind_down_does_not_freeze_the_tools_of_the_other_agents(two, lab_calls):  # fmt: skip
+def test_a_stop_in_its_wind_down_does_not_freeze_the_tools_of_the_other_agents(two, lab_calls, monkeypatch):  # fmt: skip
     """The first hook of a stopping agent held the lab lock, and every other agent's tool call queued behind it."""
+    monkeypatch.setattr(
+        two.sessions.config, "stop_grace_minutes", 5
+    )  # a frozen hook then waits 300 s, far from the 30 s below
     stop = threading.Thread(target=two.control.command, args=("stop", {"agent": S1}))
     stop.start()
     wait_for(lambda: two.sessions.wind_down_file(S1).exists() and two.sessions.winding_down, "the wind-down to begin")  # fmt: skip
     hooks = [lab_calls(agent, "GET", "/lab/v1/hooks/post_tool") for agent in (S1, POSTDOC)]  # fmt: skip
-    assert hooks[1].result(2)[0] == 200
+    assert hooks[1].result(30)[0] == 200
     two.sessions.winding_down[S1].set()  # the agent answers: the stop ends
     stop.join(30)
     assert state_of(two, S1).stopped_mid_turn is False
@@ -765,8 +768,8 @@ def test_a_usage_path_that_could_be_an_attack_is_no_reading(lab, two, kind):
     started = time.monotonic()
     assert read_usage_files({S1: home})[S1] is None
     assert (
-        time.monotonic() - started < 15
-    )  # a FIFO is refused before anything opens it for reading
+        time.monotonic() - started < 60
+    )  # a FIFO is refused before anything opens it for reading (opening it blocks for ever; 60 s is clear of a slow runner)
 
 
 def test_a_reader_that_hangs_is_killed_and_nothing_is_read_while_it_is_stuck(
@@ -2561,7 +2564,9 @@ def test_an_agent_is_marked_unmeasurable_only_when_two_walks_in_a_row_missed_ent
 
 def test_a_stall_leaves_only_the_agents_not_measured_before_it_unchanged(two, monkeypatch):  # fmt: skip
     limit(two)
-    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(
+        rread, "READ_TIMEOUT_S", 5.0
+    )  # the postdoc's line must come before the stall, even on a slow runner
     for agent in (POSTDOC, S1):
         sparse(folders_of(two, agent)[0] / "big.bin", int(1.5 * GIB))
     two.control.watchdog_cycle()

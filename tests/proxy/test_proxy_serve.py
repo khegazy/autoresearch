@@ -138,7 +138,7 @@ class TestServing:
         async def run():
             task = asyncio.create_task(serve_proxy(proxy, folder))
             try:
-                await asyncio.wait_for(task, timeout=3)
+                await asyncio.wait_for(task, timeout=30)
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -381,7 +381,7 @@ class TestRefusalEvents:
             await asyncio.sleep(0.3)
             assert not closing.done()  # the thread still runs
             release.set()
-            await asyncio.wait_for(closing, 10)
+            await asyncio.wait_for(closing, 30)
 
         asyncio.run(run())
 

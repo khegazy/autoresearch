@@ -215,7 +215,9 @@ def test_a_hung_scorer_is_killed_by_name_after_the_timeout(lab):
     lab.mode("hang")
     begin = time.monotonic()
     record = score(lab, timeout_s=0.6)
-    assert time.monotonic() - begin < 15
+    assert (
+        time.monotonic() - begin < 30
+    )  # the hung scorer sleeps 60 s and the bug waits for it; the timeout is 0.6 s
     assert record["status"] == "failed" and "longer than 0.6 s" in record["detail"]
     removals = [c["argv"] for c in lab.calls() if c["argv"][0] == "rm"]
     assert removals == [["rm", "--force", "--time=0", "testlab--scorer-T-000001"]] * 2

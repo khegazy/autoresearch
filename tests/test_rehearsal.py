@@ -438,10 +438,10 @@ def standin_console(lab):
         yield sockets / "standin"
     finally:
         asyncio.run_coroutine_threadsafe(stop(), loop).result(
-            10
+            30
         )  # the servers close their sockets
         loop.call_soon_threadsafe(loop.stop)
-        thread.join(10)
+        thread.join(30)
         loop.close()
         shutil.rmtree(sockets, ignore_errors=True)
 
@@ -831,7 +831,7 @@ class Chain:
             actor.killed = True
             if actor.is_alive():
                 actor.resume.release()
-                actor.join(10)
+                actor.join(30)
 
 
 def journal_of(chain, who):

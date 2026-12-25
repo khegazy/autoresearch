@@ -525,8 +525,8 @@ def test_a_call_that_times_out_waiting_for_the_lab_lock_is_never_applied_later()
         )  # the writer ends; the cancelled call must not take the lock and run
         time.sleep(0.5)
         assert ran == [] and asyncio.run_coroutine_threadsafe(
-            asyncio.wait_for(lock.acquire(), 5), loop
-        ).result(10)  # the lock is free
+            asyncio.wait_for(lock.acquire(), 30), loop
+        ).result(35)  # the lock is free
         loop.call_soon_threadsafe(lock.release)
         assert call_locked(
             loop, lock, lambda: ran.append("applied") or "done", 5

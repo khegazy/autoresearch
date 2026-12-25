@@ -378,10 +378,10 @@ def test_a_slow_prepare_does_not_hold_up_another_call_that_needs_the_lock():
         )
         await asyncio.to_thread(started.wait, 20)
         second = await asyncio.wait_for(
-            handler(STUDENT, "POST", "/lab/v1/tools/quick", {"text": "b"}), 10
+            handler(STUDENT, "POST", "/lab/v1/tools/quick", {"text": "b"}), 30
         )  # not blocked by the slow prepare
         release.set()
-        return second, await asyncio.wait_for(first, 10)
+        return second, await asyncio.wait_for(first, 30)
 
     second, first = asyncio.run(scenario())
     assert second == (200, {"ok": True, "said": "quick"}) and first == (

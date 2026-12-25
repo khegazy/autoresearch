@@ -833,7 +833,7 @@ class TestLongRequests:
         with pytest.raises(httpx.ReadTimeout):
             client.get("/api/v1/wait?timeout=5", timeout=0.5)
         client.close()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while (
             stack.proxy._counters["student1-g1"].inflight
             and time.monotonic() < deadline

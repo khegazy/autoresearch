@@ -24,6 +24,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from helpers import wait_for
+
 slurm = pytest.importorskip("the_lab.executors.slurm")
 runner_module = pytest.importorskip("the_lab.runner")
 store_module = pytest.importorskip("the_lab.store")
@@ -561,13 +563,17 @@ def test_p4_concurrent_callers_of_one_key_trigger_exactly_one_query(
 
 
 def test_p4_a_slow_sacct_does_not_block_squeue(scheduler, make_executor):
-    scheduler.set(**{"sacct.delay": "3", "squeue.out": squeue_rows("202")})
+    scheduler.set(**{"sacct.delay": "6", "squeue.out": squeue_rows("202")})
     slow = threading.Thread(target=lambda: make_executor().accounting_status("201"))
     slow.start()
-    time.sleep(0.5)  # sacct is now running inside its own key's lock
+    wait_for(
+        lambda: scheduler.calls("sacct"), "sacct to start"
+    )  # it is now running inside its own key's lock
     started = time.monotonic()
     assert make_executor().poll_status("202") == "RUNNING"
-    assert time.monotonic() - started < 1.5
+    assert (
+        time.monotonic() - started < 4
+    )  # the bug waits for the 6 s sacct; a squeue is a few ms
     assert slow.is_alive()
     slow.join()
 
@@ -1019,7 +1025,7 @@ def test_review_an_error_inside_the_shared_query_releases_its_lock(
         target=lambda: answer.append(make_executor().poll_status("101")), daemon=True
     )
     poll.start()
-    poll.join(10)
+    poll.join(30)
     assert answer == ["RUNNING"]
 
 

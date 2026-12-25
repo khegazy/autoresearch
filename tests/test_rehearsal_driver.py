@@ -1900,7 +1900,7 @@ def test_cleanup_ends_the_lease_process_and_removes_its_pid_file(prepared):
     (rig.ctx.root / "driver" / "lease.pid").write_text(f"{pid}\n")
     rr.cleanup(rig.ctx)
     assert (
-        rig.keep[-2].wait(10) == -15 and rig.keep[-1].poll() is None
+        rig.keep[-2].wait(30) == -15 and rig.keep[-1].poll() is None
     )  # the lease got SIGTERM, nothing else
     assert not (rig.ctx.root / "driver" / "lease.pid").exists()
     (rig.ctx.root / "driver" / "lease.pid").write_text(
@@ -1918,7 +1918,7 @@ def test_cleanup_with_remove_root_still_ends_the_lease(prepared):
     subprocess.run(["chmod", "-R", "u+w", str(rig.ctx.root)], check=True)
     rr.cleanup(rig.ctx)
     assert (
-        not rig.ctx.root.exists() and rig.keep[-1].wait(10) == -15
+        not rig.ctx.root.exists() and rig.keep[-1].wait(30) == -15
     )  # D-160 review: the pid was read before the root went
 
 

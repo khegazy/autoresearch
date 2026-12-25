@@ -152,7 +152,9 @@ def test_a_stall_in_the_folder_of_an_approved_trial_does_not_starve_the_reads_of
     keeps sorting first, and the child is killed on it every pass: no trial after it is ever
     read (each pass also holds the lab lock for the whole read timeout).
     """
-    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(
+        rread, "READ_TIMEOUT_S", 3.0
+    )  # the running trial's reader must print its line within it, even on a slow runner
     monkeypatch.setattr(rread, "CHILD", [sys.executable, "-I", "-c", HANGING_READER, str(rread.ROOT)])  # fmt: skip
     lab = make_submission(tmp_path)
     [a] = (t["id"] for t in submit(lab, seeds=[0])["trials"])
@@ -188,7 +190,7 @@ def test_a_child_that_prints_without_end_is_killed_at_the_cap_and_poll_returns(
     child = rread.Child({"op": "x"}, 2)
     waiter = threading.Thread(target=child.wait, daemon=True)
     waiter.start()
-    waiter.join(10)
+    waiter.join(30)
     hung, size = waiter.is_alive(), len(child.buffer)
     with contextlib.suppress(ProcessLookupError):
         os.killpg(

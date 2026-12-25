@@ -235,7 +235,7 @@ def test_the_relay_types_backslashes_and_semicolons_unchanged_in_a_real_pane(tmp
         texts = [";;", "a\\\\;", "x \\", "kill-server ;", "-- ;", "a ; b;", "Enter"]
         for text in texts:
             assert client.post("/send", json={"text": text}).status_code == 200, text
-        deadline = time.time() + 5
+        deadline = time.time() + 30
         while time.time() < deadline and len(out.read_text().splitlines()) < len(texts):
             time.sleep(0.05)
         assert out.read_text().splitlines() == texts

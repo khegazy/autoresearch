@@ -104,7 +104,10 @@ def test_a_child_that_outlives_its_deadline_is_killed_and_the_parent_does_not_wa
     child = rread.Child({"op": "x"}, 0.3)
     began = time.monotonic()
     child.wait()
-    assert child.timed_out and time.monotonic() - began < 10
+    assert child.timed_out
+    assert (
+        time.monotonic() - began < 30
+    )  # the child sleeps 60 s and the bug waits for it
     assert child.lines in (
         [{"a": 1}],
         [],
@@ -117,7 +120,10 @@ def test_poll_does_not_block_while_the_child_runs(monkeypatch):
     monkeypatch.setattr(rread, "CHILD", python("import time; time.sleep(60)"))
     child = rread.Child({"op": "x"}, 60)
     began = time.monotonic()
-    assert child.poll() is False and time.monotonic() - began < 1
+    assert child.poll() is False
+    assert (
+        time.monotonic() - began < 20
+    )  # the child sleeps 60 s and a blocking poll waits for it
     child.close()
     assert child.poll() is True
 
@@ -470,7 +476,9 @@ def test_series_drops_the_line_the_writer_has_not_finished_and_a_hostile_file_co
     read_modes(tmp_path, monkeypatch, junk, "series", timeout=30)
     tiny = b'{"step":1,"a":1}\n' * 400_000
     read_modes(tmp_path, monkeypatch, tiny, "series", timeout=30)
-    assert time.monotonic() - started < 25
+    assert (
+        time.monotonic() - started < 60
+    )  # takes 2 s; a quadratic parse takes minutes, and each read is killed at its own 30 s
 
 
 UPLOAD = {
@@ -577,7 +585,9 @@ def test_the_larger_limits_cost_the_same_time_and_a_bounded_answer_for_a_hostile
     assert (
         len(json.dumps(line)) < 1_200_000
     )  # the most one trial can print: 16 measures x 2002 points x about 35 bytes
-    assert time.monotonic() - started < 25
+    assert (
+        time.monotonic() - started < 60
+    )  # takes 2 s; a quadratic parse takes minutes, and each read is killed at its own 30 s
 
 
 def test_a_child_may_be_given_a_larger_output_cap_than_the_default(monkeypatch):

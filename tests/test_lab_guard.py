@@ -106,7 +106,9 @@ def test_a_hook_that_hangs_is_killed_and_blocks():
         seconds="1",
     )
     assert result.returncode == 2 and b"did not answer" in result.stderr
-    assert time.monotonic() - start < 10
+    assert (
+        time.monotonic() - start < 20
+    )  # the hook's child sleeps 30 s and the bug waits for it; a slow runner needs a few seconds
 
 
 def test_a_hook_that_is_missing_blocks(tmp_path):

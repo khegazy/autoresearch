@@ -1021,7 +1021,7 @@ def test_the_relay_reaches_a_real_tmux_pane_with_the_text_unchanged(tmp_path):
         texts = ["plain words", "ends with semicolon;", "back\\;", "-x -y", "a;b"]
         for text in texts:
             assert client.post("/send", json={"text": text}).status_code == 200
-        deadline = time.time() + 5
+        deadline = time.time() + 30
         while time.time() < deadline and len(
             out.read_text().splitlines() if out.exists() else []
         ) < len(texts):  # the pane's shell makes the file

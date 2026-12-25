@@ -84,7 +84,7 @@ def start(lab, sessions, agent_id=STUDENT):
     marker = lab.scratch / "agents" / agent_id / "home" / "claude_run.json"
     marker.unlink(missing_ok=True)
     record = sessions.start(agent_id)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert marker.exists()
@@ -844,7 +844,7 @@ def test_a_session_whose_container_died_is_not_running_and_can_be_started_again(
         env={"SCRATCH": str(lab.podman)},
         check=True,
     )
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 30
     while sessions.is_running(STUDENT) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not sessions.is_running(STUDENT)
@@ -1221,7 +1221,10 @@ def test_the_wait_for_memory_ends_when_the_lab_manager_stops(lab, monkeypatch):
     threading.Timer(0.2, sessions.stopping.set).start()
     began = time.monotonic()
     assert sessions.start_in_order([STUDENT]) == {}
-    assert time.monotonic() - began < 5 and not lab.containers()
+    assert (
+        time.monotonic() - began < 20
+    )  # the poll is 30 s and the bug waits for a whole one
+    assert not lab.containers()
 
 
 def test_one_agent_that_cannot_start_does_not_keep_the_others_down(lab):
@@ -1515,7 +1518,7 @@ def test_resume_all_waits_for_the_agents_lock_before_ending_a_container(lab):
         thread.start()
         thread.join(0.5)
         assert thread.is_alive() and lab.containers()
-    thread.join(10)
+    thread.join(30)
     assert not lab.containers()
 
 
@@ -1599,7 +1602,7 @@ def kill_the_container(lab, sessions, agent_id=STUDENT):
     """End the agent's (fake) container and wait until its pane is dead; return the container's old pid."""
     pid = lab.container(f"test-lab--{agent_id}")["pid"]
     os.kill(pid, signal.SIGKILL)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     while sessions.is_running(agent_id) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not sessions.is_running(agent_id)

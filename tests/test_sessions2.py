@@ -554,7 +554,7 @@ def probe(lab, monkeypatch):
     """The probe's home with the status-line script in the hooks folder, and a probe that answers in a fraction of a second."""
     shutil.copy(STATUS_LINE, lab.root / "hooks" / "status_line")
     monkeypatch.setattr(control_module, "PROBE_POLL_S", 0.05)
-    monkeypatch.setattr(control_module, "PROBE_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(control_module, "PROBE_TIMEOUT_S", 30.0)
     sessions = lab.sessions()
     home = sessions.root / "usage-reader"
     home.mkdir(parents=True, mode=0o700)

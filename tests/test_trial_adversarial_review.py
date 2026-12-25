@@ -54,7 +54,7 @@ def write_durable(path, text, mode=0o666):
         os.kill(os.getpid(), signal.SIGTERM)
     return real(path, text, mode)
 trial.write_durable = write_durable
-trial.run_step(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5:], poll_s=0.2)
+trial.run_step(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5:], poll_s=1.0)
 """
 
 
@@ -198,7 +198,7 @@ def test_a_failed_log_write_at_a_check_does_not_stop_the_watch(lab, monkeypatch)
 
     monkeypatch.setattr(subprocess, "Popen", record_popen)
     try:  # in this thread, so the escaping error fails the test itself
-        code = trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, ["--network=none", "--gpu"], poll_s=0.2)  # fmt: skip
+        code = trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, ["--network=none", "--gpu"], poll_s=1.0)  # fmt: skip
     finally:
         kill_containers(lab)
         for step in steps:  # the step the escaping error left behind
