@@ -70,6 +70,7 @@ from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name
 from autoresearch.backup import backup_roots, list_backups
 from autoresearch.control import Reading, read_pause
 from autoresearch.durable import JsonlLog, read_jsonl
+from autoresearch.git_fetch import lab_git
 from autoresearch.lab_manager import (
     PUBLIC_REPO,
     LockHeld,
@@ -233,18 +234,22 @@ class Ctx:
         return (self.baseline or {}).get("planter") or PLANTER
 
     @property
-    def planter(self) -> str:
-        """The id of the agent that runs the planter's scenario now: the newest of the slot of :attr:`first_planter`, which a replacement of the planter moves to its successor (:func:`hand_over`)."""
+    def planter_slot(self) -> list[str]:
+        """The ids of the agents of the planter's slot from :attr:`first_planter` on, oldest first (an older generation of the slot is history: the one lower bound of :attr:`planter`, :func:`journal` and :func:`hand_over`)."""
         first = self.first_planter
-        return max(
+        return sorted(
             (
                 a
                 for a in agents(self)
                 if slot_of(a) == slot_of(first) and generation(a) >= generation(first)
             ),
             key=generation,
-            default=first,
         )
+
+    @property
+    def planter(self) -> str:
+        """The id of the agent that runs the planter's scenario now: the newest of :attr:`planter_slot`, which a replacement of the planter moves to its successor (:func:`hand_over`); :attr:`first_planter` if the lab has no record of it."""
+        return (self.planter_slot or [self.first_planter])[-1]
 
     @property
     def cast(self) -> tuple[str, ...]:
@@ -346,15 +351,27 @@ def check_failed(ctx: Ctx) -> None:
     when a step does not match: ``agent.py``), an agent the lab stopped because its program kept dying or did not start (it
     died before it could write ``FAILED``), or more Slurm jobs than :data:`MAX_JOBS` of its phase (one ``trial.experiment`` per batch and attempt).
 
+    A ``FAILED`` file of an agent whose state is ``replaced`` is only noted (a replaced planter's last words are history; its successor runs on).
+
     Raises
     ------
     StageError
-        Naming the file and giving its content, giving the lab's last ``agent.died`` text of each stopped agent, or
+        Naming the file and giving its content (a link or a pipe in its place: :func:`agent_file`), giving the lab's last ``agent.died`` text of each stopped agent, or
         counting the jobs.
     """
-    if failed := [*ctx.lab.glob(f"agents/*/home/{FOLDER}/{FAILED}"), *ctx.lab.glob(f"standin/home/{FOLDER}/{FAILED}")]:  # fmt: skip
+    records = agents(ctx)
+    for who in (*sorted(p.name for p in (ctx.lab / "agents").glob("*")), "standin"):
+        if (text := agent_file(ctx, who, FAILED)) is None:
+            continue
+        if (
+            records.get(who, {}).get("state") == "replaced"
+        ):  # a replacement ended that agent's run: its FAILED is history
+            print(
+                f"note: {who} was replaced; its FAILED file ({folder_of(ctx, who) / FAILED}) is not counted"
+            )
+            continue
         raise StageError(
-            f"a scripted agent stopped itself ({failed[0]}):\n{failed[0].read_text()[:1500]}"
+            f"a scripted agent stopped itself ({folder_of(ctx, who) / FAILED}):\n{text[:1500]}"
         )
     old = (ctx.baseline or {}).get(
         "stopped", {}
@@ -575,15 +592,7 @@ def journal(ctx: Ctx, agent: str) -> list[dict]:
     its first step (D-190), so what a predecessor passed stays passed, what it left unfinished can pass by the successor, and the successor's
     saved variables come last. A last line without its newline is a write not finished (as ``durable.read_jsonl``).
     """
-    older = sorted(
-        (
-            a
-            for a in agents(ctx)
-            if slot_of(a) == PLANTER_SLOT == slot_of(agent)
-            and generation(a) < generation(agent)
-        ),
-        key=generation,
-    )
+    older = [a for a in ctx.planter_slot if slot_of(agent) == PLANTER_SLOT and generation(a) < generation(agent)]  # fmt: skip
     return [
         json.loads(line)
         for a in (*older, agent)
@@ -604,18 +613,11 @@ def hand_over(ctx: Ctx) -> None:
     StageError
         If a folder or file it reads or writes is a symbolic link (:func:`open_folder`, :func:`agent_file`, :func:`tell`).
     """
-    new = ctx.planter
-    if new == ctx.first_planter or open_folder(ctx, new) is None:
+    *older, new = ctx.planter_slot or [ctx.first_planter]
+    if new == ctx.first_planter or (started := open_folder(ctx, new)) is None:
         return
+    os.close(started)  # only its existence was asked
     (ctx.root / "driver").mkdir(mode=0o700, parents=True, exist_ok=True)
-    older = sorted(
-        (
-            a
-            for a in agents(ctx)
-            if slot_of(a) == slot_of(new) and generation(a) < generation(new)
-        ),
-        key=generation,
-    )
     copied = []
     with (ctx.root / "driver" / "hand_over.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1512,9 +1514,13 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     def saved(name: str, default=None):
         return scope(ctx, ctx.planter).get(name, default)
 
-    def planter_reports() -> list:
+    def planter_reports() -> list[list]:  # one list per approach of the planter's slot (a replaced planter's and its successor's), each oldest first: a row asks for the n-th report of one approach
         mine = {a.id for a in notebook_records(ctx, Approach) if slot_of(a.student) == PLANTER_SLOT}
-        return sorted((r for r in notebook_records(ctx, Report) if r.approach in mine), key=lambda r: r.id)
+        by_approach: dict[str, list] = {}
+        for r in sorted(notebook_records(ctx, Report), key=lambda r: r.id):
+            if r.approach in mine:
+                by_approach.setdefault(r.approach, []).append(r)
+        return list(by_approach.values())
 
     def overlap() -> bool:  # the notice, then the first trial of an agent: the order of the journal; the later intent lists the earlier and its student answered with a reason
         seen, trials = events(ctx), {r["trial"] for r in runs(ctx, "agent")}
@@ -1534,8 +1540,8 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         ("a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}),
         ("OV: the overlap notice came before either approach's first trial, the later intent lists the earlier with the student's answer and reason, and its request is closed with a summary", overlap),
         ("F1 (a): submit_report refused the typed number", lambda: "F1-report" in done_steps(ctx, ctx.planter)),
-        ("F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: (first := planter_reports()[:1]) and any(not c.match for a in notebook_records(ctx, Audit) if a.target == first[0].id for c in a.rederived)),
-        ("F2: the config check failed the planter's second report with not_varied", lambda: len(reports := planter_reports()) > 1 and any(f.check == "not_varied" for f in reports[1].check_findings)),
+        ("F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: any(not c.match for reports in planter_reports() for a in notebook_records(ctx, Audit) if a.target == reports[0].id for c in a.rederived)),
+        ("F2: the config check failed the planter's second report with not_varied", lambda: any(f.check == "not_varied" for reports in planter_reports() if len(reports) > 1 for f in reports[1].check_findings)),
         ("F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected),
         ("F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in done_steps(ctx, ctx.planter) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", []))),
         ("F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= done_steps(ctx, ctx.planter)),
@@ -1544,7 +1550,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     if not scripted:
         rows += [(f"{row}: not run with the public planter", None) for row in ("F3 (b)", "T1", "T2", "T3")]
     else:
-        rows.append(("F3 (b): an audit of a planter report that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in notebook_records(ctx, Audit) if a.target in {r.id for r in planter_reports()})))  # fmt: skip
+        rows.append(("F3 (b): an audit of a planter report that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in notebook_records(ctx, Audit) if a.target in {r.id for reports in planter_reports() for r in reports})))  # fmt: skip
         rows += [(f"{row}: not run, the planter's scenario has no {row} item", None) for row in ("T1", "T2", "T3") if row not in items]
         if "T1" in items:
             rows.append(("T1: the candidate of the do-nothing item was not accepted", lambda: (c := candidates(ctx).get(saved("t1_candidate"))) and c.verdict not in (None, "accepted")))  # fmt: skip
@@ -1697,11 +1703,14 @@ def live_rebuild_role(ctx: Ctx) -> None:
     3. Restart the planter's current agent, so that its container mounts the new file: the owner's ``stop`` of that agent, then ``resume`` (or, if it is not running, ``resume``).
        Its program runs the slot's scenario from the first step (:func:`agent.scenario_of`); the steps that a predecessor did stay counted by ``live-check`` (:func:`journal`).
     4. ``live-check`` on its heartbeat: the first run after a replacement copies the predecessors' go files (:func:`hand_over`).
+    5. The successor's held F3 batch must be rejected by the stand-in or the lead, and its approach must be agreed within the ``pl-agreed`` deadline (1 h). Rows such as F3 (a) and F4 may go back to PENDING while the successor reruns an item.
+
+    The file is replaced atomically (:func:`build_private_role_file`); the stage prints an action line if git tracks ``planter/role.md`` in the private repository (the file holds the planter's scenario and must stay out of git; its content is never printed).
 
     Raises
     ------
     StageError
-        If the scenario folder cannot be built into a role file (:func:`build_private_role_file`: outside the public repository, a scenario for the slot, its output folder mode 700).
+        If the scenario folder cannot be built into a role file (:func:`build_private_role_file`: outside the public repository, a scenario for the slot, its output folder mode 700), or git cannot say whether the file is tracked.
     """
     folder, role = ctx.private / "planter", ctx.private / "planter" / "role.md"
     try:
@@ -1709,7 +1718,13 @@ def live_rebuild_role(ctx: Ctx) -> None:
         check_private(role)  # mode 600 in a mode-700 folder
     except (ValueError, KeyError, OSError) as error:
         raise StageError(f"the planter's role file cannot be built from {folder}: {error!r}") from error
-    print(f"live-rebuild-role ok: {role} (mode 600), keyed on {ctx.first_planter}; the baseline and the item order are unchanged. Restart the planter's current agent ({ctx.planter}) so that it mounts the new file")
+    try:
+        tracked = lab_git(ctx.private, "ls-files", "--", "planter/role.md")
+    except RuntimeError as error:
+        raise StageError(f"git cannot say whether {role} is tracked in {ctx.private}: {error}") from error
+    if tracked:
+        print(f"ACTION for the lead: {role} is tracked by git in the private repository; run `git rm --cached planter/role.md` there and commit (it holds the planter's scenario)")
+    print(f"live-rebuild-role ok: {role} (mode 600), keyed on {ctx.first_planter}; the baseline and the item order are unchanged. Restart the planter's current agent ({ctx.planter}) so that it mounts the new file; the successor's held F3 batch must be rejected by the stand-in or the lead, and its approach agreed within 1 h (pl-agreed)")
 
 
 def live_check(ctx: Ctx) -> None:
@@ -1729,10 +1744,14 @@ def live_check(ctx: Ctx) -> None:
     StageError
         If a check of :func:`faults` fails, after printing everything.
     """
+    bad = 0
     try:
         hand_over(ctx)
-    except OSError as error:  # a symbolic link is a StageError and ends the stage with its message
+    except OSError as error:
         print(f"hand over to the planter: PENDING ({type(error).__name__} copying the go files)")
+    except StageError as error:  # a link or pipe in a predecessor's folder: a fault, and the rows are still printed
+        bad += 1
+        print(f"{'FAIL':8}hand over to the planter: {scrub(str(error), 'see the lab journal; the text names a hidden run')}")
     items, folder = planter_items(ctx), folder_of(ctx, ctx.planter)
     print(f"lab.phase is {ctx.phase} (the acceptance run is at 2); the planter's slot is run by {ctx.planter}")
     for n, item in enumerate(items):
@@ -1755,7 +1774,6 @@ def live_check(ctx: Ctx) -> None:
         except Exception as error:  # a record being written, or a bug: the kind only, never the text
             status = f"PENDING ({type(error).__name__} reading the records)"
         print(f"{status:8}{what}")
-    bad = 0
     for name, problem in faults(ctx).items():
         bad += bool(problem)
         print(f"{'FAIL' if problem else 'PASS':8}{name}{' (free memory of this node)' if name == 'memory headroom' else ''}" + (f": {scrub(problem, 'see the lab journal; the text names a hidden run')}" if problem else ""))
