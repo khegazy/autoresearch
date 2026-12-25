@@ -493,7 +493,7 @@ def test_a_pending_review_whose_head_lacks_mains_protected_file_is_ended_as_not_
     assert not rv.pending()
     (review,) = list_records(rv.p.notebook, Review)
     assert (review.originator, review.verdict) == ("lab_manager", "fail")
-    assert [f.description for f in review.findings] == ["not finished: the head predates main's protected files (evaluate.py): merge main"]  # fmt: skip
+    assert [f.description for f in review.findings] == ["not finished: the head fails the lab's tree check against main: evaluate.py is protected: it must be the same as on main; merge main into your branch"]  # fmt: skip
     wait_for(lambda: rv.sessions.read_record("reviewer-RV-001").state == "stopped", "the reviewer's session to end")  # fmt: skip
     cov = rv.checkers.coverage(approach(rv))
     assert (
@@ -504,3 +504,32 @@ def test_a_pending_review_whose_head_lacks_mains_protected_file_is_ended_as_not_
     )  # the author merges main: the next review is a first review, not a recheck
     assert status(rv, merged, START) == "started"
     assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == []
+
+
+def link_head(rv):  # noqa: F811
+    """Commit, on the student's branch, a symbolic link named like a package that shadows the protected ``evaluate.py``; return the commit.
+
+    ``check_tree`` refuses it with a text that names no protected file (a link that ``main`` does not have), so it is a pathless refusal.
+    """
+    (rv.project / "evaluate").mkdir()
+    os.symlink("../evaluate.py", rv.project / "evaluate" / "__init__.py")
+    sha = commit_file(rv, "link.txt", "x\n", "a link")
+    git(rv.project, "push", "-qf", rv.mirror, f"{sha}:refs/heads/idea/1")
+    return sha
+
+
+def test_a_refusal_of_the_tree_check_that_names_no_file_also_starts_no_reviewer_and_ends_a_pending_one(
+    rv,  # noqa: F811
+):
+    """D-184 fails closed: every refusal of ``check_tree`` counts, not only a changed protected file."""
+    sha = link_head(rv)
+    with pytest.raises(Refusal, match="symbolic link or a submodule"):
+        rv.checkers.review_of(approach(rv), [sha], START)
+    assert not rv.pending()
+    rv.checkers.assign("reviewer", target=f"{rv.base}..{sha}", kind="nomination", inputs=[], problem="P-001", detail={"author": "student1-g1", "approach": "A-001", "purpose": "p", "requested_by": "lab_manager"})  # fmt: skip  # a review that began before the head was refused
+    rv.sessions.start("reviewer-RV-001")
+    rv.checkers.step()
+    assert not rv.pending()
+    (review,) = list_records(rv.p.notebook, Review)
+    assert review.originator == "lab_manager" and review.findings[0].description.startswith("not finished: the head fails the lab's tree check against main: ") and "symbolic link" in review.findings[0].description  # fmt: skip
+    wait_for(lambda: rv.sessions.read_record("reviewer-RV-001").state == "stopped", "the reviewer's session to end")  # fmt: skip
