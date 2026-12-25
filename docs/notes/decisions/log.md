@@ -3678,6 +3678,19 @@ first use of D-173 on the live lab refused the planter it had just stopped. A pl
 accepted; one that is then not resumed is the `planter` fault of `live-check` (D-173). *Reverse if:* the procedure stops
 `serve` alone and leaves the agents' records as they are.
 
+**D-175. A scripted student never raises `agent.idle` (the lead, 25 Dec 2026; found by the Phase 2 acceptance run).** *What:*
+`Control.idle` skips an agent of a slot of `lab_manager.scripted` (`LabManagerConfig.script_of`, the one lookup that `Sessions.start`
+also uses: the slot's entry, else the role's). The check of the other turn-based reports found no second defect: `wake` and
+`Sessions.nudge` need the Stop hook (`idle_since`), which the Phase 2 planter's scenario never calls, so it is never nudged and never
+reaches the `agent.no_progress` of the nudge bound (a scenario with a `stop` step does call it, and is then nudged like any student); `lab.idle` is unchanged (a scripted student's activity is its start, so it
+counts as running but holds the ping off for no more than `lab_idle_minutes` after it); the postdoc's view of stuck students
+(`LabView.items`) only passes on the events. The watchdog's `agent.no_progress` counts trials, findings and reports, not turns,
+and still applies to a scripted student (the review's check; a real health signal). *Why:* in the acceptance run the scripted planter (`student3-g1`) got `agent.idle` at 05:15, 06:15, 06:31 and
+07:31, and `student3-g2` at 09:38 while it waited for its go file, each to the professor and the owner on Slack; the postdoc
+replaced the planter at 07:38, which broke the run. The program's health is already watched: the lab restarts a dead pane
+(`agent.died`) and the driver fails "programs and agents" on a `FAILED` file. *Reverse if:* a scripted program comes to write a
+transcript; then `Control.idle` can judge it like any student.
+
 **D-176. Lab-fault retries wait until the batch has settled (the builder, 25 Dec 2026; found by the Phase 2 acceptance run).**
 *What:* `Submission.retry_lab_faults` retried a failed trial at the pass that found it, so trials that failed in different
 passes were retried in different batches, one job each. Now a failed trial is not retried while another trial of its batch is in
@@ -3694,6 +3707,21 @@ The scorer runs one child at a time, so the failures (`lab_io`) arrived about 22
 jobs, which under `jobs.total_max: 4`, shared with other problems' opening and hidden runs, ran from 03:59 to 06:09. The problem was
 released 3 hours after it was opened, and its student sat idle. *Reverse if:* the scorer comes to fail a batch's trials in one pass, or a
 retry's latency matters more than its job count.
+
+**D-177. The scripted agent answers what the live notebook makes owed (the lead, 25 Dec 2026; found by the Phase 2
+acceptance run).** *What:* after D-172 the planter (`student3-g2`) posted its intent and was refused at the next step:
+`answer_preflight` must answer every match of the intent's pre-flight and every other open problem, and the live
+notebook gave eight matches the scenario, written for a fresh rehearsal lab, could not know. The same holds for a key
+finding pushed by another student, which refuses `submit_trial` (`gate_key_finding`). D-172's handler in
+`tests/rehearsal/agent.py` (`act`) now answers each kind of owed item and calls again, at most 4 times in all:
+summaries are acknowledged `no_effect`, key findings answered `no_effect`, and a pre-flight refused "answer every match
+(or other problem) and no other" gets each missing id as `unrelated` and loses the ids not asked, in a copy of the
+step's arguments (the scenario's own answers are kept). The pre-flight filling is opt-in: only a step marked
+`"owed": true` gets it, and `build_roles.build_private_role_file` marks the `answer_preflight` steps of the private
+planter, so the public rehearsal scenarios still fail on a wrong pre-flight (the adversarial review's one medium
+finding; its lows added tests with the lab's real refusal text, two key findings and a refused answer). *Why:* the planter's items F1 to F5 test the lab's guards, not
+the board, and a real student answers these the same way. *Reverse if:* the planter is to test the pre-flight
+itself; then its scenario must read the matches from the intent's answer.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 

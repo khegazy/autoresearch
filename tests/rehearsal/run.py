@@ -1423,7 +1423,8 @@ def live_prepare(ctx: Ctx) -> None:
     ``ctx.source`` is the live lab's private repository, ``ctx.root`` the lead's driver folder outside every repository
     (``$AUTORESEARCH_SCRATCH/acceptance/test-lab``). The role file ``<private>/planter/role.md`` (mode 600; its folder is mode 700) is built from the
     scenarios of ``<private>/planter`` for the slot ``student3`` by :func:`build_private_role_file`, keyed on the planter: the newest agent of that slot that was not
-    replaced (a predecessor is history; the slot having none is a gap), recorded as ``planter`` in the baseline and read by ``live-check`` as :attr:`Ctx.planter` (D-173).
+    replaced (a predecessor is history; the slot having none is a gap) and that the lab runs or ``resume`` will start (``running``, or ``stopped`` as
+    ``created``, ``start_failed`` or ``owner_stop``, since the procedure stops every agent first; D-174; anything else is a gap), recorded as ``planter`` in the baseline and read by ``live-check`` as :attr:`Ctx.planter` (D-173).
     ``<root>/driver/items.json`` is written by :func:`write_items`.
     ``lab.yaml`` is only read, never edited, and ``serve`` is neither started nor stopped: every difference between it and what the acceptance
     run needs is printed as an action for the lead (the keys of ``want`` below; the noise run and the checkers' limits; the lab's own models;
@@ -1461,7 +1462,7 @@ def live_prepare(ctx: Ctx) -> None:
     at = lambda dotted: reduce(lambda d, k: d.get(k) if isinstance(d, dict) else None, dotted.split("."), s)  # noqa: E731
     # ``owner_stop`` too: the procedure stops every agent before this stage and resumes them all after ``start`` (D-174); a planter that then
     # does not run is the ``planter`` fault of ``live-check``.
-    gaps = [] if record and (can_run(record) or (record["state"], record["stop_reason"]) == ("stopped", "owner_stop")) else [f"the planter must be one the lab runs, and {PLANTER_SLOT} has " + (f"{planter} in state {record['state']}" if record else "no agent that was not replaced")]
+    gaps = [] if record and (can_run(record) or (record["state"], record["stop_reason"]) == ("stopped", "owner_stop")) else [f"the planter must be one the lab runs or that `resume` will start (stopped as owner_stop), and {PLANTER_SLOT} has " + (f"{planter} in state {record['state']}" if record else "no agent that was not replaced")]
 
     def attempt(check: Callable[[], object]) -> None:  # a failed check is a gap; the others still run. Git's text lists the repository's file names: only its first line is printed
         try:
