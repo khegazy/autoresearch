@@ -731,7 +731,7 @@ def test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_mater
             '"ok":true', '"ok": true'
         ), name
     for route, (_, text) in seen.items():
-        assert not [m for m in lab.marks if m in text] and not pings._HIDDEN_ID.findall(
+        assert not [m for m in lab.marks if m in text] and not pings.HIDDEN_ID.findall(
             text
         ), (route, text[:300])
     assert (
@@ -782,7 +782,7 @@ def test_s18_after_a_scripted_full_evaluation_nothing_an_agent_or_the_stand_in_r
         for name, text in texts.items():
             assert not [
                 s for s in secrets if s in text
-            ] and not pings._HIDDEN_ID.findall(text), (when, name)
+            ] and not pings.HIDDEN_ID.findall(text), (when, name)
         entries = [d for d in acceptance_decisions(lab)]
         history = texts.get("history", "")
         assert (len(entries), '"kind": "acceptance"' in history.replace('"kind":"acceptance"', '"kind": "acceptance"')) == ((0, False) if when == "before" else (1, True)), (when, entries)  # fmt: skip

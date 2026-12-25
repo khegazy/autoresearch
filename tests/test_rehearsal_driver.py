@@ -2570,7 +2570,7 @@ def test_live_check_never_prints_a_hidden_id_or_value(running, capsys):
     out = capsys.readouterr()
     assert "FAIL    programs and agents" in out.out
     for text in (out.out, out.err, str(stop.value)):
-        assert not rr._HIDDEN_ID.search(text)
+        assert not rr.HIDDEN_ID.search(text)
         assert not any(
             v in text
             for v in ("0.123456789", "0.31415926", "secret-case", "L-000001", "wrong")

@@ -9,6 +9,7 @@ The rig is that of ``test_review`` (real git repositories, the real ``Sessions``
 from __future__ import annotations
 
 import pytest
+from autoresearch import checkers as checkers_module
 from autoresearch import lab_manager
 from autoresearch.control import Control, UsageConfig
 from autoresearch.lab_view import ADDRESSED
@@ -90,9 +91,101 @@ def test_a_failed_review_with_a_recheck_still_pending_is_refused_until_the_reche
         and "not submitted yet" in got["reason"]
     ), got
     rv.review(
-        "pass"
-    )  # the recheck passes: nothing blocks the void (not needed, but allowed)
+        "fail"
+    )  # the recheck fails (through the lab): the original can be voided now
     assert void("RV-001")["ok"]
+
+
+def test_a_failed_review_whose_recheck_passed_is_refused_and_the_fix_stays_covered(
+    rv, void
+):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001
+    fix = rv.commit("fix")
+    rv.nominate(fix)
+    rv.review("pass")  # RV-002 rechecks RV-001 and passes: the failure is resolved
+    got = void("RV-001")
+    assert (
+        not got["ok"]
+        and "RV-002 passed" in got["reason"]
+        and "nothing to void" in got["reason"]
+    ), got
+    assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is None and fix in coverage(rv).covered  # fmt: skip
+    assert rv.events("review.voided") == []
+
+
+def test_a_recheck_that_failed_on_its_merits_after_its_original_was_voided_is_a_first_failure_with_a_recheck(
+    rv, void
+):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001, the lab's fault
+    first = rv.commit("fix")
+    rv.nominate(first)
+    rv.review("fail")  # RV-002, the recheck: fails on its merits
+    assert (
+        rv.nominate(rv.commit("fix again"))["code"] == "review_failed"
+    )  # the chain is dead while RV-001 counts
+    assert void("RV-001")["ok"]  # allowed: its recheck did not pass
+    assert (
+        coverage(rv).unresolved["RV-002"][2] is False
+    )  # RV-002 is a first failure now: not dead
+    second = rv.commit("fix thrice")
+    assert (
+        rv.nominate(second)["code"] == "unreviewed"
+    )  # a recheck of RV-002 starts, not review_failed
+    again = rv.assignment("reviewer-RV-003")
+    assert (
+        again.detail["recheck_of"] == ["RV-002"]
+        and again.target == f"{first}..{second}"
+    )
+
+
+def test_a_void_that_crashed_after_the_record_is_finished_by_a_retry_and_a_finished_one_is_refused(
+    rv, monkeypatch
+):
+    rv.nominate(rv.head)
+    rv.review("fail")
+    real = checkers_module.append_decision
+    monkeypatch.setattr(
+        checkers_module,
+        "append_decision",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("disk")),
+    )
+    with pytest.raises(OSError):
+        rv.checkers.void_review("RV-001", REASON)
+    monkeypatch.setattr(checkers_module, "append_decision", real)
+    assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is not None and not rv.events("review.voided")  # the record only  # fmt: skip
+    assert "RV-001" in rv.checkers.void_review("RV-001", "a retry's reason is not used")
+    assert read_decisions(rv.sub.decisions.path)[-1].kind == "review_voided"
+    told = rv.events("review.voided")
+    assert [e["data"]["agent"] for e in told] == ["student1-g1", "postdoc"] and all(e["data"]["reason"] == REASON for e in told)  # fmt: skip
+    with pytest.raises(ValueError, match="voided already"):
+        rv.checkers.void_review("RV-001", REASON)
+    assert len(rv.events("review.voided")) == 2 and sum(d.kind == "review_voided" for d in read_decisions(rv.sub.decisions.path)) == 1  # fmt: skip
+
+
+def test_a_void_that_crashed_between_its_two_events_tells_only_who_was_not_told(
+    rv, monkeypatch
+):
+    rv.nominate(rv.head)
+    rv.review("fail")
+    real, calls = checkers_module.emit, []
+
+    def flaky(*args, **kwargs):
+        calls.append(args[1])
+        if len(calls) == 2:
+            raise OSError("disk")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checkers_module, "emit", flaky)
+    with pytest.raises(OSError):
+        rv.checkers.void_review("RV-001", REASON)
+    monkeypatch.setattr(checkers_module, "emit", real)
+    rv.checkers.void_review("RV-001", REASON)
+    assert [e["data"]["agent"] for e in rv.events("review.voided")] == [
+        "student1-g1",
+        "postdoc",
+    ]
 
 
 def test_a_lab_without_code_review_and_a_lab_that_is_not_running_refuse_the_command(

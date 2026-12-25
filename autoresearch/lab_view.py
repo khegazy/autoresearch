@@ -33,8 +33,8 @@ from autoresearch.control import queue_held
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import NoArguments, Refusal, Tool, run_locked
 from autoresearch.pings import (
-    _HIDDEN_ID,
     AGENT_TEXT,
+    HIDDEN_ID,
     REPLY_CHARS,
     Event,
     emit,
@@ -803,7 +803,7 @@ class LabView:
             "report_marks": {r: m and m.value for r, m in marks.items()},
             # What the marker asked for: a report sent back or returned is revised from it (spec Sec. 3.2, ``reason``; D-082).
             # Typed text, so cut to a message's length and with any hidden id masked, as the consoles mask it (review of D-082).
-            "mark_reasons": {r: show(_HIDDEN_ID.sub("<hidden>", m.reason)[: sub.lab.communication.message_max_chars], "text") for r, m in marks.items() if m and m.reason},
+            "mark_reasons": {r: show(HIDDEN_ID.sub("<hidden>", m.reason)[: sub.lab.communication.message_max_chars], "text") for r, m in marks.items() if m and m.reason},
             "ideas": self.ideas({p.id for p in problems}),
         }  # fmt: skip
         if (

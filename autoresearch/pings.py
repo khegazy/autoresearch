@@ -170,7 +170,7 @@ MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); 
 # A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
 # word boundaries, which an id after "_", a letter or an escaped newline ("\\nH-000123") would defeat; only a capital before it
 # is excluded, so an alert id such as AL-000123 is not taken for an L- run.
-_HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB|HW)-[0-9]{6,}")
+HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB|HW)-[0-9]{6,}")
 
 Channel = Literal["slack", "email", "inbox"]
 
@@ -341,7 +341,7 @@ def event_class(event: Event) -> str | None:
     if (
         EVENTS.get(event.event, ("", False, None))[2] == "hidden"
         or bool(event.data.get("hidden"))
-        or _HIDDEN_ID.search(searched)
+        or HIDDEN_ID.search(searched)
     ):
         return "hidden"
     return EVENTS.get(event.event, ("", False, None))[2]

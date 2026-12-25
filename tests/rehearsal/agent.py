@@ -77,7 +77,7 @@ GIT_IDENTITY = ["-c", "user.name=Rehearsal Agent", "-c", "user.email=agent@lab.i
 READS = frozenset({"lab_state", "get_trial", "leaderboard", "read_rules", "wound_down"})
 HIDDEN_ID = re.compile(
     r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}"
-)  # as autoresearch.pings._HIDDEN_ID
+)  # as autoresearch.pings.HIDDEN_ID
 SLOT = re.compile(r"\$\{([^}]+)\}")
 FILTERS = {
     "int": lambda text: int(re.search(r"\d+", text)[0]),

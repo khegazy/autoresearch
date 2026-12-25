@@ -72,7 +72,7 @@ from autoresearch.lab_manager import (
     load_config,
     lock_status,
 )
-from autoresearch.pings import _HIDDEN_ID, SECRET_URL, PingConfig
+from autoresearch.pings import HIDDEN_ID, SECRET_URL, PingConfig
 from autoresearch.records import (
     Approach,
     Audit,
@@ -1685,7 +1685,7 @@ def lease(ctx: Ctx) -> None:
 
 def scrub(text: str, pointer: str, empty: str = "") -> str:
     """The first line of ``text`` (150 characters, shown for Slack), or ``pointer`` if a hidden run id is anywhere in it: the one filter of what a driver prints or posts from an error."""
-    if _HIDDEN_ID.search(text):
+    if HIDDEN_ID.search(text):
         return pointer
     return show(text.splitlines()[0][:150] if text.strip() else empty, "slack")
 
