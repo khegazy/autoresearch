@@ -3549,9 +3549,9 @@ D-160 driver used a 0.3 s lease and failed on any stall longer than that; it use
 *Why:* four CI-only timing failures on recent pull requests (among them #56 and #59) each cost a 25-minute CI round, and none showed on a
 quiet login node. *Left unchanged:* the hook bound of 14 s against the hook's own 10 s deadline (`tests/test_hooks.py`),
 since a wider bound would stop guarding the 15 s the spec allows; lower bounds and sleeps before "nothing must happen"
-assertions, which slowness cannot break. *Not verified locally:* the edits to `tests/the_lab_api/test_slurm_patches.py`,
-which need `the_lab` and run only in CI. *Reverse if:* the pinned check misses CI failures again; then measure the GitHub
+assertions, which slowness cannot break. The edits to `tests/the_lab_api/test_slurm_patches.py` first broke the CI job of the patched the_lab.api (they imported `tests/helpers.py`, which that Python cannot import) and were then run locally with that install's Python (`CLAUDE.md`). *Reverse if:* the pinned check misses CI failures again; then measure the GitHub
 runner's load and pin to match it.
+
 **D-166. The Phase 2 acceptance run on the live test lab is checked by two read-only driver stages scoped by a
 baseline (the lead, 24 Dec 2026; live acceptance tooling).** *What:* the rehearsal driver (`tests/rehearsal/run.py`)
 was rehearsal-only: `prepare` rewrites settings, its lease ends the lab after three hours, and `phase2` waits for the
