@@ -1010,18 +1010,18 @@ class Checkers:
                 )  # one line can hold any amount of code: it fails the cap as a binary file does
             if not only and (nearest is None or sizes[nearest] > cap):
                 what = "has no reviewed ancestor to count from" if nearest is None else f"adds a binary file, a line of more than {MAX_LINE_CHARS} characters or more than {cap} lines" if sizes[nearest] == math.inf else f"adds {sizes[nearest]} lines to the reviewed commit with the smallest change, more than the {cap} that checkers.reviewer.minor_max_lines allows"  # fmt: skip
-                raise Refusal("unreviewed", f"commit {commit[:12]} is not a minor change: it {what}. Send the batch without minor: the first batch at new code starts its review")  # fmt: skip
+                raise Refusal("unreviewed", f"commit {commit[:12]} is not a minor change: it {what}. Send the call without minor: the first submit_trial call at new code starts its review")  # fmt: skip
             lines = (
                 None if sizes[nearest] == math.inf else sizes[nearest]
             )  # a binary file: no line count, and JSON has no Infinity
-            emit(sub.events, "trial.minor", approach.id, f"a batch of {approach.id} at {commit[:12]} ran without an early review ({'configuration files only' if only else 'flagged minor'}): {'a binary file' if lines is None else f'{lines} lines'} from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": lines, "config_only": bool(only), "student": approach.student})  # fmt: skip
+            emit(sub.events, "trial.minor", approach.id, f"a submit_trial call of {approach.id} at {commit[:12]} ran without an early review ({'configuration files only' if only else 'flagged minor'}): {'a binary file' if lines is None else f'{lines} lines'} from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": lines, "config_only": bool(only), "student": approach.student})  # fmt: skip
             return
         if found[2] == "pending":
             raise not_covered(*found)
         agents = sub.state_dir / "agents"
         open_ = [p.parent.name for p in sorted(agents.glob("reviewer-*/assignment.json")) if (a := self.assignment(p.parent.name)) and a.kind == "first_batch" and a.detail.get("approach") == approach.id and self.written(p.parent.name) is None]  # fmt: skip
         if open_:
-            raise Refusal("unreviewed", f"commit {commit[:12]} is new code, and {open_[0].removeprefix('reviewer-')}, the early review of {approach.id}, is still open: a batch at another new commit waits for it. Try again after it is submitted (you are told with review.submitted)")  # fmt: skip
+            raise Refusal("unreviewed", f"commit {commit[:12]} is new code, and {open_[0].removeprefix('reviewer-')}, the early review of {approach.id}, is still open: a submit_trial call at another new commit waits for it. Try again after it is submitted (you are told with review.submitted)")  # fmt: skip
         found = self.review_of(approach, [commit], {"kind": "first_batch", "requested_by": "lab_manager", "purpose": f"The first batch of {approach.id} at {commit[:12]}, code the lab has not reviewed yet."})  # fmt: skip
         if (
             found[2] != "started"

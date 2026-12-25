@@ -1572,7 +1572,7 @@ class Submission:
         Returns
         -------
         dict
-            ``{trials: [{id, state, waiting_for}], reserved_node_hours}``; a trial the gates passed
+            ``{trials: [{id, batch, state, waiting_for}], reserved_node_hours}`` (``batch``: the B- id of the Slurm job the trial runs in, D-191); a trial the gates passed
             is ``pending`` and moves on as :meth:`step` finds no hold left.
 
         Raises

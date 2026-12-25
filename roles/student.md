@@ -61,8 +61,8 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    steps are your approach's `trial_steps`). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a
    result; a local run is one nobody can check.
    *What a batch is.* A batch is one Slurm job: at most as many trials as one node has GPUs, all with the same commit, template and steps. The lab packs the trials of
-   your `submit_trial` calls into batches by submission order and timing. It does not try to keep the arms or the seed pairs of a comparison together (they may or may not share a batch), and
-   different commits never share a batch. So a report states which trials shared a batch, a node or a start time only as read from each trial's
+   your `submit_trial` calls into batches by submission order and timing. It does not try to keep the arms or the seed pairs of a comparison together (arms at one commit may or may not share a batch; a refinement comparison's arms never do), and
+   different commits never share a batch. So a report states which trials shared a batch or a start time (and a node: only trials of one batch are known to share one) only as read from each trial's
    `run.batch` and `result.started_at` (`get_trial`), never from how you submitted them.
    *Review of new code (from phase 2).*
    - **A new commit starts its review.** The first `submit_trial` call on new code (a commit no passed review covers) runs, and it also starts
