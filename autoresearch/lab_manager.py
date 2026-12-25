@@ -75,14 +75,14 @@ from autoresearch.control import (
 from autoresearch.digest import run_digests
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
-from autoresearch.git_fetch import adopt_main, bundle_branch, fetch_commit, lab_git
+from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
 from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
 from autoresearch.library import Library
 from autoresearch.pings import PingConfig, Pinger, RefusalMonitor, emit
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
-from autoresearch.pulls import Pulls
+from autoresearch.pulls import Pulls, adopt_main
 from autoresearch.records import (
     Approach,
     Candidate,
@@ -456,31 +456,38 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
 
 
 def follow_main(root: Path, settings: Settings, events: JsonlLog) -> None:
-    """Bring the owner's ``main`` into the lab at ``serve``'s start (D-178): the lab's ``main`` moves only here and in a pull request's merge (:meth:`~autoresearch.pulls.Pulls.fetch_main`, a lab with ``github`` settings).
+    """Bring the owner's ``main`` into the lab at ``serve``'s start (D-178), for a lab with no ``github`` settings; with them it does nothing, because GitHub is the source of ``main`` (:meth:`~autoresearch.pulls.Pulls.fetch_main`).
 
     Without this a lab with no ``github`` never sees the owner's later commits, new problems take the stale commit as ``baseline_commit``, and a student's
-    branch lacks files that were added to ``main`` since (the review-test runner, 25 Dec 2026). The clone's ``origin`` ``main`` is fetched into ``refs/lab/origin-main``; then
+    branch lacks files that were added to ``main`` since (the review-test runner, 25 Dec 2026). Following the clone's ``origin`` as well as GitHub could
+    adopt a local commit that GitHub lacks, and every later ``fetch_main`` would then be refused. The clone's ``origin`` ``main`` is fetched into ``refs/lab/origin-main``; then
 
     - equal to the lab's ``main``: nothing happens;
-    - the lab's ``main`` is an ancestor: it is adopted (:func:`~autoresearch.git_fetch.adopt_main`) and ``main.moved`` tells everyone that a branch must merge ``main`` before its next trial;
-    - anything else (a diverged or older origin): nothing moves; ``main.diverged`` tells the owner, who must reconcile it.
+    - the lab's ``main`` is an ancestor: it is adopted (:func:`~autoresearch.pulls.adopt_main`, which writes ``main.moved``: a branch must merge ``main`` before its next trial);
+    - anything else (a diverged or older origin, or a ``main`` that is not a commit): nothing moves, a warning is logged and ``main.diverged`` tells the owner, who must reconcile it. It repeats at every start.
 
     A fetch that fails (the origin may be unreachable) is logged and the start goes on. ``root`` is the scratch folder.
     """
     clone, name = root / "project", settings.project.main_branch
+    if settings.github:
+        return
     try:
         fetch_origin(clone, f"+refs/heads/{name}:refs/lab/origin-main")
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         logger.warning("the lab's %s was not compared with the origin's: %s", name, redact_url(str(error)))  # fmt: skip
         return
-    old, new = (lab_git(clone, "rev-parse", "--verify", ref) for ref in (f"refs/heads/{name}", "refs/lab/origin-main"))  # fmt: skip
-    if old == new:
+    old = lab_git(clone, "rev-parse", "--verify", f"refs/heads/{name}")
+    try:
+        new = lab_git(clone, "rev-parse", "--verify", "refs/lab/origin-main^{commit}")
+    except (
+        RuntimeError
+    ):  # an annotated tag peels to its commit; a blob or a tree has none
+        new = None
+    if new == old or (new and adopt_main(root, name, new, events)):
         return
-    if adopt_main(root, name, new):
-        emit(events, "main.moved", name, f"{name} moved from {old} to {new}: merge {name} into your branch before your next trial")  # fmt: skip
-    else:
-        logger.warning("the origin's %s (%s) does not contain the lab's (%s): the lab kept its own", name, new, old)  # fmt: skip
-        emit(events, "main.diverged", name, f"the origin's {name} {new} does not contain the lab's {name} {old}: the lab kept its own; reconcile them")  # fmt: skip
+    found = new or f"{lab_git(clone, 'cat-file', '-t', 'refs/lab/origin-main')} {lab_git(clone, 'rev-parse', 'refs/lab/origin-main')}, which is not a commit,"  # fmt: skip
+    logger.warning("the origin's %s (%s) does not contain the lab's (%s): the lab kept its own", name, found, old)  # fmt: skip
+    emit(events, "main.diverged", name, f"the origin's {name} is {found} and does not contain the lab's {name} {old}: reconcile them")  # fmt: skip
 
 
 # ------------------------------------------------------------------------------ lock record

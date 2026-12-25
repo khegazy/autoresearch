@@ -3684,15 +3684,24 @@ accepted; one that is then not resumed is the `planter` fault of `live-check` (D
 review-test runner (`poisson1d/run_tests.py`) on 23 Dec, but the lab stayed at the 15 Dec commit: problems opened since took it as
 `baseline_commit`, every student branch lacked the runner, and every Phase 2 code review failed. After `check_scoring_commits`,
 `serve` now runs `follow_main`: it fetches the origin's `main` into `refs/lab/origin-main` (the safe options of the scoring check,
-now one function, `fetch_origin`). If the lab's `main` is an ancestor of it, the lab adopts it (`adopt_main`, in `git_fetch.py`: the
-ancestor test, `update-ref`, and the pushes to the mirror and the hidden clone, now also what `Pulls.fetch_main` calls) and writes
-`main.moved`, which every agent sees (`lab_view.BROADCAST`) and which tells a branch to merge `main` before its next trial. If the two
-are equal nothing happens. If the origin's `main` does not contain the lab's (diverged or older) nothing moves, a warning is logged
-and the owner gets `main.diverged`. A fetch that fails is logged and the start goes on. The refusal of a changed protected file
-(gate 3.4) now also says to merge `main` into the branch. *Why:* the gate requires protected files to equal the lab's `main`, so once
-the lab's `main` holds the runner a student who merges `main` gets a reviewable commit. The lab never goes back, as for a merge.
-Problems opened before the move keep their `baseline_commit` (not changed here). *Reverse if:* the lab clones the project afresh at
-each start, or the owner moves `main` only through pull requests of the lab's own GitHub repository.
+now one function, `fetch_origin`). If the lab's `main` is an ancestor of it, the lab adopts it with `adopt_main` (in `pulls.py`,
+also what `Pulls.fetch_main` calls): the ancestor test, the pushes to the mirror and the hidden clone, then the move of the lab's own
+`main`, then the event `main.moved`, which every agent sees (`lab_view.BROADCAST`) and which tells a branch to merge `main` before its
+next trial. If the two are equal nothing happens. If the origin's `main` does not contain the lab's (diverged or older), or is not a
+commit (a blob or a tree; an annotated tag is peeled to its commit), nothing moves, a warning is logged and the owner gets
+`main.diverged`, which repeats at every start until the owner reconciles them. A fetch that fails is logged and the start goes on.
+`follow_main` does nothing in a lab with `github` settings: GitHub is then the source of `main`, and following the clone's origin
+too could adopt a local commit that GitHub lacks, after which every `fetch_main` would be refused. The refusal of a changed
+protected file (gate 3.4) now also says to merge `main` into the branch. *Why:* the gate requires protected files to equal the lab's
+`main`, so once the lab's `main` holds the runner a student who merges `main` gets a reviewable commit. The lab never goes back, as
+for a merge. Problems opened before the move keep their `baseline_commit` (not changed here). *Adversarial review (df46559):* one
+high and two medium findings, fixed. (1) The lab's `main` moved before the two pushes, so a failed push (stale lock, full disk) left
+the mirror stale for good, because the next start found the lab's `main` already equal to the origin's: the pushes now come first and
+the lab's `main` moves last, so the next start or poll repeats the whole step. (2) An origin `main` that is not a commit crashed every
+start: it is resolved with `^{commit}` and treated like a diverged origin. (3) In a lab with `github` settings the two paths could
+fight: `follow_main` now does nothing there. A low finding was also fixed: a merge on GitHub told no agent that `main` moved
+(`pr.merged` is journal-only); `adopt_main` now writes `main.moved` for both paths. *Reverse if:* the lab clones the project afresh
+at each start, or the owner moves `main` only through pull requests of the lab's own GitHub repository.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 

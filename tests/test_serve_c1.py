@@ -254,6 +254,69 @@ def test_a_start_moves_nothing_unless_origins_main_contains_the_labs(lab, tmp_pa
         assert "does not contain the lab's" in caplog.text
 
 
+def main_events(lab, name: str) -> list[dict]:
+    return [e for e in read_jsonl(lab.state / "events.jsonl") if e["event"] == name]
+
+
+def test_a_push_that_fails_leaves_the_labs_main_where_it_was_and_the_next_start_does_it_all(lab, tmp_path):  # fmt: skip
+    source, before = main_follow_lab(lab, tmp_path, "ahead")
+    newer = git(source, "rev-parse", "main")
+    objects = lab.scratch / "mirror.git" / "objects"
+    objects.chmod(0o500)  # the push needs a folder to unpack into
+    try:
+        sockets, _ = choose_sockets(None, lab.holder)
+        with pytest.raises(RuntimeError, match="push failed"):
+            asyncio.run(lab_manager.serve(lab.private, sockets))
+    finally:
+        objects.chmod(0o700)
+    assert git(lab.scratch / "project", "rev-parse", "main") == before and not main_events(lab, "main.moved")  # fmt: skip
+    serve_to_step_5(lab)
+    assert git(lab.scratch / "project", "rev-parse", "main") == git(lab.scratch / "mirror.git", "rev-parse", "main") == git(lab.scratch / "project-hidden", "rev-parse", "refs/lab/main") == newer  # fmt: skip
+    assert len(main_events(lab, "main.moved")) == 1
+
+
+@pytest.mark.parametrize("kind", ["annotated tag", "blob", "tree"])
+def test_an_origin_main_that_is_not_a_commit_does_not_stop_the_start(lab, tmp_path, kind, caplog):  # fmt: skip
+    source, before = main_follow_lab(lab, tmp_path, "ahead")
+    git(
+        lab.scratch / "project", "fetch", "-q", "origin"
+    )  # the pinned commit is in the clone, as at any start
+    newer = git(source, "rev-parse", "main")
+    if kind == "annotated tag":
+        git(source, "tag", "-a", "-m", "tag", "v1", newer)
+    if kind == "blob":
+        (source / "blob.txt").write_text("not a commit")
+        made = git(source, "hash-object", "-w", "blob.txt")
+    elif kind == "tree":
+        made = git(source, "rev-parse", f"{newer}^{{tree}}")
+    else:
+        made = git(source, "rev-parse", "v1")
+    (source / ".git" / "refs" / "heads" / "main").write_text(
+        made + "\n"
+    )  # git update-ref refuses a branch that is not a commit
+    serve_to_step_5(lab)
+    project = git(lab.scratch / "project", "rev-parse", "main")
+    if (
+        kind == "annotated tag"
+    ):  # it peels to a commit that contains the lab's main: adopted
+        assert project == newer and len(main_events(lab, "main.moved")) == 1
+    else:
+        assert project == before and not main_events(lab, "main.moved")
+        (told,) = main_events(lab, "main.diverged")
+        assert kind in told["summary"] and made in told["summary"] and "not a commit" in told["summary"]  # fmt: skip
+
+
+def test_a_lab_with_github_settings_does_not_follow_the_origin(lab, tmp_path):
+    from types import SimpleNamespace
+
+    main_follow_lab(lab, tmp_path, "ahead")
+    before = git(lab.scratch / "project", "rev-parse", "main")
+    log = lab_manager.JsonlLog(lab.state / "events.jsonl")
+    lab_manager.follow_main(lab.scratch, SimpleNamespace(github=object(), project=SimpleNamespace(main_branch="main")), log)  # fmt: skip
+    assert git(lab.scratch / "project", "rev-parse", "main") == before == git(lab.scratch / "mirror.git", "rev-parse", "main")  # fmt: skip
+    assert not main_events(lab, "main.moved")
+
+
 def test_a_start_goes_on_when_origin_cannot_be_reached_for_main(lab, tmp_path, caplog):  # fmt: skip
     _, before = main_follow_lab(lab, tmp_path, "ahead")
     pin = git(
