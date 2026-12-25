@@ -97,15 +97,20 @@ def test_without_attack_tests_the_self_check_says_missing_and_fails(ready, capsy
     assert sum(s == "PASS" for s in report.values()) == 4
 
 
-def test_a_failing_attack_test_fails_the_self_check(ready, capsys):
+def test_a_failing_attack_test_fails_the_self_check_and_is_named_without_its_reason(
+    ready, capsys
+):
+    """The report names the failed test (the flake of 25 Dec could not be traced), but never the assertion text (it may
+    hold private lab content) and never a ``FAILED`` line that the test itself printed before pytest's summary."""
     (ready.attack_tests / "test_attack.py").write_text(
-        "import pytest\n\n@pytest.mark.selfcheck\ndef test_not_blocked():\n    assert False\n"
+        "import pytest\n\n@pytest.mark.selfcheck\ndef test_not_blocked():\n"
+        "    print('FAILED fake.py::forged - printed by the test')\n    assert 'PRIVATE-TEXT' == 'x'\n"
     )
     assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
     out = capsys.readouterr().out
     assert "FAIL    attack tests (proofs S6, S11, S18, S19): " in out
-    # The report names the failed test, not only pytest's "1 failed" line (the flake of 25 Dec could not be traced).
-    assert "FAILED test_attack.py::test_not_blocked" in out and "1 failed" in out
+    assert "FAILED test_attack.py::test_not_blocked\n" in out and "1 failed" in out
+    assert "PRIVATE-TEXT" not in out and "forged" not in out
 
 
 @pytest.mark.parametrize(

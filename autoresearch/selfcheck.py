@@ -252,8 +252,19 @@ def self_check(
         capture_output=True, text=True, cwd=tests, env={**os.environ, "AUTORESEARCH_PRIVATE": str(private)},
     )  # fmt: skip
     output = attack.stdout.strip().splitlines() or [""]
-    # The summary line says "1 failed"; the ``-rfE`` lines name the tests (at most MAX_NAMED, cut at 200 characters).
-    named = [line[:200] for line in output if line.startswith(("FAILED ", "ERROR "))]
+    # Only the test ids of the ``-rfE`` lines after "short test summary info" are reported, never their " - reason": an
+    # assertion text can hold content of the private lab, and the report is pasted into public places.
+    after = output[
+        next(
+            (i for i, line in enumerate(output) if "short test summary info" in line),
+            len(output),
+        ) :
+    ]
+    named = [
+        line.split(" - ", 1)[0]
+        for line in after
+        if line.startswith(("FAILED ", "ERROR "))
+    ]
     summary = output[-1]
     if attack.returncode == _NO_TESTS_COLLECTED:
         results.append(

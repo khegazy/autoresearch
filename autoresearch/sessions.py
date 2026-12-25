@@ -151,9 +151,34 @@ _TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
 # thirty starts, docs/sites/perlmutter.qmd section 7 item 8); the only error that is retried.
 # In a tmux pane podman prints only this line, without the "pasta failed" line it prints to a
 # pipe (measured 2026-12-15, exit status 126), so this is the text both forms share.
-_TRANSIENT = "netlink: Unexpected sequence number"
+# Only the netlink line is matched, not "pasta failed ..." (a pipe prints both, a pane only this line), and not every
+# 126: other start failures are real (docs/sites/perlmutter.qmd Section 7, item 8).
+TRANSIENT_START_FAILURE = "netlink: Unexpected sequence number"
 
 WindDown = Callable[[str, float], bool]
+
+
+def container_state(name: str, podman: str, env: Mapping[str, str]) -> str:
+    """Return the state podman lists for container ``name`` (``running``, ``created``, ...), or ``""`` if there is none."""
+    ps = [
+        "ps",
+        "--all",
+        "--filter",
+        f"name=^{re.escape(name)}$",
+        "--format",
+        "{{.State}}",
+    ]
+    return subprocess.run([podman, *ps], env=env, capture_output=True, text=True, timeout=300).stdout.strip()  # noqa: S603  # fmt: skip
+
+
+def remove_container(
+    name: str, podman: str, env: Mapping[str, str], check: bool = True
+) -> None:
+    """Remove container ``name`` if it exists (SIGTERM, then SIGKILL after :data:`TERM_SECONDS`); ``check``: raise if podman fails."""
+    rm = [podman, "rm", "--force", "--time", str(TERM_SECONDS), "--ignore", name]
+    subprocess.run(  # noqa: S603
+        rm, env=env, capture_output=True, text=True, check=check, timeout=300
+    )
 
 
 class ResumeRecordError(RuntimeError):
@@ -1170,7 +1195,7 @@ class Sessions:
         otherwise hand the container tool its own environment (podman-hpc mounts host
         folders from ``MOUNT_*`` variables; ``docs/sites/perlmutter.qmd`` section 3).
         ``remain-on-exit`` keeps a dead pane, so its text (the podman error) can be read
-        before the session is removed. A failure whose text contains :data:`_TRANSIENT` is
+        before the session is removed. A failure whose text contains :data:`TRANSIENT_START_FAILURE` is
         tried again, up to :data:`START_ATTEMPTS` times in all.
         """
         env = [
@@ -1189,8 +1214,7 @@ class Sessions:
                 # creates the container first ("created", then removed by --rm; measured). `ps`, not
                 # `container inspect`: inspect fails on a login node other than the one that built the
                 # image ("getting graph driver info"; measured 16 Dec 2026, perlmutter.qmd Section 16).
-                status = self._podman("ps", "--all", "--filter", f"name=^{re.escape(name)}$", "--format", "{{.State}}", check=False)  # fmt: skip
-                if status.stdout.strip() == "running":
+                if container_state(name, self.podman, podman_env(self.podman_scratch)) == "running":  # fmt: skip
                     return
                 if pane_dead(self.sockets, name) is not False:  # the command has ended
                     text = run_tmux(self.sockets, "capture-pane", "-p", "-t", f"={name}:", check=False).stdout.strip()  # fmt: skip
@@ -1199,7 +1223,7 @@ class Sessions:
             self._end_session(
                 name
             )  # a client still mounting the image after START_TIMEOUT_S is ended like any other (D-117)
-            if _TRANSIENT not in text or attempt == START_ATTEMPTS:
+            if TRANSIENT_START_FAILURE not in text or attempt == START_ATTEMPTS:
                 raise start_failure(name, attempt, text)
             logger.warning(
                 "%s: transient start failure, trying again: %s", name, text[-200:]
@@ -1217,7 +1241,7 @@ class Sessions:
         session killed at once left them mounted. On one login node 752 such mounts made every file read slow, a score
         took up to 9 minutes and a Python import 14 s against 0.5 s (live run, 21 Dec 2026; D-117).
         """
-        self._podman("rm", "--force", "--time", str(TERM_SECONDS), "--ignore", name)
+        remove_container(name, self.podman, podman_env(self.podman_scratch))
         deadline = time.monotonic() + CLIENT_EXIT_S
         while pane_dead(self.sockets, name) is False and time.monotonic() < deadline:
             time.sleep(START_POLL_S)
