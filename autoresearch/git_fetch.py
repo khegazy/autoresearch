@@ -411,6 +411,8 @@ def check_tree(
 
 STUDENT_REF = "refs/lab/student/{}"  # per commit the lab took from a student before the lab's ``main`` held it, in the lab's clone; never deleted (:func:`record_student_commits`)
 
+BACKFILL_MARKER = "refs/lab/student-backfill"  # in the lab's clone, at ``main``'s tip: ``serve`` backfilled :data:`STUDENT_REF` from the run records once (D-179)
+
 
 def record_student_commits(
     lab_repo: Path, commits: Iterable[str], main_branch: str | None

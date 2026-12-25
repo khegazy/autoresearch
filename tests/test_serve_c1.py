@@ -23,6 +23,7 @@ import yaml
 from autoresearch.agent import STANDIN_STOP_HOOK
 from autoresearch.digest import DigestConfig, run_digests
 from autoresearch.durable import read_jsonl
+from autoresearch.git_fetch import BACKFILL_MARKER
 from autoresearch.lab_manager import (
     check_config_repos,
     choose_sockets,
@@ -310,21 +311,36 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
     assert "fast-forwards student work" in caplog.text
 
 
-@pytest.mark.parametrize("recorded", [False, True])
-def test_the_backfill_of_student_refs_runs_only_while_the_clone_has_none(lab, tmp_path, recorded):  # fmt: skip
-    """D-179: the first start of a lab from before D-179 records every run commit, also one that ``main`` holds (its history is ambiguous). Once the clone has a student ref, a start adds none: only ``fetch_commit`` writes them, and it skips a commit that ``main`` holds."""
-    source, before = main_follow_lab(lab, tmp_path, "ahead")
+@pytest.mark.parametrize("marked", [False, True])
+def test_the_backfill_of_student_refs_runs_once_and_leaves_a_marker(lab, tmp_path, marked):  # fmt: skip
+    """D-179: the first start of a lab records every run commit, also one that ``main`` holds (its history is ambiguous), and leaves ``refs/lab/student-backfill`` at ``main``'s tip. With the marker a start adds no ref: only ``fetch_commit`` writes them, and it skips a commit that ``main`` holds."""
+    _, before = main_follow_lab(lab, tmp_path, "ahead")
     clone = lab.scratch / "project"
-    git(clone, "fetch", "-q", "origin")
-    if recorded:  # an earlier fetch of a student's commit
-        later = git(source, "rev-parse", "main")
-        git(clone, "update-ref", f"refs/lab/student/{later}", later)
+    if (
+        marked
+    ):  # an earlier start (a restart after a student submitted at ``main``'s tip)
+        git(clone, "update-ref", BACKFILL_MARKER, before)
     (lab.state / "runs" / "T-001").mkdir(parents=True)
     (lab.state / "runs" / "T-001" / "run.json").write_text(
         json.dumps({"commit": before, "kind": "agent"})
     )  # a student submitted at the commit that ``main`` holds
     serve_to_step_5(lab)
-    assert (f"refs/lab/student/{before}" in git(clone, "for-each-ref")) == (not recorded)  # fmt: skip
+    assert (f"refs/lab/student/{before}" in git(clone, "for-each-ref")) == (not marked)  # fmt: skip
+    assert git(clone, "rev-parse", BACKFILL_MARKER) == before  # ``main``'s tip when the backfill ran (``follow_main`` then adopts the owner's newer commit)  # fmt: skip
+
+
+def test_a_fresh_lab_gets_the_backfill_marker_at_its_first_start(lab, tmp_path):
+    """No runs, so nothing to record; the marker is written all the same, and a student's later submit at ``main``'s tip is not recorded by a restart."""
+    _, before = main_follow_lab(lab, tmp_path, "ahead")
+    clone = lab.scratch / "project"
+    serve_to_step_5(lab)
+    assert git(clone, "rev-parse", BACKFILL_MARKER) == before and "refs/lab/student/" not in git(clone, "for-each-ref")  # fmt: skip
+    (lab.state / "runs" / "T-001").mkdir(parents=True)
+    (lab.state / "runs" / "T-001" / "run.json").write_text(
+        json.dumps({"commit": before, "kind": "agent"})
+    )
+    serve_to_step_5(lab)  # the restart
+    assert "refs/lab/student/" not in git(clone, "for-each-ref")
 
 
 def main_events(lab, name: str) -> list[dict]:
