@@ -395,7 +395,7 @@ run, not derived from a job list). `run cleanup` ends everything at any time.
 **Before the acceptance run.** The acceptance run (`phase2.md`, Section 6) uses real agents and the same scripted
 planter, with the private scenario. This must exist in the private test-lab repository, and nothing of it in this one:
 
-- The planter's scenario folder, with one `go-<item>` step per item (the `phase2` stage writes the go files; the lead does
+- The planter's scenario folder, with one `go-<item>` step per item (`live-check` writes the go files; the lead does
   not).
 - Scripted-checker scenarios for the site rehearsal only, which name the planted details. They run once in the rehearsal;
   the acceptance run uses real checkers.
@@ -406,6 +406,51 @@ planter, with the private scenario. This must exist in the private test-lab repo
 - `evaluation.overfit_gap` set by the stand-in from visible numbers, before any candidate's hidden evaluation.
 - The credentials that the pull-request items need (after package F), and a new problem given through the stand-in's
   terminal.
+
+**The live procedure.** The driver has two more stages for the live lab, `live-prepare` and `live-check`
+(`tests/rehearsal/run.py`, its docstring). They take only `--root` (a driver folder of the lead's, outside every repository) and
+`--source` (the live lab's private repository), build nothing but the role file, clone nothing, start no lease, never pause
+the lab, post nothing to Slack, leave no marker and wait for nothing, so each may be run as often as needed. They never edit
+`lab.yaml` and never start or stop `serve`. Neither prints a hidden case name, reference, unrounded hidden score or `H-`/`L-` run id,
+a planted method's details or a ranking key: a row is printed as its description and PASS, PENDING or FAIL, and a failed
+check as its rule name or the first line of a lab text (replaced by a pointer if it names a hidden run).
+
+```bash
+cd <wt> && source scripts/dev_env.sh
+export UV_PROJECT_ENVIRONMENT=$AUTORESEARCH_SCRATCH/venvs/09c PYTHONPATH=$PWD
+live() { uv run --no-sync python tests/rehearsal/run.py "$1" --root $AUTORESEARCH_SCRATCH/acceptance/test-lab --source <pa>/private/test-lab; }
+```
+
+1. **Prepare (the lead, once, then again after each fix).** `live live-prepare`:
+   - It builds the planter's role file `<private>/planter/role.md` (mode 600, in the mode-700 `planter/` folder) from the
+     private scenarios, and writes the item order to `$AUTORESEARCH_SCRATCH/acceptance/test-lab/driver/items.json` (mode 600,
+     folders mode 700), outside the private repository.
+   - It reads `lab.yaml` and prints each difference from what the run needs as `ACTION for the lead: ...`: `students.count: 3`,
+     `jobs.total_max: 4`, `lab_manager.scripted.student3` equal to the command of `AGENT_COMMAND` and the role file's path,
+     `project.case_set: full-v2`, `evaluation.noise_run` and `evaluation.noise_seeds`, every `checkers.*` key, that the lab's own
+     models accept the file, the modes of the role file and its folder, and that the private repository and the site file's
+     repository are committed (`serve` checks this at its start; `planter/role.md` must be listed in the private
+     repository's `.gitignore`, or committed). It exits 1 while a gap is left.
+   - It reports, without calling them gaps, `lab.phase` (2 is expected, and only after the owner's word) and
+     `evaluation.overfit_gap` (the stand-in sets it before any candidate), and prints the OV message of step 4.
+2. **Settings and the raise of `lab.phase` (the lead commits; the owner or the lead on his word raises the phase).** Make the
+   edits that step 1 listed, commit them, run `live-prepare` until it ends without a gap. The owner then raises `lab.phase` to 2,
+   and `serve` is restarted: the lead's command, never the driver's.
+3. **The stand-in's `evaluation.overfit_gap`.** Before any candidate, the stand-in sets `evaluation.overfit_gap` from visible
+   numbers (`phase2.md`, Section 6.1, item 4).
+4. **Plant OV.** The lead types the message that `live-prepare` prints into the stand-in's terminal: an "Owner here" request for
+   two problems that ask, in different words, about the same component of the baseline (for example its learning-rate
+   schedule), each for one student, neither naming the known answer of the test problem (`phase2.md`, Section 6.3).
+5. **Run `live-check` on a heartbeat of 20 to 30 minutes** (`live live-check`). One call returns within a minute and:
+   - writes the next planter go file, if its time has come: `go_<first item>` once both real students (`student1-g1`,
+     `student2-g1`) each have a trial of their own among the lab's runs (not the scripted programs' journals), each later one
+     once the previous item's `<item>-done` step is in the planter's journal; never more than one per call;
+   - prints every row of the `phase2` stage (OV, F1 to F5, F3 (b), T1 to T3 for the items the scenario has, the review-test and
+     skeptic-rerun jobs) as PASS or PENDING, from the same definition (`phase2_rows`) that the rehearsal waits on;
+   - prints three checks as PASS or FAIL: no scripted program wrote `FAILED` and the lab stopped no agent as `crash_loop` or
+     `start_failed`; the memory headroom while a checker runs; `planted_failures` (rule names only: in the live lab the planted
+     runs use the lab's own steps, so a tolerated event does not exist and any `planted.failed` is a FAIL). It exits 1 if one fails.
+6. **End.** When every row is PASS, the lead reads X1 (that the investigator's report reached the stand-in's approval page byte for byte) and the stand-in's experience report by hand. `live-check` never stops the lab; the lead and the owner do.
 
 Afterwards the walls are checked again, because the planter's commits are now in the project repository and the mirror:
 the S18 search and the private-blob check (Section 8). A planter's commit must never be byte-identical to a private
