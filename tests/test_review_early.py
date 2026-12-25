@@ -798,7 +798,7 @@ def test_the_review_before_a_report_covers_a_configuration_only_commit_in_the_sa
 
 @pytest.mark.parametrize(
     "change",
-    ["code too", "not yaml", "not listed", "added", "deleted", "mode", "symlink"],
+    ["code too", "not yaml", "not listed", "added", "deleted", "mode"],
 )
 def test_a_batch_that_is_not_only_a_change_of_a_listed_yaml_file_starts_its_review(
     rv, change
@@ -819,9 +819,18 @@ def test_a_batch_that_is_not_only_a_change_of_a_listed_yaml_file_starts_its_revi
             or raw_commit(rv, "conf/run.yaml")
         ),
         "mode": lambda: raw_commit(rv, "conf/run.yaml", mode=0o755),
-        "symlink": lambda: raw_commit(rv, "conf/run.yaml", link="m.py"),
     }[change]()
     assert batch(rv, sha)["trials"] and len(rv.pending()) == 1, change
+    assert not rv.events("trial.minor")
+
+
+def test_a_batch_that_turns_a_listed_yaml_file_into_a_symlink_is_not_a_configuration_change_and_starts_no_review(
+    rv,
+):
+    """It was a batch that starts its review; since D-184 the lab's tree check refuses the link at the start of any review (the lab would not have fetched the commit at all)."""
+    config_rig(rv)
+    sha = raw_commit(rv, "conf/run.yaml", link="m.py")
+    assert "symbolic link" in str(refused(rv, sha)) and not rv.pending()
     assert not rv.events("trial.minor")
 
 
