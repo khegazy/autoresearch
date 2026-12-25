@@ -3727,7 +3727,15 @@ sound, D-135); letting it run on would spend a reviewer on a result that counts 
 recheck is submitted, and voids the recheck too if it failed through the lab. *Why:* in the live acceptance run four
 reviews failed through the lab (two because its copy of the project lacked the review-test runner, two because the
 range held the owner's own changes to `main`), and a failed review refuses batches until one recheck passes and ends the
-approach after two failures; the owner had no way to say the lab was at fault. *Reverse if:* the lab gets a real
+approach after two failures; the owner had no way to say the lab was at fault. *Adversarial review (the lead, 25 Dec 2026), nothing high; three fixes:* (1) a failed review whose recheck
+*passed* is refused ("its recheck RV-x passed: the failure is resolved"): a void would make the recheck's base, the
+voided failed head, unsound, and the fix and every pass built on it would lose coverage. (2) `Checkers.coverage` decides
+that a failure is itself a recheck from its non-voided `recheck_of` only (as `bases` already did), so a failed recheck
+of a voided original is a first failure again, with its one recheck available. (3) A void is three writes (the record,
+the decision, the events); a call that crashed after the record is finished by a retry, which writes what is missing
+(the decision, and the event of each addressee not yet told) and answers ok with the stored reason; it is refused as
+"voided already" only when all three exist. `pings.HIDDEN_ID` lost its underscore, because `checkers` now imports it.
+*Reverse if:* the lab gets a real
 fix for both causes and a void is never needed (remove the command, the field and the event), or a void must also reopen
 an approach the postdoc ended (then it is a separate decision of the postdoc's).
 
