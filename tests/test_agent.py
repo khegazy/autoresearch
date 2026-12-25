@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 from autoresearch.agent import (
+    LAB_ACT_TOOLS,
+    LAB_READ_RECORD_TOOLS,
     MCP_TIMEOUT_MS,
     agent_run_command,
     check_private,
@@ -329,6 +331,14 @@ def test_managed_settings(tmp_path):
     )  # drops a notice; the walls below stay
     assert settings["crossSessionInbound"] == "refuse"
     assert settings["permissions"]["deny"] == ["SendMessage", "ListAgents"]
+    # D-193: exactly the lab tools that only read or record skip the classifier; no rule names an act tool, a wildcard or another server.
+    assert sorted(settings["permissions"]["allow"]) == sorted(
+        f"mcp__lab__{t}" for t in LAB_READ_RECORD_TOOLS
+    )
+    assert (
+        not {r.removeprefix("mcp__lab__") for r in settings["permissions"]["allow"]}
+        & LAB_ACT_TOOLS
+    )
     # Review WP3b-1: the agent writes ~/.claude/settings.json, which is loaded.
     assert settings["allowManagedPermissionRulesOnly"] is True
     assert settings["permissions"]["disableBypassPermissionsMode"] == "disable"
