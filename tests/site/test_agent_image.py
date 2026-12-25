@@ -16,7 +16,6 @@ import socket
 import socketserver
 import subprocess
 import threading
-import time
 import uuid
 from pathlib import Path
 
@@ -29,6 +28,8 @@ from autoresearch.agent import (
     write_managed_settings,
 )
 from autoresearch.trial import podman_env
+
+from helpers import run_container, start_container
 
 pytestmark = [
     pytest.mark.site,
@@ -147,25 +148,19 @@ def argv(lab, command, **overrides):
 def run(lab, command, **overrides):
     """Run ``command`` in an agent container and return the finished process (text).
 
-    podman's network helper (pasta) sometimes fails to start while other containers start
-    on the same node ("pasta failed ... netlink: Unexpected sequence number", seen 2026-12-13);
-    only that error is retried, up to three times.
+    A start that fails in podman's network helper is repeated (``run_container``).
     """
-    for _ in range(3):
-        result = subprocess.run(
-            argv(lab, command, **overrides), env=lab["env"], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=180,
-        )  # fmt: skip
-        if "pasta failed" not in result.stderr:
-            break
-    return result
+    return run_container(argv(lab, command, **overrides), env=lab["env"], stdin=subprocess.DEVNULL, timeout=180)  # fmt: skip
 
 
 def run_python(lab, code, **overrides):
     """Run Python ``code`` in an agent container; return its last output line as JSON."""
     result = run(lab, ["python3", "-c", code], **overrides)
     assert result.returncode == 0, result.stdout + result.stderr
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    try:
+        return json.loads(result.stdout.strip().splitlines()[-1])
+    except ValueError:  # name the output: a bare "Extra data" (25 Dec) did not say what the container printed
+        raise AssertionError(repr(result.stdout + "||" + result.stderr)) from None
 
 
 def test_image_has_the_pinned_claude_and_the_clients(lab):
@@ -211,21 +206,9 @@ def test_token_never_appears_in_any_command_line(lab):
     """The dummy token reaches the container through the env file only: it is in the
     container's environment, and in no command line on the host or in the container."""
     name = f"site-agent-{uuid.uuid4().hex[:10]}"
-    container = subprocess.Popen(
-        argv(lab, ["sleep", "60"], name=name), env=lab["env"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )  # fmt: skip
+    container = start_container(argv(lab, ["sleep", "60"], name=name), lab["env"], name)
     try:
         exec_ = ["podman-hpc", "exec", name]
-        for _ in range(60):
-            if (
-                subprocess.run(
-                    [*exec_, "true"], env=lab["env"], capture_output=True
-                ).returncode
-                == 0
-            ):
-                break
-            time.sleep(1)
         in_env = subprocess.run(
             [*exec_, "printenv", "CLAUDE_CODE_OAUTH_TOKEN"], env=lab["env"],
             capture_output=True, text=True, check=True,
@@ -247,6 +230,7 @@ def test_token_never_appears_in_any_command_line(lab):
             ["podman-hpc", "rm", "-f", name], env=lab["env"], capture_output=True
         )
         container.wait(timeout=60)
+        container.stdout.close()
 
 
 def test_forwarder_carries_the_labs_own_client_to_a_private_socket(lab):
@@ -319,8 +303,7 @@ def test_default_user_namespace_is_refused_by_a_private_socket(lab):
         ],
     )
     command.remove("--userns=keep-id:uid=1000,gid=1000")
-    result = subprocess.run(command, env=lab["env"], stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, timeout=180)  # fmt: skip
+    result = run_container(command, env=lab["env"], stdin=subprocess.DEVNULL, timeout=180)  # fmt: skip
     assert "PermissionError" in result.stdout + result.stderr
 
 
@@ -608,8 +591,7 @@ def test_a_mount_variable_in_the_containers_environment_mounts_nothing(lab, scra
         "-e",
         "MOUNT_CFS=1",
     ]
-    result = subprocess.run(command, env=lab["env"], stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, timeout=180)  # fmt: skip
+    result = run_container(command, env=lab["env"], stdin=subprocess.DEVNULL, timeout=180)  # fmt: skip
     assert result.stdout.strip().splitlines()[-1] == "0", result.stdout + result.stderr
 
 
@@ -651,10 +633,7 @@ def test_two_agents_share_nothing_but_the_host_user(lab, tmp_path):
     lab_b = {**lab, "root": other}
     name_b = f"site-agent-b-{uuid.uuid4().hex[:8]}"
     b_code = SHOW_NEIGHBOURS + "\nimport time; time.sleep(120)\n"
-    container_b = subprocess.Popen(
-        argv(lab_b, ["python3", "-c", b_code], name=name_b), env=lab["env"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )  # fmt: skip
+    container_b = start_container(argv(lab_b, ["python3", "-c", b_code], name=name_b), lab["env"], name_b)  # fmt: skip
     try:
         lines = []  # B is up and has looked once it prints its report
         while not lines or not lines[-1].startswith("{"):

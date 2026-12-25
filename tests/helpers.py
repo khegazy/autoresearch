@@ -32,7 +32,9 @@ from autoresearch.agent import REHEARSAL_TOKEN, write_managed_settings
 from autoresearch.lab_manager import lock_status, process_start, start_server
 from autoresearch.lab_tools import Refusal
 from autoresearch.sessions import (
+    _TRANSIENT,
     MIRROR_MOUNT,
+    START_ATTEMPTS,
     AgentsConfig,
     LabManagerConfig,
     ModelEffort,
@@ -78,6 +80,53 @@ def wait_for(condition, what, timeout=30.0):
             pytest.fail(f"timed out waiting for {what}\n{output}")
         time.sleep(0.05)
     return found
+
+
+def run_container(command: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """Run the ``podman-hpc run`` ``command`` to its end; return the finished process (text, output captured).
+
+    On a busy login node podman's network helper (pasta) sometimes fails to start a container with
+    ``_TRANSIENT`` (status 126; once in about thirty starts, docs/sites/perlmutter.qmd Section 7 item 8). In a
+    terminal (``--tty``) the text is in stdout, otherwise in stderr. Such a start is repeated, up to
+    ``START_ATTEMPTS`` in all, as ``Sessions._launch`` does; any other failure is returned as it is.
+    ``check=True`` fails the test, with the output, if the command still fails.
+    """
+    check = kwargs.pop("check", False)
+    for _ in range(START_ATTEMPTS):
+        result = subprocess.run(command, capture_output=True, text=True, **kwargs)
+        if result.returncode == 0 or _TRANSIENT not in result.stdout + result.stderr:
+            break
+    if check and result.returncode:
+        pytest.fail(
+            f"{command[:3]} ended with status {result.returncode}: {(result.stdout + result.stderr)[-500:]!r}"
+        )
+    return result
+
+
+def start_container(
+    command: list[str], env: dict[str, str], name: str
+) -> subprocess.Popen:
+    """Start the long-running container ``name`` with ``command``; return its client once podman lists it as running.
+
+    The client's output (stdout and stderr together) is its ``stdout`` pipe. A start that fails with ``_TRANSIENT``
+    is repeated as in :func:`run_container`; the container must not end by itself while it is waited for.
+    """
+    listing = ["podman-hpc", "ps", "--all", "--filter", f"name=^{name}$", "--format", "{{.State}}"]  # fmt: skip
+    for attempt in range(1, START_ATTEMPTS + 1):
+        client = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)  # fmt: skip
+        wait_for(
+            lambda c=client: c.poll() is not None
+            or subprocess.run(listing, env=env, capture_output=True, text=True).stdout.strip() == "running",
+            f"container {name} to run", 120,
+        )  # fmt: skip
+        if client.poll() is None:
+            return client
+        text = client.stdout.read()
+        client.stdout.close()
+        if _TRANSIENT not in text or attempt == START_ATTEMPTS:
+            pytest.fail(
+                f"container {name} did not start (attempt {attempt}): {text[-500:]!r}"
+            )
 
 
 def serving(path: Path) -> bool:

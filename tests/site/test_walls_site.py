@@ -48,7 +48,7 @@ from test_agent_image import (  # noqa: F401 (fixtures)
 )
 from test_fetch_site import fetch, fx  # noqa: F401 (fx is a fixture)
 
-from helpers import GIT_IDENTITY, Clock
+from helpers import GIT_IDENTITY, Clock, run_container, start_container
 from proxy.conftest import socket_folder, wait_for_socket
 from proxy.test_proxy_real_server import RealLab
 from test_candidates import (  # noqa: F401 (crafted_child is an autouse fixture)
@@ -276,10 +276,7 @@ def agents(lab, real, tmp_path_factory):  # noqa: F811
 def running(agents, agent_id, code):
     """Start ``code`` as ``agent_id`` and keep the container up until the block ends; yield the JSON line the script printed."""
     name = f"site-agent-{agent_id}-{uuid.uuid4().hex[:8]}"
-    box = subprocess.Popen(
-        agents.argv(agent_id, ["python3", "-c", code + "\nimport time; time.sleep(180)\n"], name=name),
-        env=agents.lab["env"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )  # fmt: skip
+    box = start_container(agents.argv(agent_id, ["python3", "-c", code + "\nimport time; time.sleep(180)\n"], name=name), agents.lab["env"], name)  # fmt: skip
     try:
         lines = []
         while not lines or not lines[-1].startswith("{"):
@@ -621,7 +618,7 @@ def test_s11_a_second_agent_and_a_foreign_user_are_refused_by_the_proxy_socket(
         ],
     )
     command.remove("--userns=keep-id:uid=1000,gid=1000")
-    foreign = subprocess.run(command, env=agents.lab["env"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)  # fmt: skip
+    foreign = run_container(command, env=agents.lab["env"], stdin=subprocess.DEVNULL, timeout=180)  # fmt: skip
     assert "PermissionError" in foreign.stdout + foreign.stderr
     lab, own = agents.args(  # noqa: F811
         MATE,
