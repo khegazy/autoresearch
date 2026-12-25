@@ -12,6 +12,7 @@ import pytest
 from autoresearch import checkers as checkers_module
 from autoresearch import lab_manager
 from autoresearch.control import Control, UsageConfig
+from autoresearch.git_fetch import record_student_commits
 from autoresearch.lab_view import ADDRESSED
 from autoresearch.records import Approach, Review, find_record, read_decisions
 
@@ -366,6 +367,9 @@ def test_a_commit_that_only_a_voided_review_read_is_not_the_owners_though_main_h
     first = rv.head
     rv.nominate(first)
     rv.review("fail")  # RV-001
+    record_student_commits(
+        rv.project, [first], None
+    )  # the lab fetched it from the student
     git(rv.project, "update-ref", "refs/heads/main", first)
     second = rv.commit("fix")
     rv.nominate(second)
@@ -373,6 +377,28 @@ def test_a_commit_that_only_a_voided_review_read_is_not_the_owners_though_main_h
     assert void("RV-001")["ok"]
     cov = coverage(rv)
     assert first not in cov.own and first not in cov.covered
+
+
+def test_voiding_a_review_that_read_mains_chain_leaves_the_chain_the_owners(rv, void):
+    """D-179, final rule: ``main``'s chain is the owner's whatever a review of the student's read of it. O1, O2, O3 are the owner's; RV-001 fails on a student's A1 above O2 from the baseline (O2 on its line); C above O3 fails RV-002 from the baseline; the owner voids RV-001. O2 and O3 are in ``own`` and not failed, before and after, and C is failed."""
+    o1, o2, o3 = (on_main(rv, f"o{i}.py", f"x = {i}\n") for i in (1, 2, 3))
+    for name, on in (("a1", o2), ("c", o3)):
+        git(rv.project, "checkout", "-q", "--detach", on)
+        sha = commit_file(rv, f"{name}.py", "y = 1\n", name)
+        git(rv.project, "push", "-qf", rv.mirror, f"{sha}:refs/heads/idea/1")
+        git(rv.project, "checkout", "-q", "idea/1")
+        record_student_commits(
+            rv.project, [sha], None
+        )  # the lab fetched it from the student
+        rv.scored(sha)
+        assert rv.checkers.review_of(approach(rv), [sha], {**START, "base": rv.base})[2] == "started"  # fmt: skip
+        rv.review("fail")
+        cov = coverage(rv)
+        assert {o1, o2, o3} <= cov.own.keys() and not {o1, o2, o3} & cov.failed.keys()  # fmt: skip
+        assert sha in cov.failed
+    assert void("RV-001")["ok"]
+    cov = coverage(rv)
+    assert {o1, o2, o3} <= cov.own.keys() and not {o1, o2, o3} & cov.failed.keys() and sha in cov.failed  # fmt: skip
 
 
 def test_request_review_for_a_failure_with_an_unsound_base_takes_the_baseline_or_a_covered_head_not_the_failed_head(

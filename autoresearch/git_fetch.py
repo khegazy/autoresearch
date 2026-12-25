@@ -68,9 +68,13 @@ import tempfile
 import time
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from autoresearch.scorer import open_regular
 from autoresearch.trial import check_wall_flags
+
+if TYPE_CHECKING:
+    from autoresearch.submission import ProjectKeys
 
 # Applied to every git command the lab runs against a repository an agent can influence.
 HARDENED_CONFIG: tuple[str, ...] = (
@@ -411,20 +415,18 @@ def check_tree(
 
 STUDENT_REF = "refs/lab/student/{}"  # per commit the lab took from a student before the lab's ``main`` held it, in the lab's clone; never deleted (:func:`record_student_commits`)
 
-BACKFILL_MARKER = "refs/lab/student-backfill"  # in the lab's clone, at ``main``'s tip: ``serve`` backfilled :data:`STUDENT_REF` from the run records once (D-179)
-
 
 def record_student_commits(
-    lab_repo: Path, commits: Iterable[str], main_branch: str | None
+    lab_repo: Path, commits: Iterable[str], main_ref: str | None
 ) -> None:
-    """Write :data:`STUDENT_REF` for every commit of ``commits`` that ``lab_repo`` has and its ``main_branch`` does not hold yet (idempotent; three git calls however many).
+    """Write :data:`STUDENT_REF` for every commit of ``commits`` that ``lab_repo`` has and ``main_ref`` does not hold yet (idempotent; three git calls however many).
 
     A ref says "this commit was a student's before ``main`` held it". A commit that ``main`` holds already (a student who submits at ``main``'s own commit, or a pre-guard
     fast-forward of ``main`` to a student's commit) gets none: a ref on an owner's commit would take it off the owner's own code in ``Checkers.coverage``. Refs written earlier stay.
 
     The record is what :func:`autoresearch.pulls.adopt_main` reads to tell student work from the owner's (D-179): the branch that held a commit may be
     replaced by the student's next submit, and ``refs/lab/incoming/<agent>`` always is. :func:`fetch_commit` records each commit it takes; ``serve`` records
-    those of the run records at the first start of a lab from before D-179, with ``main_branch=None`` (no skip: the history of such a lab is ambiguous, so every run commit is recorded). A commit the clone lacks (pruned) is skipped, and so is anything that is not a full lower-case commit id.
+    those of the run records at the first start of a lab from before D-179, with ``main_ref=None`` (no skip: the history of such a lab is ambiguous, so every run commit is recorded), and again, with the skip, when a re-cloned ``project/`` has lost the refs. A commit the clone lacks (pruned) is skipped, and so is anything that is not a full lower-case commit id.
 
     Parameters
     ----------
@@ -432,8 +434,8 @@ def record_student_commits(
         ``project/``.
     commits : iterable of str
         The commits to record.
-    main_branch : str or None
-        ``project.main_branch``; its commits are not recorded. ``None`` records every commit.
+    main_ref : str or None
+        ``project.main_ref``; its commits are not recorded. ``None`` records every commit.
     """
     if not (
         wanted := sorted({c for c in commits if re.fullmatch(r"[0-9a-f]{40}", c)})
@@ -444,14 +446,14 @@ def record_student_commits(
     )  # "<id> commit <size>", or "<id> missing"
     if not (have := [line.split()[0] for line in seen.splitlines() if line.split()[1:2] == ["commit"]]):  # fmt: skip
         return
-    new = set(lab_git(lab_repo, "rev-list", "--stdin", stdin="".join(f"{c}\n" for c in have) + f"--not\nrefs/heads/{main_branch}\n").split()) if main_branch else set(have)  # fmt: skip  # what ``main`` does not hold
+    new = set(lab_git(lab_repo, "rev-list", "--stdin", stdin="".join(f"{c}\n" for c in have) + f"--not\n{main_ref}\n").split()) if main_ref else set(have)  # fmt: skip  # what ``main`` does not hold
     if keep := [c for c in have if c in new]:
         lab_git(lab_repo, "update-ref", "--stdin", stdin="".join(f"update {STUDENT_REF.format(c)} {c}\n" for c in keep))  # fmt: skip
 
 
 def fetch_commit(
     *, lab_repo: Path, mirror: Path, hidden: Path, fetch_root: Path, agent_id: str, branch: str,
-    protected: list[str], main_branch: str, bundle: Path,
+    protected: list[str], project: ProjectKeys, bundle: Path,
 ) -> str:  # fmt: skip
     """Gate 3.3 to 3.5 of ``submit_trial`` (spec Sec. 5.3): bring a bundled branch into the lab's repositories, or refuse.
 
@@ -476,8 +478,8 @@ def fetch_commit(
         The caller and the branch of its approach.
     protected : list of str
         ``project.protected_files``.
-    main_branch : str
-        ``project.main_branch``.
+    project : autoresearch.submission.ProjectKeys
+        The ``project`` settings (``main_branch``, ``main_ref``).
     bundle : pathlib.Path
         The file :func:`bundle_branch` returned.
 
@@ -509,9 +511,9 @@ def fetch_commit(
                 f"git refused the bundle of {branch}: {error}"
             ) from error
         record_student_commits(
-            lab_repo, [commit], main_branch
+            lab_repo, [commit], project.main_ref
         )  # before the check: a refused commit is a student's too
-        check_tree(lab_repo, commit, protected, main_branch)
+        check_tree(lab_repo, commit, protected, project.main_branch)
         lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")
         lab_git(lab_repo, "push", "--quiet", str(hidden), f"+{ref}:{ref}")
         return commit

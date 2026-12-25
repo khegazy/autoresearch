@@ -76,7 +76,7 @@ from autoresearch.digest import run_digests
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import (
-    BACKFILL_MARKER,
+    STUDENT_REF,
     bundle_branch,
     fetch_commit,
     lab_git,
@@ -915,16 +915,17 @@ async def serve(
             check_scoring_commits(
                 root / "project", settings, fetch=True
             )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
-            if not lab_git(
-                root / "project", "for-each-ref", BACKFILL_MARKER
-            ).strip():  # once per lab, the first start of one from before D-179 (a fresh lab has no runs): afterwards ``fetch_commit`` alone writes refs, so a restart cannot add one it skipped
-                record_student_commits(root / "project", (r["commit"] for p in (private / "state" / "runs").glob("*/run.json") if (r := json.loads(p.read_bytes()))["kind"] in ("agent", "review_test")), None)  # the commits that students and reviewers submitted (a lab-made run may be at an owner's commit not adopted yet); no main skip, as the old history is ambiguous  # fmt: skip
-                lab_git(
-                    root / "project",
-                    "update-ref",
-                    BACKFILL_MARKER,
-                    f"refs/heads/{settings.project.main_branch}",
-                )
+            marker = (
+                private / "state" / "student_backfill"
+            )  # beside the run records it summarizes; a re-cloned ``project/`` loses its refs, this file stays
+            if (
+                not marker.exists()
+                or not lab_git(
+                    root / "project", "for-each-ref", STUDENT_REF.format("")
+                ).strip()
+            ):  # a lab from before D-179 (no file: every run commit, as its history is ambiguous), or a re-clone (the file but no refs: those main does not hold); afterwards ``fetch_commit`` alone writes refs
+                record_student_commits(root / "project", (r["commit"] for p in (private / "state" / "runs").glob("*/run.json") if (r := json.loads(p.read_bytes()))["kind"] in ("agent", "review_test")), settings.project.main_ref if marker.exists() else None)  # the commits that students and reviewers submitted (a lab-made run may be at an owner's commit not adopted yet)  # fmt: skip
+                write_durable(marker, "")
             follow_main(root, settings, events)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
@@ -959,7 +960,7 @@ async def serve(
                 return fetch_commit(
                     lab_repo=root / "project", mirror=root / "mirror.git", hidden=root / "project-hidden", fetch_root=root / "fetch",
                     agent_id=agent.lab_id, branch=approach.branch, protected=settings.project.protected_files,
-                    main_branch=settings.project.main_branch, bundle=made,
+                    project=settings.project, bundle=made,
                 )  # fmt: skip
 
             submission = Submission(

@@ -16,6 +16,7 @@ from autoresearch.git_fetch import (
     fetch_commit,
     record_student_commits,
 )
+from autoresearch.submission import ProjectKeys
 
 from helpers import GIT_IDENTITY
 
@@ -113,7 +114,7 @@ class Fixture:
         )  # fmt: skip
         return fetch_commit(
             lab_repo=self.lab, mirror=self.mirror, hidden=self.hidden, fetch_root=self.fetch_root, agent_id="student1-g1",
-            branch=branch, protected=["evaluate.py", "data/*"], main_branch="main", bundle=made,
+            branch=branch, protected=["evaluate.py", "data/*"], project=ProjectKeys.model_construct(main_branch="main"), bundle=made,
         )  # fmt: skip
 
     def calls(self) -> list[list[str]]:
@@ -203,21 +204,21 @@ def test_the_record_of_student_commits_is_idempotent_skips_a_missing_commit_and_
     tip = fx.commit(model="x = 2\n")
     git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
     for _ in range(2):  # the second call changes nothing
-        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]], "main")  # only a full lower-case id  # fmt: skip
+        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]], "refs/heads/main")  # only a full lower-case id  # fmt: skip
     assert refs(fx.lab).count("refs/lab/student/") == 1 and f"refs/lab/student/{tip} {tip}" in refs(fx.lab)  # fmt: skip
-    record_student_commits(fx.lab, [], "main")
+    record_student_commits(fx.lab, [], "refs/heads/main")
 
 
 def test_a_commit_that_the_labs_main_holds_gets_no_ref_and_one_it_lacks_does(fx):
     """A student who submits at ``main``'s own commit, or a pre-guard fast-forward of ``main``, must not give an owner commit a student ref (D-179)."""
     held, tip = git(fx.lab, "rev-parse", "main"), fx.commit(model="x = 2\n")
     git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
-    record_student_commits(fx.lab, [held, tip], "main")
+    record_student_commits(fx.lab, [held, tip], "refs/heads/main")
     assert f"refs/lab/student/{tip} {tip}" in refs(fx.lab) and f"refs/lab/student/{held}" not in refs(fx.lab)  # fmt: skip
     git(
         fx.lab, "update-ref", "refs/heads/main", tip
     )  # main moves to it later: the ref stays, and nothing new is written for it
-    record_student_commits(fx.lab, [held, tip], "main")
+    record_student_commits(fx.lab, [held, tip], "refs/heads/main")
     assert refs(fx.lab).count("refs/lab/student/") == 1
 
 
@@ -358,3 +359,25 @@ def test_two_fetches_of_one_agent_do_not_share_a_bundle_or_a_container_name_and_
     assert (
         not stale.exists() and young.exists()
     )  # only a bundle over an hour old is stale
+
+
+@pytest.mark.parametrize("name", ["main", "release/1.0", "idea-1"])
+def test_a_branch_name_git_accepts_is_a_main_branch(name):
+    project = {
+        "case_set": "c",
+        "working_evaluator": {"path": "e.py", "commit": "a" * 40},
+    }
+    assert ProjectKeys.model_validate({**project, "main_branch": name}).main_ref == f"refs/heads/{name}"  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "-x", "a..b", "a b", "main\n--not", "refs/heads/x.lock", "a~1", "@{-1}"],
+)
+def test_a_name_git_refuses_is_not_a_main_branch(name):
+    project = {
+        "case_set": "c",
+        "working_evaluator": {"path": "e.py", "commit": "a" * 40},
+    }
+    with pytest.raises(ValueError, match="valid git branch name"):
+        ProjectKeys.model_validate({**project, "main_branch": name})

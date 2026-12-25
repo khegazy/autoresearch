@@ -23,7 +23,6 @@ import yaml
 from autoresearch.agent import STANDIN_STOP_HOOK
 from autoresearch.digest import DigestConfig, run_digests
 from autoresearch.durable import read_jsonl
-from autoresearch.git_fetch import BACKFILL_MARKER
 from autoresearch.lab_manager import (
     check_config_repos,
     choose_sockets,
@@ -312,29 +311,33 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
 
 
 @pytest.mark.parametrize("marked", [False, True])
-def test_the_backfill_of_student_refs_runs_once_and_leaves_a_marker(lab, tmp_path, marked):  # fmt: skip
-    """D-179: the first start of a lab records every run commit, also one that ``main`` holds (its history is ambiguous), and leaves ``refs/lab/student-backfill`` at ``main``'s tip. With the marker a start adds no ref: only ``fetch_commit`` writes them, and it skips a commit that ``main`` holds."""
-    _, before = main_follow_lab(lab, tmp_path, "ahead")
+def test_the_backfill_of_student_refs_has_no_skip_once_and_the_skip_after_a_reclone(lab, tmp_path, marked):  # fmt: skip
+    """D-179: the first start of a lab from before D-179 (no ``state/student_backfill`` file) records every run commit, also one that ``main`` holds (its history is ambiguous). With the file but no student refs, which is a re-cloned ``project/``, a start records the commits that ``main`` does not hold, and never an owner's."""
+    source, before = main_follow_lab(lab, tmp_path, "ahead")
     clone = lab.scratch / "project"
-    if (
-        marked
-    ):  # an earlier start (a restart after a student submitted at ``main``'s tip)
-        git(clone, "update-ref", BACKFILL_MARKER, before)
-    (lab.state / "runs" / "T-001").mkdir(parents=True)
-    (lab.state / "runs" / "T-001" / "run.json").write_text(
-        json.dumps({"commit": before, "kind": "agent"})
-    )  # a student submitted at the commit that ``main`` holds
+    git(clone, "fetch", "-q", "origin")
+    work = git(
+        source, "rev-parse", "main"
+    )  # a student's commit that ``main`` does not hold
+    if marked:
+        (lab.state / "student_backfill").write_text("")
+    for name, commit in (("T-001", before), ("T-002", work)):
+        (lab.state / "runs" / name).mkdir(parents=True)
+        (lab.state / "runs" / name / "run.json").write_text(
+            json.dumps({"commit": commit, "kind": "agent"})
+        )
     serve_to_step_5(lab)
-    assert (f"refs/lab/student/{before}" in git(clone, "for-each-ref")) == (not marked)  # fmt: skip
-    assert git(clone, "rev-parse", BACKFILL_MARKER) == before  # ``main``'s tip when the backfill ran (``follow_main`` then adopts the owner's newer commit)  # fmt: skip
+    refs = git(clone, "for-each-ref")
+    assert f"refs/lab/student/{work}" in refs and (f"refs/lab/student/{before}" in refs) == (not marked)  # fmt: skip
+    assert (lab.state / "student_backfill").exists()
 
 
-def test_a_fresh_lab_gets_the_backfill_marker_at_its_first_start(lab, tmp_path):
-    """No runs, so nothing to record; the marker is written all the same, and a student's later submit at ``main``'s tip is not recorded by a restart."""
+def test_a_fresh_lab_gets_the_backfill_file_at_its_first_start(lab, tmp_path):
+    """No runs, so nothing to record; the file is written all the same, and a student's later submit at ``main``'s tip is not recorded by a restart."""
     _, before = main_follow_lab(lab, tmp_path, "ahead")
     clone = lab.scratch / "project"
     serve_to_step_5(lab)
-    assert git(clone, "rev-parse", BACKFILL_MARKER) == before and "refs/lab/student/" not in git(clone, "for-each-ref")  # fmt: skip
+    assert (lab.state / "student_backfill").exists() and "refs/lab/student/" not in git(clone, "for-each-ref")  # fmt: skip
     (lab.state / "runs" / "T-001").mkdir(parents=True)
     (lab.state / "runs" / "T-001" / "run.json").write_text(
         json.dumps({"commit": before, "kind": "agent"})
