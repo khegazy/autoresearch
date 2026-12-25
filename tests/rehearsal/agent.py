@@ -458,15 +458,18 @@ def act(ctx: Context, step: dict) -> dict:
     if "tool" in step:
         call = lambda: lab_call(ctx, "POST", f"/lab/v1/tools/{step['tool']}", step.get("args", {}), patient=step["tool"] in READS)  # noqa: E731  # fmt: skip
         answer = call()
-        if answer.get("code") != "gate_summary_ack":
-            return answer
         # The completion summaries the gate names depend on the tags of the refused call itself, so no scenario can list them
-        # in advance: answer each as a student would (``no_effect``) and make the call once more (D-172).
-        for report in sorted(
-            set(re.findall(r"\bRP-[0-9]{3,}\b", answer.get("reason", "")))
-        ):
-            lab_call(ctx, "POST", "/lab/v1/tools/acknowledge_summary", {"report": report, "value": "no_effect"}, patient=False)  # fmt: skip
-        return call()
+        # in advance: answer each as a student would (``no_effect``) and make the call again, at most 3 times in all, since a
+        # summary approved meanwhile is owed too (D-172). A refused answer fails the step with its own reason.
+        for _ in range(2):
+            if answer.get("code") != "gate_summary_ack":
+                break
+            for report in sorted(set(re.findall(r"\bRP-[0-9]{3,}\b", answer.get("reason", "")))):  # fmt: skip
+                ack = lab_call(ctx, "POST", "/lab/v1/tools/acknowledge_summary", {"report": report, "value": "no_effect"}, patient=False)  # fmt: skip
+                if not ack.get("ok"):
+                    fail(ctx, step, f"acknowledge_summary {report} was refused", ack)
+            answer = call()
+        return answer
     if "git" in step:
         done = subprocess.run(
             ["git", *GIT_IDENTITY, "-C", str(ctx.work), *step["git"]],

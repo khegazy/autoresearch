@@ -321,6 +321,20 @@ def test_a_call_refused_for_unacknowledged_summaries_acknowledges_each_named_one
     assert not (tmp_path / "home" / "FAILED").exists()
 
 
+def test_a_refused_acknowledgement_fails_the_step_naming_it(tmp_path):
+    refusal = {"ok": False, "code": "gate_summary_ack", "reason": "the completion summaries RP-009 match your tags"}  # fmt: skip
+    ctx, log = fake_context(tmp_path, {**QUIET, "post_intent": refusal, "acknowledge_summary": {"ok": False, "code": "invalid", "reason": "no"}})  # fmt: skip
+    with pytest.raises(SystemExit):
+        agent.main(
+            ctx, [{"name": "w", "tool": "post_intent", "args": {"problem": "P-001"}}]
+        )
+    assert (
+        "acknowledge_summary RP-009 was refused"
+        in (tmp_path / "home" / "FAILED").read_text()
+    )
+    assert [name for name, _ in log].count("post_intent") == 1
+
+
 def test_a_state_changing_step_that_began_and_did_not_finish_is_not_repeated_and_the_agent_fails_naming_it(
     tmp_path,
 ):

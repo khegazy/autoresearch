@@ -3650,7 +3650,9 @@ run).** *What:* the planter (`student3-g1`, scripted) reached its first intent s
 refused call itself (`owed_summaries(student, new=intent)`, D-167), so no scenario can list them in advance, and the
 rehearsal lab never had any. When a tool call of the scripted program (`tests/rehearsal/agent.py`, `act`) is refused
 with `gate_summary_ack`, the program now acknowledges each `RP-` id named in the reason as `no_effect` and makes the call
-once more; the step's `expect` then judges the second answer. *Why:* a real student does the same, and the planter's
+again (3 calls at most, since a summary approved meanwhile is owed too); the step's `expect` then judges the last answer,
+and a refused acknowledgement fails the step with its own reason. Reviewed adversarially (1 medium: the answers to the
+acknowledgements were not checked; 3 low; the medium and the retry fixed). *Why:* a real student does the same, and the planter's
 items (F1 to F5) come after its intent. *Reverse if:* the gate comes to list the owed summaries in `lab_state` before the
 call; then a scenario step can answer them.
 
