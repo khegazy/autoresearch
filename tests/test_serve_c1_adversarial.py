@@ -130,6 +130,10 @@ def test_a_start_after_a_kill_inside_the_folder_step_removes_half_clones_and_kee
         git(lab.scratch / "mirror.git", "rev-parse", "--is-bare-repository") == "true"
     )
     assert git(lab.scratch / "project", "rev-parse", "HEAD") == git(lab.scratch / "mirror.git", "rev-parse", "main")  # fmt: skip
+    assert (
+        git(lab.scratch / "mirror.git", "config", "--local", "maintenance.auto")
+        == "false"
+    )  # a push to it starts no detached maintenance
     assert not list(lab.scratch.glob("*.partial"))
     assert (lab.scratch / "trials").stat().st_mode & 0o777 == 0o700
     admin = lab.private / "secrets" / "thelab_admin"

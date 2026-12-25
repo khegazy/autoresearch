@@ -593,8 +593,18 @@ def build_lab(tmp_path: Path, bin: Path) -> Lab:
         ["commit", "-q", "--allow-empty", "-m", "initial"],
     ):
         subprocess.run(["git", "-C", source, *args], check=True, env=env)
+    # ``--config``: the repository's own setting; a local push starts ``git receive-pack`` with the ``-c`` and environment settings cleared (git's ``local_repo_env``, connect.c)
     subprocess.run(
-        ["git", "clone", "-q", "--bare", source, built.scratch / "mirror.git"],
+        [
+            "git",
+            "clone",
+            "-q",
+            "--config",
+            "maintenance.auto=false",
+            "--bare",
+            source,
+            built.scratch / "mirror.git",
+        ],
         check=True,
         env=env,
     )

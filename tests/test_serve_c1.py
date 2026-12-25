@@ -217,7 +217,7 @@ def main_follow_lab(lab, tmp_path: Path, how: str) -> tuple[Path, str]:
     if how == "diverged":
         git(clone, "commit", "-q", "--allow-empty", "-m", "lab only")
     before = git(clone, "rev-parse", "main")
-    git(tmp_path, "clone", "-q", "--bare", str(clone), str(lab.scratch / "mirror.git"))
+    git(tmp_path, "clone", "-q", "--config", "maintenance.auto=false", "--bare", str(clone), str(lab.scratch / "mirror.git"))  # fmt: skip  # maintenance.auto=false in the repository's own config: a local push starts receive-pack with the -c and environment settings cleared (git's local_repo_env, connect.c)
     git(tmp_path, "clone", "-q", str(clone), str(lab.scratch / "project-hidden"))
     return source, before
 
