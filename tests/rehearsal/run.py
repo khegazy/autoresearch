@@ -524,10 +524,15 @@ def tell(ctx: Ctx, agent: str, name: str, text: str, replace: bool = True) -> No
     Raises
     ------
     StageError
-        If the folder is a symbolic link or not a folder, or, with ``replace=False``, the file is a symbolic link.
+        If the folder is a symbolic link, not a folder or gone (made just before), or, with ``replace=False``, the file is a symbolic link.
     """
     folder_of(ctx, agent).mkdir(parents=True, exist_ok=True)
-    folder = open_folder(ctx, agent)
+    if (
+        (folder := open_folder(ctx, agent)) is None
+    ):  # never ``dir_fd=None``: that would write in the driver's working directory
+        raise StageError(
+            f"{folder_of(ctx, agent)} vanished while the driver was writing to it"
+        )
     target = (
         name if not replace else f"{name}.tmp.{os.getpid()}.{threading.get_native_id()}"
     )

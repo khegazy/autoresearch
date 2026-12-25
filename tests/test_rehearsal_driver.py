@@ -3331,6 +3331,24 @@ def test_the_driver_refuses_a_link_or_a_pipe_in_an_agents_rehearsal_folder(
     )
 
 
+def test_tell_writes_nothing_when_the_folder_vanishes_after_it_was_made(
+    live, tmp_path, monkeypatch
+):
+    ctx, agent = live.ctx, f"{rr.PLANTER_SLOT}-g1"
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(
+        rr, "open_folder", lambda *a: None
+    )  # removed between its making and its opening
+    for replace in (True, False):
+        with pytest.raises(rr.StageError, match="vanished"):
+            rr.tell(ctx, agent, "go_OV", "go\n", replace=replace)
+    assert (
+        list(cwd.iterdir()) == []
+    )  # not a file in the working directory (``dir_fd=None``)
+
+
 def test_live_rebuild_role_rebuilds_only_the_role_file_and_leaves_the_baseline_and_items(
     live, capsys
 ):
