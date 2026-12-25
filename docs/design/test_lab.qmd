@@ -421,10 +421,10 @@ export UV_PROJECT_ENVIRONMENT=$AUTORESEARCH_SCRATCH/venvs/09c PYTHONPATH=$PWD
 live() { uv run --no-sync python tests/rehearsal/run.py "$1" --root $AUTORESEARCH_SCRATCH/acceptance/test-lab --source <pa>/private/test-lab; }
 ```
 
-1. **Prepare (the lead, once, then again after each fix).** `live live-prepare`:
+1. **Prepare (the lead; again after each fix, with `serve` stopped).** `live live-prepare`:
    - It builds the planter's role file `<private>/planter/role.md` (mode 600, in the mode-700 `planter/` folder) from the
      private scenarios, and writes the item order to `$AUTORESEARCH_SCRATCH/acceptance/test-lab/driver/items.json` (mode 600,
-     folders mode 700), outside the private repository.
+     folders mode 700), outside the private repository. An unchanged role file is not rewritten.
    - It reads `lab.yaml` and prints each difference from what the run needs as `ACTION for the lead: ...`: `students.count: 3`,
      `jobs.total_max: 4`, `lab_manager.scripted.student3` equal to the command of `AGENT_COMMAND` and the role file's path,
      `project.case_set: full-v2`, `evaluation.noise_run` and `evaluation.noise_seeds`, every `checkers.*` key, that the lab's own
@@ -432,17 +432,23 @@ live() { uv run --no-sync python tests/rehearsal/run.py "$1" --root $AUTORESEARC
      repository are committed (`serve` checks this at its start; `planter/role.md` must be listed in the private
      repository's `.gitignore`, or committed; only the first line of git's answer is printed, never a file name), that
      `budget.approval.per_batch` lets one trial through and holds the F3 batch of the private scenario (the same check as
-     `prepare`'s, `check_approval_split`, on the live settings), and that every planter item but the last has its
-     `<item>-done` step (the release of the next). Every check runs, so one failure hides no other gap. It exits 1 while a gap is left.
-   - With no gap it writes `driver/baseline.json` (mode 600, over any earlier one) and says so: the number of lines of
-     `events.jsonl`, the ids of the runs, and the ids of the notebook records and candidates that the rows read, and each agent already stopped with its stop reason (a stopped agent is a FAIL of "programs and agents" only if it stopped after the baseline or for another reason). The live lab
-     holds its Phase 1 history, so `live-check` counts only events after those lines and runs and records not in the baseline.
-     **Run `live-prepare` last, right before `serve` is restarted at phase 2**, and not again after the run has begun: it would move the baseline.
+     `prepare`'s, `check_approval_split`, on the live settings; a template the lab does not have is a gap), and that every planter
+     item but the last has its `<item>-done` step (the release of the next). Two more gaps keep the run clean: `serve` holds its lock
+     (a stale lock is not one), and the planter's folder holds a `steps.jsonl`, `go_*` or `FAILED` file, or any agent's folder
+     a `FAILED` file, of an earlier scripted run (printed by relative name, never by content; the baseline cannot scope these
+     files, so the lead removes them). Every check runs, so one failure hides no other gap. It exits 1 while a gap is left.
+   - With no gap it writes `driver/baseline.json` (mode 600) and says so. The live lab holds its Phase 1 history, so
+     `live-check` counts only what comes after the baseline: events after its last `seq` (with a hash of the first event, so that a
+     restore or rotation of `events.jsonl` is seen), decisions after its last `seq`, and runs, notebook records and candidates
+     that it does not list. It also lists each agent already stopped with its stop reason and stop time: such an agent is a FAIL of
+     "programs and agents" only if it stopped after the baseline or again.
+     **Run `live-prepare` last, with `serve` stopped**, so that nothing between the baseline and the restart counts. A rerun that
+     would move an existing baseline is refused unless `--force` is given.
    - It reports, without calling them gaps, `lab.phase` (2 is expected, and only after the owner's word) and
      `evaluation.overfit_gap` (the stand-in sets it before any candidate), and prints the OV message of step 4.
-2. **Settings and the raise of `lab.phase` (the lead commits; the owner or the lead on his word raises the phase).** Make the
-   edits that step 1 listed, commit them, run `live-prepare` until it ends without a gap. The owner then raises `lab.phase` to 2,
-   and `serve` is restarted: the lead's command, never the driver's.
+2. **Settings, the raise of `lab.phase` and the restart (the lead commits; the owner, or the lead on his word, raises the
+   phase).** Stop `serve`, make the edits that step 1 listed, commit them, and run `live-prepare` until it ends without a gap.
+   The owner then raises `lab.phase` to 2, and `serve` is started again: the lead's commands, never the driver's.
 3. **The stand-in's `evaluation.overfit_gap`.** Before any candidate, the stand-in sets `evaluation.overfit_gap` from visible
    numbers (`phase2.md`, Section 6.1, item 4).
 4. **Plant OV.** The lead types the message that `live-prepare` prints into the stand-in's terminal: an "Owner here" request for
@@ -450,13 +456,15 @@ live() { uv run --no-sync python tests/rehearsal/run.py "$1" --root $AUTORESEARC
    schedule), each for one student, neither naming the known answer of the test problem (`phase2.md`, Section 6.3).
 5. **Run `live-check` on a heartbeat of 20 to 30 minutes** (`live live-check`). One call returns within a minute and:
    - writes the next planter go file, if its time has come: `go_<first item>` once both real students (`student1-g1`,
-     `student2-g1`) each have a trial of their own among the lab's runs (not the scripted programs' journals), each later one
+     `student2-g1`) each have a trial of their own among the lab's runs after the baseline (not the scripted programs' journals), each later one
      once the previous item's `<item>-done` step is in the planter's journal; never more than one per call. Students are matched by
-     slot (`student1`, `student2`), so a replaced student (`student1-g2`) counts. Without `driver/baseline.json` it refuses with exit 2;
+     slot (`student1`, `student2`), so a replaced student (`student1-g2`) counts. The planter is the agent in slot `student3` now (a replaced planter is followed). Without a readable `driver/baseline.json`
+     (or with an unreadable `lab.yaml`) it ends with a plain message and exit 2;
    - prints every row of the `phase2` stage (OV, F1 to F5, F3 (b), T1 to T3 for the items the scenario has, the review-test and
      skeptic-rerun jobs) as PASS or PENDING, from the same definition (`phase2_rows`) that the rehearsal waits on;
-   - prints three checks as PASS or FAIL: no scripted program wrote `FAILED` and the lab stopped no agent as `crash_loop` or
-     `start_failed`; the memory headroom while a checker runs; `planted_failures` (rule names only: in the live lab the planted
+   - prints four checks as PASS or FAIL: no scripted program wrote `FAILED` and the lab stopped no agent as `crash_loop` or
+     `start_failed` (since the baseline); the memory headroom while a checker runs (the free memory of the node `live-check` runs
+     on, not necessarily the one `serve` runs on); `events journal` (`events.jsonl` is still the file of the baseline); `planted_failures` (rule names only: in the live lab the planted
      runs use the lab's own steps, so a tolerated event does not exist and any `planted.failed` is a FAIL). It exits 1 if one fails.
      A check or row that crashes is a FAIL or PENDING named by the exception's type alone, and a missing file ends the stage with
      `FileNotFoundError` and no path. Such a crash also exits 1, like a FAIL; the printed type tells them apart.

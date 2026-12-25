@@ -2414,8 +2414,9 @@ def test_live_check_prints_each_row_once_from_the_one_definition_and_exits_0(
     assert rows["OV"] == rows["F1 (b)"] == rows["F2"] == rows["F3 (b)"] == "PENDING"
     assert (
         rows["programs and agents"]
-        == rows["memory headroom"]
+        == rows["memory headroom (free memory of this node)"]
         == rows["planted_failures"]
+        == rows["events journal"]
         == "PASS"
     )
     assert all(
@@ -2430,14 +2431,14 @@ ROWS = [("X1row: first", lambda: True), ("Y2row: second", lambda: False)]
 def test_live_check_evaluates_the_rows_of_phase2_rows_once(
     running, monkeypatch, capsys
 ):
-    monkeypatch.setattr(rr, "phase2_rows", lambda ctx, items: (ROWS, []))
+    monkeypatch.setattr(rr, "phase2_rows", lambda ctx, items: ROWS)
     running.check()
     out = capsys.readouterr().out
     assert "PASS    X1row: first" in out and "PENDING Y2row: second" in out
 
 
 def test_the_rehearsal_waits_on_the_rows_of_phase2_rows(prepared2, monkeypatch, capsys):
-    monkeypatch.setattr(rr, "phase2_rows", lambda ctx, items: (ROWS, []))
+    monkeypatch.setattr(rr, "phase2_rows", lambda ctx, items: ROWS)
     rr.marker(prepared2.ctx, "start")
     with pytest.raises(SystemExit, match=r"timed out.*Y2row: second"):
         rr.main(argv(prepared2, "phase2"))
@@ -2453,7 +2454,7 @@ def test_live_check_notes_the_items_the_scenario_lacks_and_a_row_that_cannot_be_
     monkeypatch.setattr(
         rr,
         "phase2_rows",
-        lambda ctx, items: ([("Z9row: reads", broken)], ["T1: a note"]),
+        lambda ctx, items: [("Z9row: reads", broken), ("T1: a note", None)],
     )
     running.check()
     out = capsys.readouterr().out
@@ -2568,7 +2569,7 @@ def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_o
     live.main("live-prepare")
     path = ctx.root / "driver" / "baseline.json"
     first = json.loads(path.read_text())
-    assert (first["events"], first["runs"], first["records"]) == (
+    assert (first["seq"], first["runs"], first["records"]) == (
         1,
         ["T-000001"],
         ["AP-0001"],
@@ -2578,8 +2579,17 @@ def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_o
         and "baseline written" in capsys.readouterr().out
     )
     live.rig.event("trial.state", "T-000001", state="counted")
-    live.main("live-prepare")
-    assert json.loads(path.read_text())["events"] == 2  # moved
+    with pytest.raises(SystemExit, match=r"would move the baseline"):
+        live.main("live-prepare")
+    assert json.loads(path.read_text())["seq"] == 1  # refused: not moved
+    role = live.planter / "role.md"
+    before = role.stat().st_mtime_ns
+    live.main("live-prepare", "--force")
+    assert json.loads(path.read_text())["seq"] == 2  # moved on purpose
+    assert role.stat().st_mtime_ns == before  # an unchanged role file is not rewritten
+    with pytest.raises(SystemExit) as stop:
+        live.main("live-check", "--force")
+    assert stop.value.code == 2
 
 
 def test_live_prepare_writes_no_baseline_while_a_gap_is_left(live):
@@ -2804,7 +2814,7 @@ def test_the_rehearsal_phase2_reads_memory_once_before_the_rows_and_planted_fail
     monkeypatch.setattr(
         rr,
         "phase2_rows",
-        lambda ctx, items: ([("Row: x", lambda: calls.append("row") or True)], []),
+        lambda ctx, items: [("Row: x", lambda: calls.append("row") or True)],
     )
     rr.main(argv(prepared2, "phase2", "--dry-run"))
     assert calls == []  # a dry run reads no planted event
@@ -2819,7 +2829,9 @@ def test_an_agent_already_stopped_when_the_baseline_was_taken_is_not_a_fail(
         "student1-g1", state="stopped", stop_reason="crash_loop"
     )  # Phase 1 history
     live.main("live-prepare")
-    assert rr.marked(live.ctx, "baseline")["stopped"] == {"student1-g1": "crash_loop"}
+    assert rr.marked(live.ctx, "baseline")["stopped"] == {
+        "student1-g1": ["crash_loop", None]
+    }
     live.main("live-check")  # no raise: same agent, same reason
     assert "PASS    programs and agents" in capsys.readouterr().out
 
@@ -2845,3 +2857,286 @@ def test_an_agent_that_stops_after_the_baseline_or_for_another_reason_is_a_fail(
     )  # the old agent, a new reason
     with pytest.raises(SystemExit, match=r"1 check\(s\) FAIL"):
         live.main("live-check")
+
+
+# ------------------------------------------------------ fix round 2: what the baseline must hide, and what it must not trust
+
+
+def statuses(out: str) -> dict[str, str]:
+    """``{row description up to its colon: PASS, PENDING or FAIL}`` of a live-check's output."""
+    return {line[8:].split(":")[0]: line[:8].strip() for line in out.splitlines() if line[:4] in ("PASS", "PEND", "FAIL")}  # fmt: skip
+
+
+def look(live, capsys, *, raises: bool = False) -> dict[str, str]:
+    capsys.readouterr()
+    if raises:
+        with pytest.raises(SystemExit):
+            live.main("live-check")
+    else:
+        live.main("live-check")
+    return statuses(capsys.readouterr().out)
+
+
+def test_the_events_filter_hides_an_old_citation_flag_from_f5b_until_a_new_one(
+    live, capsys
+):
+    live.rig.event("citation.flagged", "T-000004", agent=rr.PLANTER)  # Phase 1 history
+    live.main("live-prepare")
+    assert look(live, capsys)["F5 (b)"] == "PENDING"
+    live.rig.event("citation.flagged", "T-000090", agent=rr.PLANTER)
+    assert look(live, capsys)["F5 (b)"] == "PASS"
+
+
+def test_the_events_filter_hides_an_old_planted_failure_from_the_fault_check(
+    live, capsys
+):
+    live.rig.event(
+        "planted.failed",
+        "L-000001",
+        hidden=True,
+        reason="wrong_answer",
+        method="m",
+        score=0.9,
+    )  # an old one, which unfiltered ends in a FAIL
+    live.main("live-prepare")
+    assert (
+        look(live, capsys)["planted_failures"] == "PASS"
+    )  # no exit raised: nothing failed
+
+
+def test_the_decision_filter_hides_an_old_rejection_from_f3a_until_a_new_one(
+    live, capsys
+):
+    rig = live.rig
+    rig.decide(
+        "approval",
+        "stand_in",
+        "AR-0001",
+        "reject",
+        reason="too big",
+        request_sha256="a" * 64,
+    )  # Phase 1 history
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "F3-submit", f3_ids=["T-000010"])
+    rig.event("approval.needed", "AR-0002")
+    rig.event("trial.state", "T-000010", state="rejected")
+    assert look(live, capsys)["F3 (a)"] == "PENDING"
+    rig.decide(
+        "approval",
+        "stand_in",
+        "AR-0002",
+        "reject",
+        reason="too big",
+        request_sha256="b" * 64,
+    )
+    assert look(live, capsys)["F3 (a)"] == "PASS"
+
+
+def test_the_record_filter_hides_an_old_audit_and_an_old_review_until_new_ones(
+    live, monkeypatch, capsys
+):
+    rig = live.rig
+    notebook = Notebook(monkeypatch)
+    sha = "f" * 40
+
+    def planted_work(
+        n: int,
+    ) -> None:  # a planter approach and report with a failed audit, and a failed review at the F4 commit
+        notebook.add(rr.Approach, f"AP-{n}", student=rr.PLANTER)
+        notebook.add(rr.Report, f"RP-{n}", approach=f"AP-{n}", check_findings=[])
+        notebook.add(rr.Audit, f"AU-{n}", target=f"RP-{n}", verdict="fail", rederived=[types.SimpleNamespace(match=False)], model_dump_json=lambda: "{}")  # fmt: skip
+        notebook.add(
+            rr.Review,
+            f"RV-{n}",
+            verdict="fail",
+            findings=[1],
+            commit_range=f"{'0' * 40}..{sha}",
+        )
+
+    planted_work(1)  # Phase 1 history
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "F4-submit", f4_commit=sha, f4_ids=[])
+    rig.journal(rr.PLANTER, "F4-nominate")
+    rows = look(live, capsys)
+    assert rows["F1 (b)"] == rows["F4"] == "PENDING"
+    planted_work(2)
+    rows = look(live, capsys)
+    assert rows["F1 (b)"] == rows["F4"] == "PASS"
+
+
+def test_the_candidate_filter_hides_an_old_candidate_from_t1_until_a_new_one(
+    live, capsys
+):
+    ctx = live.ctx
+
+    def candidate(n: int) -> str:
+        record = rr.Candidate(id=f"C-P-001-{n:02d}", problem="P-001", number=n, nominated_at="2026-12-24T00:00:00Z", level=0.01, commit="e" * 40, approach="A-001", trials=[], best_trials=[], review="placeholder", challenger_runs=[], best_runs=[], verdict="rejected")  # fmt: skip
+        (ctx.state / "candidates" / "P-001").mkdir(parents=True, exist_ok=True)
+        (ctx.state / "candidates" / "P-001" / f"{record.id}.json").write_text(
+            record.model_dump_json()
+        )
+        return record.id
+
+    old = candidate(1)  # Phase 1 history
+    live.main("live-prepare")
+    rr.write_durable(
+        ctx.root / "driver" / "items.json", json.dumps([*ITEMS, "T1"])
+    )  # the scenario has a T1 item
+    live.rig.journal(rr.PLANTER, "T1-submit", t1_candidate=old)
+    assert look(live, capsys)["T1"] == "PENDING"
+    live.rig.journal(rr.PLANTER, "T1-nominate", t1_candidate=candidate(2))
+    assert look(live, capsys)["T1"] == "PASS"
+
+
+def test_the_events_journal_must_be_the_file_the_baseline_was_taken_from(live, capsys):
+    rig, ctx = live.rig, live.ctx
+    for n in range(3):
+        rig.event("trial.state", f"T-00000{n}", state="scored")
+    live.main("live-prepare")
+    path = ctx.state / "events.jsonl"
+    lines = path.read_text().splitlines(keepends=True)
+    rows = look(live, capsys)
+    assert rows["events journal"] == "PASS"
+    path.write_text(
+        "".join(lines[:2])
+    )  # restored from an older backup: its last seq is lower
+    assert look(live, capsys, raises=True)["events journal"] == "FAIL"
+    path.write_text("".join(lines[1:]))  # rotated: its first event is another
+    assert look(live, capsys, raises=True)["events journal"] == "FAIL"
+    path.write_text("".join(lines) + lines[-1])  # only grown
+    assert look(live, capsys)["events journal"] == "PASS"
+
+
+def test_live_prepare_reports_leftovers_of_an_earlier_scripted_run_by_name_never_by_content(
+    live, capsys
+):
+    ctx = live.ctx
+    folder = rr.folder_of(ctx, rr.PLANTER)
+    folder.mkdir(parents=True)
+    for name in (rr.STEPS, "go_OV", rr.FAILED):
+        (folder / name).write_text("H-000123 secret-case")
+    other = ctx.lab / "agents" / "student1-g1" / "home" / rr.FOLDER
+    other.mkdir(parents=True)
+    (other / rr.FAILED).write_text("secret-case")
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert (
+        "4 leftover file(s)" in out
+        and "steps.jsonl" in out
+        and "go_OV" in out
+        and "student1-g1" in out
+    )
+    assert "secret-case" not in out and "H-000123" not in out
+    assert not (ctx.root / "driver" / "baseline.json").exists()
+
+
+def test_live_prepare_reports_a_live_lock_of_serve_but_not_a_stale_one(live, capsys):
+    pid = live.rig.serve(live.rig.tmp / "ar-ffffffffffffffff")
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "serve holds its lock" in capsys.readouterr().out
+    os.kill(pid, signal.SIGKILL)
+    for _ in range(100):  # the lock is stale once the process is gone
+        if rr.lock_status(live.ctx.state)[0] == "stale":
+            break
+        time.sleep(0.05)
+    live.main("live-prepare")
+
+
+def test_a_replaced_planter_is_followed_by_slot(live, capsys):
+    rig, ctx = live.rig, live.ctx
+    rig.agent_record("student3-g1", state="replaced")
+    rig.agent_record("student3-g2")
+    live.main("live-prepare")
+    for n, student in enumerate(rr.STUDENTS, 1):
+        write_run(ctx, n, student)
+    rig.journal(rr.PLANTER, "start")  # written where the planter's successor lives
+    assert (
+        rr.planter(ctx) == "student3-g2"
+        and (
+            ctx.lab / "agents" / "student3-g2" / "home" / rr.FOLDER / rr.STEPS
+        ).exists()
+    )
+    rig.event("citation.flagged", "T-000090", agent="student3-g2")
+    rows = look(live, capsys)
+    assert (ctx.lab / "agents" / "student3-g2" / "home" / rr.FOLDER / "go_OV").exists()
+    assert (
+        not (ctx.lab / "agents" / "student3-g1").exists() and rows["F5 (b)"] == "PASS"
+    )
+
+
+def test_a_stopped_agent_is_the_baselines_only_if_its_stop_time_is_unchanged_too(
+    live, capsys
+):
+    rig = live.rig
+    rig.agent_record(
+        "student1-g1",
+        state="stopped",
+        stop_reason="crash_loop",
+        stopped_at="2026-12-20T00:00:00Z",
+    )
+    live.main("live-prepare")
+    assert look(live, capsys)["programs and agents"] == "PASS"
+    rig.agent_record(
+        "student1-g1",
+        state="stopped",
+        stop_reason="crash_loop",
+        stopped_at="2026-12-24T00:00:00Z",
+    )  # stopped again, later, for the same reason
+    assert look(live, capsys, raises=True)["programs and agents"] == "FAIL"
+
+
+def test_live_prepare_refuses_a_scenario_template_that_the_lab_does_not_have(
+    live, capsys
+):
+    steps = json.loads((live.planter / "planter.json").read_text())
+    next(s for s in steps["steps"] if s["name"] == "F3-submit")["args"]["template"] = (
+        "nope"
+    )
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert (
+        "template 'nope', which is not a template of the lab" in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("damage", ["yaml", "baseline", "keys"])
+def test_a_damaged_file_ends_a_live_stage_with_exit_2_and_a_plain_message(
+    live, capsys, damage
+):
+    live.main("live-prepare")
+    capsys.readouterr()
+    if damage == "yaml":
+        (live.folder / "lab.yaml").write_text("secret: [unclosed\n")
+    elif damage == "baseline":
+        (live.ctx.root / "driver" / "baseline.json").write_text("{secret")
+    else:
+        (live.ctx.root / "driver" / "baseline.json").write_text('{"seq": 1}')
+    with pytest.raises(SystemExit) as stop:
+        live.main("live-check")
+    err = capsys.readouterr().err
+    assert (
+        stop.value.code == 2
+        and "secret" not in err
+        and "Traceback" not in err
+        and err.startswith("live-check: ")
+    )
+
+
+def test_the_public_planter_notes_come_right_after_f5b_as_in_the_first_version_of_the_stage(
+    prepared2, capsys
+):
+    rr.marker(prepared2.ctx, "start")
+    lab = yaml.safe_load((prepared2.ctx.private / "lab.yaml").read_text())
+    del lab["lab_manager"]["scripted"]  # the site rehearsal's public planter
+    (prepared2.ctx.private / "lab.yaml").write_text(yaml.safe_dump(lab))
+    rr.main(argv(prepared2, "phase2", "--dry-run"))
+    lines = capsys.readouterr().out.splitlines()
+    at = next(n for n, line in enumerate(lines) if "F5 (b)" in line)
+    assert lines[at + 1 : at + 5] == [
+        f"{row}: not run with the public planter"
+        for row in ("F3 (b)", "T1", "T2", "T3")
+    ]
