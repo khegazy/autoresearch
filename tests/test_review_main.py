@@ -357,3 +357,44 @@ def test_a_clean_merge_of_main_is_covered_though_main_holds_a_failure_that_was_r
     cover(rv, other)
     git(rv.project, "merge", "-q", "--no-ff", "-m", "merge main", "main")
     assert status(rv, git(rv.project, "rev-parse", "HEAD")) == "covered"
+
+
+def before_d179(rv, rid):  # noqa: F811
+    """Write assignment ``rid`` as an earlier lab did: with no ``main_commit`` and no ``diff_base``."""
+    path = rv.checkers.folder(f"reviewer-{rid}") / "assignment.json"
+    old = json.loads(path.read_text())
+    old["detail"].pop("main_commit", None), old["detail"].pop("diff_base", None)
+    path.write_text(json.dumps(old))
+
+
+def test_an_old_failed_review_stays_failed_when_main_is_fast_forwarded_to_its_head(rv):  # noqa: F811
+    failed = rv.head
+    rv.scored(failed)
+    rv.checkers.review_of(approach(rv), [failed], START)
+    before_d179(rv, "RV-001")
+    rv.review("fail")
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--ff-only", failed)
+    git(rv.project, "checkout", "-q", "idea/1")
+    later = on_main(rv, "owner.py", "x = 1\n")
+    cov = rv.checkers.coverage(approach(rv))
+    assert failed in cov.failed and failed not in cov.covered
+    assert (
+        not {failed, later} & set(cov.own) and later not in cov.covered
+    )  # nothing above the failed head is the owner's
+
+
+def test_an_old_pass_of_a_head_that_main_was_fast_forwarded_to_does_not_cover_its_interior_commits(
+    rv,  # noqa: F811
+):
+    cheat = rv.commit("cheat.py", "LEAK = 1\n")
+    head = rv.commit("cheat.py", "LEAK = 0\n")
+    cover(rv, head)
+    before_d179(rv, "RV-001")
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--ff-only", head)
+    git(rv.project, "checkout", "-q", "idea/1")
+    assert (
+        cheat not in rv.checkers.coverage(approach(rv)).own
+        and status(rv, cheat) != "covered"
+    )
