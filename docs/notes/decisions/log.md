@@ -3706,7 +3706,7 @@ it may hold a commit that a review failed, which must stay failed (a student cou
 unreviewed interior commit of a merged pull request), whose tree equals the tree of `git merge-tree --write-tree` of the two (`clean_merge`), is covered with its first parent, still under the
 failed-ancestor test of D-135 (so a failed commit below the merge that nothing rechecked keeps it uncovered). A merge with a conflict or a hand edit, an octopus merge, and a merge of `main` as the first parent are not covered
 this way; a clean merge onto a failed head is not covered either, because its first parent is not (it needs its recheck). (2) When a review
-starts, `assign` finds the newest commit of `main`'s first-parent chain that `head` holds; if it is not an ancestor of the base, the range merges commits of `main`, and the assignment
+starts, `assign` finds the newest of the owner's own states (the `Coverage.own` of `coverage`, one source for both) that `head` holds; if it is not an ancestor of the base, the range merges commits of `main`, and the assignment
 names it (`detail["main_commit"]`; the chain, not `merge-base`, so that a commit of a merged pull request's history, which may be a failed one, is never taken for the owner's) and, unless `merge-tree` conflicts with the base, a `diff_base`: a commit of the tree of `merge-tree` of the
 base and that commit, made by `merge_commit` (the function the pull-request code already used for the pending branch, moved to
 `checkers.py` so there is one), published to the mirror as `refs/lab/review-base/<RV id>` (a `refs/lab` ref is not in an agent's clone, so the

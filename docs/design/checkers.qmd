@@ -37,7 +37,7 @@ Only the lab makes a checker. `Checkers.assign(role, target=..., kind=..., input
    build adds, `problem` (whose `budget.review` pays for the checker's trials) and `detail` (the trigger's `author`, a skeptic's
    `commit`, a reviewer's `purpose`, `requested_by` and `recheck_of`, an investigator's `proposal`). For a reviewer the lab adds
    `diff_lines`, the added plus deleted lines of `git diff --numstat base..head`, a binary file counting 100. If `head` holds commits of `main` that `base` lacks
-   (the author merged `main`), it adds `main_commit` (the newest commit of `main`'s first-parent chain that `head` holds) and, unless the merge conflicts, `diff_base`: a commit of the tree `git merge-tree` makes of `base` and
+   (the author merged `main`), it adds `main_commit` (the newest of the owner's own states that `head` holds, `Coverage.own`) and, unless the merge conflicts, `diff_base`: a commit of the tree `git merge-tree` makes of `base` and
    `main_commit`, published to the mirror as `refs/lab/review-base/<RV id>`. The reviewer judges `git diff diff_base head`, the author's change alone, and
    `diff_lines` is counted over it (D-179).
 3. **Create the session** (`Sessions.create(agent_id, checkout)`): the clone of the mirror is checked out at the audited commit

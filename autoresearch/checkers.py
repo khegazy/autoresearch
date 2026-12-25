@@ -177,6 +177,9 @@ class Coverage(NamedTuple):
     chain: dict[
         str, set[str]
     ]  # review of the problem -> the failed reviews that it (if it passed) and the passes and rechecks it builds on have rechecked
+    own: dict[
+        str, str
+    ]  # the owner's own code (D-179): commit -> tree, oldest first; the first-parent chain of the lab's main above the baseline commit, up to the first commit in a failed range
 
 
 @lru_cache(maxsize=256)
@@ -496,10 +499,11 @@ class Checkers:
                 ("-b", f"review/{agent_id.removeprefix('reviewer-')}", head),
                 sub.root / "project",
             )
+            own = self.coverage(sub.find(Approach, detail["approach"])[0]).own if "approach" in detail else {}  # fmt: skip
             below = rev_range(project, head)  # the head and its ancestors
             merged = next(
-                (c for c in self.main_chain() if c in below), None
-            )  # the newest state of main that the head holds
+                (c for c in reversed(own) if c in below), None
+            )  # the newest of the owner's own states that the head holds
             if (
                 merged and not self.ancestor(merged, commits[0])
             ):  # the range merges commits of main that its base lacks: the reviewer judges the author's change alone (D-179)
@@ -570,16 +574,6 @@ class Checkers:
         except RuntimeError:
             return None
 
-    def main_chain(self, above: str | None = None) -> list[str]:
-        """Return the first-parent chain of the lab's ``main`` (``refs/heads/<project.main_branch>`` of the lab's clone), newest first: the states the owner has had (D-179).
-
-        ``above`` is a commit whose own history is left out (``git rev-list --first-parent above..main``). The list is empty if the lab has no such branch.
-        """
-        ref = f"refs/heads/{self.sub.lab.project.main_branch}"
-        if not self.git_ok("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
-            return []
-        return lab_git(self.sub.root / "project", "rev-list", "--first-parent", f"{above}..{ref}" if above else ref).split()  # type: ignore[union-attr]  # fmt: skip
-
     def coverage(self, approach: Approach, commits: Iterable[str] = ()) -> Coverage:
         """Return which commits the reviews of an approach's problem cover, fail or still hold (spec Sec. 5.5.3, item 2; C-31).
 
@@ -631,16 +625,15 @@ class Checkers:
         # history of a merged pull request, which may hold a commit that no review passed or one that a review failed. It stops below the first chain commit
         # in the range of a failed review (a fast-forward of a failed branch), unless the review's assignment says the range merged it from ``main``
         # (``main_commit``: what ``main`` brought in was not the author's, so it was not failed); every later chain commit holds that commit, so none counts.
-        chain = self.main_chain(baseline) if baseline else []
-        wide = (
-            rev_range(repo, f"{baseline}..{chain[0]}") if chain else {}
-        )  # the trees of the chain
+        main = f"refs/heads/{sub.lab.project.main_branch}"
+        states = lab_git(repo, "rev-list", "--first-parent", f"{baseline}..{main}").split() if baseline and self.git_ok("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}") else []  # fmt: skip  # newest first
+        trees = rev_range(repo, f"{baseline}..{states[0]}") if states else {}
         brought = {r.id: rev_range(repo, a.detail["main_commit"]) if "main_commit" in a.detail else {} for r, a in rows if r.id in fails}  # fmt: skip
         own: dict[str, str] = {}  # commit -> tree
-        for c in reversed(chain):  # oldest first
+        for c in reversed(states):  # oldest first
             if any(c in span[f] and c not in brought[f] for f in fails):
                 break
-            own[c] = wide[c]
+            own[c] = trees[c]
         cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} | (set(by[rid].vouched) & span[rid].keys()) for rid in by}  # fmt: skip
         # exempt changes: a commit with one parent and an exempt change from it is covered with its parent (``kids``: parent -> such children), among
         # the commits of the ranges and those asked about; a cover grows by them, and so does the baseline commit's (a pseudo-pass, ``None``), which also
@@ -774,6 +767,7 @@ class Checkers:
             rechecks,
             unresolved,
             chain,
+            own,
         )
 
     def review_of(

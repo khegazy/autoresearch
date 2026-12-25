@@ -261,6 +261,16 @@ def test_main_fast_forwarded_to_an_unreviewed_child_of_a_failed_commit_covers_ne
         failed in cov.failed and failed not in cov.covered and child not in cov.covered
     )
     assert status(rv, child) != "covered"
+    assert status(rv, child, START) == "started"  # the recheck of the failed head
+    detail = rv.assignment("reviewer-RV-002").detail
+    assert (
+        detail["recheck_of"] == ["RV-001"]
+        and "main_commit" not in detail
+        and "diff_base" not in detail
+    )  # main's failed state is no owner's
+    assert (
+        detail["diff_lines"] == 1
+    )  # the full failed..child diff: child.py has one line
 
 
 def changed(rv, a, b):  # noqa: F811
