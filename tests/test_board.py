@@ -739,11 +739,37 @@ def test_only_an_approved_closing_report_of_another_agent_with_matching_tags_is_
         lab, "RP-004", tags={"problems": ["P-002"]}, problem="P-002"
     )  # another problem, and nothing in common
     assert intent(lab)["ok"]  # nothing blocks
-    for report in ("RP-001", "RP-002", "RP-003", "RP-004", "RP-009"):
+    for report in ("RP-001", "RP-002", "RP-003", "RP-009"):
         sentences = {refused(lab, lab.agent, "acknowledge_summary", "invalid", report=r, value="no_effect").replace(r, "X") for r in (report, "RP-005")}  # fmt: skip
         assert (
             len(sentences) == 1
         )  # one sentence for a peer's unapproved report, an unknown one and one that is not owed
+    assert lab.call(
+        lab.agent, "acknowledge_summary", report="RP-004", value="no_effect"
+    )["ok"]  # not owed, but it may be answered
+
+
+def test_a_summary_that_matches_only_the_refused_intent_can_be_acknowledged_and_the_intent_then_posted(
+    tmp_path,
+):
+    """The live test lab's deadlock (25 Dec 2026): the gate matched the new intent's tags, ``acknowledge_summary`` did not."""
+    lab = lab2(tmp_path)
+    summary(
+        lab, tags={"method_families": ["activation function"]}, problem="P-002"
+    )  # only OTHER's family matches
+    assert "RP-005" in refused(
+        lab,
+        lab.agent,
+        "post_intent",
+        "gate_summary_ack",
+        problem="P-001",
+        links=[],
+        **OTHER,
+    )
+    assert lab.call(
+        lab.agent, "acknowledge_summary", report="RP-005", value="affects_me"
+    )["ok"]
+    assert intent(lab, **OTHER)["ok"]
 
 
 def test_tags_match_by_the_reports_own_problem_by_components_and_by_method_families(

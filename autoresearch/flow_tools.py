@@ -1043,8 +1043,10 @@ class FlowTools:
         }
         return {m["id"] for m in intent.preflight_matches}, others
 
-    def owed_summaries(self, student: str, new: Intent | None = None) -> list[str]:
-        """Return the ids of the completion summaries ``student`` has not acknowledged: closing reports of other agents that the professor approved, whose tags match its own.
+    def owed_summaries(
+        self, student: str, new: Intent | None = None, any_tags: bool = False
+    ) -> list[str]:
+        """Return the ids of the completion summaries ``student`` has not acknowledged: closing reports of other agents that the professor approved, whose tags match its own (``any_tags``: whatever their tags).
 
         The reading of "tags match" (Plan L403; spec Sec. 5.2, ``acknowledge_summary``; *mine*, the spec leaves it open): a report's problems (its own and
         ``tags.problems``) include a problem of the student (the ones it works on and those of its intents, ``new`` too), or one of the report's
@@ -1063,7 +1065,7 @@ class FlowTools:
             r.id for r in list_records(sub.notebook, Report)
             if r.stage == "close" and r.originator != student and student not in r.acks
             and (m := current_mark(decisions, r.id)) is not None and m.value == "approved_by_professor"
-            and ({r.problem, *r.tags.problems} & problems or similar(r.tags.components, "component_changed") or similar(r.tags.method_families, "method_family"))
+            and (any_tags or {r.problem, *r.tags.problems} & problems or similar(r.tags.components, "component_changed") or similar(r.tags.method_families, "method_family"))
         ]  # fmt: skip
 
     def post_intent(self, agent: Agent, a: PostIntent) -> dict[str, Any]:
@@ -1172,9 +1174,14 @@ class FlowTools:
     def acknowledge_summary(
         self, agent: Agent, a: AcknowledgeSummary
     ) -> dict[str, Any]:
-        """Say whether a completion summary affects your work; only a summary whose tags match yours and that you have not acknowledged yet (:meth:`owed_summaries`), one sentence for every other case."""
-        if a.report not in self.owed_summaries(agent.lab_id):
-            raise Refusal("invalid", f"{a.report} is not a completion summary that you owe an answer to: an approved closing report of another agent, with tags that match yours, that you have not acknowledged")  # fmt: skip
+        """Say whether a completion summary affects your work: any approved closing report of another agent that you have not acknowledged yet, one sentence for every other case.
+
+        Not only the summaries owed now (:meth:`owed_summaries`): ``post_intent`` also matches the tags of the intent it is refusing, which is
+        recorded nowhere, so a summary that matches only that intent was owed by the gate and refused here, and the student could never post
+        it (live test lab, 25 Dec 2026). An answer to a summary that is not owed costs nothing.
+        """
+        if a.report not in self.owed_summaries(agent.lab_id, any_tags=True):
+            raise Refusal("invalid", f"{a.report} is not a completion summary that you can answer: an approved closing report of another agent that you have not acknowledged")  # fmt: skip
         report, _ = self.sub.find(Report, a.report)
         self.rewrite(
             report.model_copy(update={"acks": {**report.acks, agent.lab_id: a.value}})
