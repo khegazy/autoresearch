@@ -33,7 +33,7 @@ from autoresearch.pings import emit
 from autoresearch.records import append_decision, recover_notebook
 from autoresearch.submission import Settings, SiteSettings
 from autoresearch.trial import utc_now
-from build_roles import APPROVAL_PER_BATCH
+from build_roles import APPROVAL_PER_BATCH, build_private_role_file
 
 from agent import FAILED, GO, STEPS, USAGE_REQUEST
 from helpers import (
@@ -2183,6 +2183,9 @@ def live(rig, monkeypatch):
     (folder / "lab.yaml").write_text(yaml.safe_dump(lab))
     commit_all(folder)
     rig.ctx = rr.Ctx(rig.tmp / "acceptance", folder, live=True, worktree=rig.worktree)
+    rig.agent_record(
+        rr.PLANTER
+    )  # the slot's agent that the lab made: the planter, unless a test replaces it
     for name in ("abort", "extend_lease", "launch_lease", "lease_pid"):
         monkeypatch.setattr(
             rr,
@@ -3242,12 +3245,106 @@ def test_the_public_planter_notes_come_right_after_f5b_as_in_the_first_version_o
     ]
 
 
-def test_live_prepare_reports_a_planter_that_already_has_a_successor(live, capsys):
+def test_live_prepare_takes_the_slots_newest_unreplaced_agent_as_the_planter_and_keys_its_role_file_on_it(
+    live, capsys
+):
+    rig = live.rig
+    rig.agent_record("student3-g1", state="replaced")
+    rig.agent_record("student3-g2")
+    rig.agent_record("student3-g10")  # newest by number, not by text
+    rig.agent_record("student3-g11", state="replaced")
+    rig.agent_record("student2-g12")  # another slot
+    live.main("live-prepare")
+    assert "ACTION" not in capsys.readouterr().out
+    assert rr.marked(live.ctx, "baseline")["planter"] == "student3-g10"
+    role = (live.planter / "role.md").read_text()
+    assert '"student3-g10": [' in role and "student3-g1" not in role.replace("student3-g10", "")  # fmt: skip
+    assert json.loads((live.ctx.root / "driver" / "items.json").read_text()) == ITEMS
+
+
+def test_live_prepare_makes_a_gap_of_a_slot_with_no_agent_that_is_not_replaced(
+    live, capsys
+):
     live.rig.agent_record("student3-g1", state="replaced")
-    live.rig.agent_record(
-        "student3-g2"
-    )  # left by an earlier attempt: it idles, so every live-check would FAIL
     with pytest.raises(SystemExit, match=r"1 gap"):
         live.main("live-prepare")
-    assert "already has a successor (student3-g2)" in capsys.readouterr().out
+    assert "no agent of student3 that was not replaced" in capsys.readouterr().out
     assert not (live.ctx.root / "driver" / "baseline.json").exists()
+
+
+def test_the_role_file_keys_the_slots_one_scenario_on_the_given_agent_only(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    one = {
+        "agent": rr.PLANTER,
+        "role": "student",
+        "steps": [{"name": "a", "idle": True}],
+    }
+    (private / "one.json").write_text(json.dumps(one))
+    out = build_private_role_file(
+        private, tmp_path / "r" / "a.md", "student3", "student3-g4"
+    )
+    assert '"student3-g4": [' in out.read_text() and rr.PLANTER not in out.read_text()
+    for slot, agent in (("student3", "student2-g4"), (None, "student3-g4")):
+        with pytest.raises(ValueError, match="needs a slot"):
+            build_private_role_file(private, tmp_path / "r" / "b.md", slot, agent)
+    (private / "two.json").write_text(json.dumps({**one, "agent": "student3-g2"}))
+    with pytest.raises(ValueError, match="exactly one scenario"):
+        build_private_role_file(
+            private, tmp_path / "r" / "c.md", "student3", "student3-g4"
+        )
+
+
+def replace_planter(live) -> str:
+    """The lab replaced the idle ``student3-g1`` by ``student3-g2`` before ``live-prepare``; return the new planter."""
+    live.rig.agent_record("student3-g1", state="replaced")
+    live.rig.agent_record("student3-g2")
+    live.main("live-prepare")
+    for n, student in enumerate(rr.STUDENTS, 1):
+        write_run(live.ctx, n, student)
+    return "student3-g2"
+
+
+def test_live_check_reads_the_journal_and_folder_of_the_baselines_planter(live, capsys):
+    ctx, rig = live.ctx, live.rig
+    planter = replace_planter(live)
+    rig.journal(planter, "start")  # its folder exists; the old agent's does not
+    assert (
+        look(live, capsys)["planter"] == "PASS"
+    )  # its replaced predecessor is history
+    assert rr.folder_of(ctx, planter).joinpath("go_OV").exists()
+    assert not rr.folder_of(ctx, rr.PLANTER).exists()
+    rig.journal(planter, "OV-done")
+    rig.journal(planter, "F1-report")
+    rows = look(live, capsys)
+    assert (
+        rows["F1 (a)"] == "PASS"
+        and rr.folder_of(ctx, planter).joinpath("go_F1").exists()
+    )
+    (rr.folder_of(ctx, planter) / rr.FAILED).write_text("a step did not match")
+    assert look(live, capsys, raises=True)["programs and agents"] == "FAIL"
+
+
+def test_a_baseline_without_a_planter_key_means_the_first_id(live, capsys):
+    live.main("live-prepare")
+    path = live.ctx.root / "driver" / "baseline.json"
+    old = {k: v for k, v in json.loads(path.read_text()).items() if k != "planter"}
+    path.write_text(json.dumps(old))
+    assert (
+        rr.Ctx(live.ctx.root, live.folder).planter == rr.PLANTER
+    )  # the rehearsal's has no baseline
+    live.rig.journal(rr.PLANTER, "F1-report")
+    rows = look(live, capsys)
+    assert rows["F1 (a)"] == "PASS" and rows["planter"] == "PASS"
+
+
+def test_an_agent_newer_than_the_baselines_planter_is_a_fail_an_older_one_is_not(
+    live, capsys
+):
+    planter = replace_planter(live)
+    live.rig.journal(planter, "start")
+    assert look(live, capsys)["planter"] == "PASS"
+    live.rig.agent_record(planter, state="replaced")
+    live.rig.agent_record("student3-g3")
+    out = look(live, capsys, raises=True)
+    assert out["planter"] == "FAIL"

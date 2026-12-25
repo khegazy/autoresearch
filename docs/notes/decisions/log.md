@@ -3656,6 +3656,19 @@ acknowledgements were not checked; 3 low; the medium and the retry fixed). *Why:
 items (F1 to F5) come after its intent. *Reverse if:* the gate comes to list the owed summaries in `lab_state` before the
 call; then a scenario step can answer them.
 
+**D-173. The live planter is the slot's agent at `live-prepare`, not always `student3-g1` (the lead, 25 Dec 2026; found
+by the Phase 2 acceptance run).** *What:* the driver fixed the scripted planter as `student3-g1`, and the private scenario was
+keyed on that id. In the acceptance run the planter's program failed, and the postdoc then replaced the idle `student3-g1` by
+`student3-g2`, so the planter's items could never pass, and `live-prepare` refused to run again ("the planter's slot already has a
+successor"). `live-prepare` now takes as planter the newest agent of `student3` that was not replaced (`agents(ctx)`; none is a
+gap), builds `planter/role.md` with the scenario keyed on that id (`build_private_role_file(..., agent=)` re-keys the slot's one
+scenario), and records `planter` in `driver/baseline.json`. `live-check` reads the journal, the go files, the `FAILED` file and the
+saved values of `Ctx.planter` (the baseline's, or `student3-g1` for a baseline without the key); the `planter` fault fires when a newer
+agent of the slot exists. The refusal for a successor is gone: replaced predecessors are history (their leftover files are still a gap
+of `live-prepare` to remove by hand). The rehearsal's planter is unchanged. *Why:* the postdoc replaced the scripted planter, which had been idle
+4.3 hours after its program failed (a real lab's correct behaviour), and the run could not continue. *Reverse if:* the lab stops
+replacing an idle agent; then the planter can be fixed again.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
