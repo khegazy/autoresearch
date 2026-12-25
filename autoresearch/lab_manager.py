@@ -26,6 +26,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -385,6 +386,66 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
         partial.rename(root / target)
 
 
+def redact_url(text: str) -> str:
+    """Return ``text`` with the user name, password, query and fragment of every ``scheme://`` URL in it removed (``https://user:token@host/x?y`` becomes ``https://host/x``).
+
+    For an origin URL and for git's error text alike, which echoes the URL: an HTTPS origin can carry a token. A part before the last ``@`` of the
+    authority goes, so an unescaped ``@`` in a password does not leak its tail. A scp-like origin (``git@host:path``) and a local path carry no
+    password and pass through unchanged.
+    """
+    return re.sub(r"(\w+://)(?:[^/\s]*@)?([^\s?#]*)(?:[?#]\S*)?", r"\1\2", text)
+
+
+def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> None:
+    """Refuse unless every commit the lab scores with is in the lab's clone ``clone`` (``<scratch>/project``).
+
+    The only such commit is ``project.working_evaluator.commit`` (:func:`~autoresearch.scoring.stage_evaluator` runs ``git archive`` of it
+    in the clone, and a what-if job takes its ``working_commit`` from the same setting). The clone is made once, so a commit pinned after it was made is
+    missing and every visible trial then fails as ``lab_io`` ("not a tree object", 25 Dec 2026). With ``fetch`` (``serve``'s start) a missing commit
+    is fetched once from the clone's ``origin`` (any transport but ``ext::``, as :func:`make_lab_folders` clones it; an unreachable origin is also a
+    refusal); without it (the self-check) nothing is changed.
+
+    Raises
+    ------
+    ValueError
+        If the commit is still missing; the message names the setting, the commit, the clone and the clone's origin URL (the one it was made from, which
+        is not necessarily the current ``project.repo``), for the owner; :func:`redact_url` has removed any credential from the URL and from git's text.
+    """
+    commit = settings.project.working_evaluator.commit
+
+    def missing() -> str | None:
+        try:
+            lab_git(clone, "cat-file", "-e", f"{commit}^{{commit}}")
+        except RuntimeError as error:
+            return str(error)
+        return None
+
+    problem = missing()
+    origin = lab_git(
+        clone, "config", "--default", "none", "remote.origin.url"
+    )  # where the clone came from, not necessarily the current project.repo
+    where = f"project.working_evaluator.commit {commit} is not in the lab's clone {clone} (its origin: {redact_url(origin)})"
+    if problem and fetch:
+        try:
+            lab_git(clone, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin")  # fmt: skip
+        except (
+            RuntimeError,
+            subprocess.TimeoutExpired,
+        ) as error:  # an origin that cannot be reached, or does not answer
+            raise ValueError(
+                f"{where}, and fetching its origin failed: {redact_url(str(error))}"
+            ) from None  # not ``from error``: a traceback would print the URL as git echoed it
+        problem = missing()
+    if problem and fetch:
+        raise ValueError(
+            f"{where}, nor in its origin: pin a commit that is on the project's main branch ({problem})"
+        )
+    if problem:
+        raise ValueError(
+            f"{where}; start the lab (it fetches from origin) or fetch it into the clone ({problem})"
+        )
+
+
 # ------------------------------------------------------------------------------ lock record
 
 
@@ -671,7 +732,8 @@ async def serve(
     slots are named in the serve log only: no event, which the stand-in and the agents could read, says that any agent is scripted), so a bad
     token stops ``serve`` before it holds the lock; a takeover of another host's record is a decision-log entry and the
     event ``lab_manager.takeover``, both written once step 3 has passed. Step 3 is :func:`check_config_repos`. Step 5 first makes
-    what a first start lacks (:func:`make_lab_folders`). After step 8 the cast of ``lab.yaml``
+    what a first start lacks (:func:`make_lab_folders`), then checks that the commit the lab scores with is in the project clone, fetching it from
+    the clone's ``origin`` once if it is not, and refuses the start if it is still missing (:func:`check_scoring_commits`). After step 8 the cast of ``lab.yaml``
     (the postdoc, ``students.count`` students and, when ``lab.professor`` is ``stand_in``, the
     stand-in) is created if it has no records, and step 12 starts it; an agent that was not
     resumed is an ``agent.died`` event, and step 13 is ``lab_manager.restarted``. Step 10 also ends the probe
@@ -791,6 +853,10 @@ async def serve(
             )
         settings = Settings.model_validate(raw) if "templates" in raw else None
         site_settings = SiteSettings.model_validate(site_raw) if settings else None
+        if settings:
+            check_scoring_commits(
+                root / "project", settings, fetch=True
+            )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
         after_step(5)
@@ -1061,7 +1127,7 @@ def reload_config(
     call. They are refused while any candidate has no released verdict (an ``acceptance`` entry
     in the decision log), so that no candidate is nominated under one rule and judged under another
     (owner question Q-TEST-3, recommendation (a); the build does (a)). A change of any other key, or of
-    the site file, is refused (a restart picks it up), as is an ``agents`` section that leaves an
+    the site file, is refused (a restart picks it up; so is ``project.working_evaluator``, whose new commit the start checks against the clone), as is an ``agents`` section that leaves an
     existing agent without a model, and a change of ``lab_manager.agent_command``, ``lab_manager.scripted`` or ``usage.probe_command`` (the start checked the token file against both). The files are compared as ``serve`` read them (``raw``,
     ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
     read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the

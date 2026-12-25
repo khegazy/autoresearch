@@ -22,6 +22,7 @@ from helpers import (
     make_agent,
     make_lab,
     make_submission,
+    pin_project,
     run_serve,
     serving,
     stop_serve,
@@ -220,6 +221,7 @@ def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
     }
     config["lab"]["phase"] = 1
     (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    pin_project(lab)
     site_file.write_text(
         yaml.safe_dump(
             {

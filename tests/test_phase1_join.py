@@ -59,6 +59,7 @@ from helpers import (
     gone,
     init_project,
     make_phase1,
+    pin_project,
     running_ok,
     serve_pid,
     stop_serve,
@@ -121,6 +122,7 @@ def templated_lab(lab, *, standin: bool = False, **sections) -> None:
         d.update(sections)
 
     edit(lab.private / "lab.yaml", change)
+    pin_project(lab)
     commit_config(lab)
 
 

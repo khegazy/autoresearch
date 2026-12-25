@@ -18,7 +18,7 @@ from autoresearch.backup import MANIFEST, backup, backup_roots
 from autoresearch.lab_manager import main
 from autoresearch.selfcheck import self_check
 
-from helpers import SUBMISSION_LAB, write_case_set
+from helpers import SUBMISSION_LAB, pin_project, write_case_set
 
 PYTHON = (
     Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
@@ -60,6 +60,7 @@ def phase2(ready):
     config = yaml.safe_load((ready.private / "lab.yaml").read_text())
     config |= {**SUBMISSION_LAB, "lab": {**config["lab"], "phase": 2}}
     (ready.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    pin_project(ready)  # a clone that holds the commit the settings pin
     ready.cases = ready.private / "hidden" / SUBMISSION_LAB["project"]["case_set"]
     write_case_set(ready, {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}})
     ready.methods = ready.private / "methods" / "planted.yaml"
@@ -278,13 +279,13 @@ def test_the_real_patched_the_lab_passes_and_an_unpatched_python_fails(ready, ca
 
 # ---------------------------------------------------------------------- phase 2: the lab's own hidden inputs
 
-PHASE2_CHECKS = ["the settings of phase 2 validate", "the hidden case set is complete", "the planted methods load on the case set"]  # fmt: skip
+PHASE2_CHECKS = ["the settings of phase 2 validate", "the scoring commits are in the lab's clone", "the hidden case set is complete", "the planted methods load on the case set"]  # fmt: skip
 
 
 def test_a_phase_2_lab_with_a_good_case_set_and_methods_passes_and_a_phase_1_lab_is_not_asked(phase2, ready, capsys):  # fmt: skip
     assert self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
     report = lines(capsys)
-    assert set(report.values()) == {"PASS"} and set(PHASE2_CHECKS) <= set(report) and len(report) == 8  # fmt: skip
+    assert set(report.values()) == {"PASS"} and set(PHASE2_CHECKS) <= set(report) and len(report) == 9  # fmt: skip
     config = yaml.safe_load((phase2.private / "lab.yaml").read_text())
     (phase2.private / "lab.yaml").write_text(yaml.safe_dump({**config, "lab": {**config["lab"], "phase": 1}}))  # fmt: skip
     assert self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
@@ -328,6 +329,19 @@ def test_a_planted_method_on_a_case_that_is_not_in_the_set_fails_and_names_no_ca
     out = capsys.readouterr().out
     assert "FAIL    the planted methods load on the case set: HiddenInputError in methods/planted.yaml (a method names a case that is not in the case set)" in out  # fmt: skip
     assert "c9" not in out and "m1" not in out
+
+
+def test_a_scoring_commit_missing_from_the_clone_fails_the_self_check_and_nothing_is_fetched(phase2, capsys):  # fmt: skip
+    name = "the scoring commits are in the lab's clone"
+    assert self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)[name] == "PASS"
+    config = yaml.safe_load((phase2.private / "lab.yaml").read_text())
+    config["project"]["working_evaluator"]["commit"] = "d" * 40
+    (phase2.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    out = capsys.readouterr().out
+    assert f"FAIL    {name}: ValueError: project.working_evaluator.commit {'d' * 40} is not in the lab's clone" in out  # fmt: skip
+    assert "fetch it into the clone" in out and "fetching" not in out
 
 
 @pytest.mark.parametrize(

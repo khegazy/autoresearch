@@ -23,7 +23,13 @@ from pydantic import BaseModel, ValidationError
 
 from autoresearch.agent import check_private
 from autoresearch.backup import list_backups, read_backup
-from autoresearch.lab_manager import PUBLIC_REPO, LabYaml, SiteYaml, load_config
+from autoresearch.lab_manager import (
+    PUBLIC_REPO,
+    LabYaml,
+    SiteYaml,
+    check_scoring_commits,
+    load_config,
+)
 from autoresearch.submission import (
     HiddenInputError,
     PlantedMethod,
@@ -83,7 +89,8 @@ def self_check(
        (:func:`autoresearch.submission.read_case_set`, as ``nominate_candidate`` reads it), and ``methods/planted.yaml`` loads, holds
        at least one method and names only cases of that set (:func:`autoresearch.submission.read_planted_methods`, as the planted runs
        read it); an absent file is a ``NOTE`` ("no planted methods"), which does not fail the check, but a present file that is empty
-       or bad fails. If ``github`` is set, each token file it names exists and is private (:func:`autoresearch.agent.check_private`).
+       or bad fails. The commit the lab scores with (``project.working_evaluator.commit``) is in the lab's project clone
+       (:func:`autoresearch.lab_manager.check_scoring_commits`, which here only checks; ``serve`` fetches it at the start). If ``github`` is set, each token file it names exists and is private (:func:`autoresearch.agent.check_private`).
        The files' contents are never printed, only their counts.
     6. The attack tests: ``pytest -m selfcheck`` over ``tests``, with the lab's path in
        ``AUTORESEARCH_PRIVATE``. None selected, or any skipped or expected to fail, counts as
@@ -211,6 +218,15 @@ def self_check(
             )
             if settings:
                 case_set = settings[0].project.case_set
+                step(
+                    "the scoring commits are in the lab's clone",
+                    lambda: (
+                        check_scoring_commits(
+                            lab.paths.scratch / "project", settings[0], fetch=False
+                        )
+                        or "project.working_evaluator.commit is in the clone"
+                    ),
+                )
                 step(
                     "the hidden case set is complete",
                     lambda: (
