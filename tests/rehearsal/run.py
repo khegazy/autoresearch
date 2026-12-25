@@ -39,6 +39,7 @@ Paths on the command line must hold no spaces.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import itertools
@@ -53,6 +54,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -470,7 +472,7 @@ def open_folder(ctx: Ctx, agent: str) -> int | None:
     """Open an agent's ``~/.rehearsal`` as a folder descriptor (for ``dir_fd``), never through a symbolic link; None if there is none.
 
     An agent owns its home, so it could swap a link in between a check of a path and its use: every read or write of an agent's folder goes through this descriptor, and a file
-    through ``O_NOFOLLOW`` relative to it (:func:`agent_file`, :func:`release`).
+    through ``O_NOFOLLOW`` relative to it (:func:`agent_file`, :func:`tell`).
     """
     path = folder_of(ctx, agent)
     try:
@@ -512,41 +514,53 @@ def agent_file(ctx: Ctx, agent: str, name: str) -> str | None:
         os.close(folder)
 
 
-def release(ctx: Ctx, agent: str, item: str) -> None:
-    """Write ``go_<item>`` (the text ``go``, mode 600) into the agent's ``~/.rehearsal`` unless it has one: created with ``O_EXCL`` and ``O_NOFOLLOW`` relative to the opened folder, so no link is followed.
+def tell(ctx: Ctx, agent: str, name: str, text: str, replace: bool = True) -> None:
+    """Write file ``name`` (mode 600) into the agent's ``~/.rehearsal``, whole or not at all: the driver's message to a program (``agent.USAGE_REQUEST``, ``agent.GO``, ``go_<item>``).
+
+    The folder is made if missing and opened without following a link (:func:`open_folder`); the text goes to a temporary file made with ``O_EXCL`` and ``O_NOFOLLOW``
+    relative to it, flushed, and renamed into place relative to it too, so no link an agent makes is followed. With ``replace=False`` the file is made in its
+    place (``O_EXCL``) only if there is none: a ``go_<item>`` released once stays as it is.
 
     Raises
     ------
     StageError
-        If the agent has no ``~/.rehearsal``, or ``go_<item>`` is a symbolic link.
+        If the folder is a symbolic link or not a folder, or, with ``replace=False``, the file is a symbolic link.
     """
-    name = f"{GO}_{item}"
-    if (folder := open_folder(ctx, agent)) is None:
-        raise StageError(f"{agent} has no {FOLDER} folder: its program has not started")
+    folder_of(ctx, agent).mkdir(parents=True, exist_ok=True)
+    folder = open_folder(ctx, agent)
+    target = (
+        name if not replace else f"{name}.tmp.{os.getpid()}.{threading.get_native_id()}"
+    )
     try:
+        if replace:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(
+                    target, dir_fd=folder
+                )  # a leftover of a crashed write, whose mode or link is unknown
         with os.fdopen(
             os.open(
-                name,
+                target,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                 0o600,
                 dir_fd=folder,
             ),
             "w",
         ) as handle:
-            handle.write("go\n")
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if replace:
+            os.replace(target, name, src_dir_fd=folder, dst_dir_fd=folder)
+        os.fsync(folder)
     except FileExistsError:
+        if replace:
+            raise
         if stat.S_ISLNK(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
             raise StageError(
                 f"{folder_of(ctx, agent) / name} is a symbolic link; the driver does not follow it (an agent made it)"
             ) from None
     finally:
         os.close(folder)
-
-
-def tell(ctx: Ctx, agent: str, name: str, text: str) -> None:
-    """Write file ``name`` into the agent's ``~/.rehearsal``, whole or not at all: the driver's message to a program (``agent.USAGE_REQUEST``, ``agent.GO``)."""
-    folder_of(ctx, agent).mkdir(parents=True, exist_ok=True)
-    write_durable(folder_of(ctx, agent) / name, text)
 
 
 def journal(ctx: Ctx, agent: str) -> list[dict]:
@@ -577,13 +591,13 @@ def hand_over(ctx: Ctx) -> None:
     """Release in the planter's successor the items that its predecessors were released for (a ``go_<item>`` of the slot's earlier agents), so that an item they were released for is not held again: the successor runs the whole scenario again (D-190) and a go-read step waits for its file.
 
     Only when :attr:`Ctx.planter` is not :attr:`Ctx.first_planter` and its program has started (its ``~/.rehearsal`` exists). Only the items of the scenario (:func:`planter_items`)
-    are released, with the driver's own text (:func:`release`): nothing an agent wrote is copied. An exclusive lock on ``<root>/driver/hand_over.lock`` holds
+    are released, with the driver's own text (:func:`tell`): nothing an agent wrote is copied. An exclusive lock on ``<root>/driver/hand_over.lock`` holds
     two ``live-check`` runs apart. A journal is not copied: :func:`journal` reads every generation.
 
     Raises
     ------
     StageError
-        If a folder or file it reads or writes is a symbolic link (:func:`open_folder`, :func:`agent_file`, :func:`release`).
+        If a folder or file it reads or writes is a symbolic link (:func:`open_folder`, :func:`agent_file`, :func:`tell`).
     """
     new = ctx.planter
     if new == ctx.first_planter or open_folder(ctx, new) is None:
@@ -606,7 +620,7 @@ def hand_over(ctx: Ctx) -> None:
                     agent_file(ctx, old, f"{GO}_{item}") is not None
                     and agent_file(ctx, new, f"{GO}_{item}") is None
                 ):
-                    release(ctx, new, item)
+                    tell(ctx, new, f"{GO}_{item}", "go\n", replace=False)
                     copied.append(f"{GO}_{item}")
     if copied:
         print(
@@ -1561,7 +1575,7 @@ def phase2(ctx: Ctx) -> None:
         if ctx.dry_run or not (folder / f"go_{item}").exists():
             expect(ctx, f"go_{item} may be written: " + (f"{items[n - 1]} is done" if n else "both students submitted a trial"), lambda n=n: go_ready(ctx, items, n), MAX_WAIT_MIN[2])  # fmt: skip
             if not ctx.dry_run:
-                release(ctx, ctx.planter, item)
+                tell(ctx, ctx.planter, f"go_{item}", "go\n", replace=False)
     stop("memory headroom")  # read once, here
     for what, ready in phase2_rows(ctx, items):
         if ready:
@@ -1720,7 +1734,7 @@ def live_check(ctx: Ctx) -> None:
         if not (folder / f"go_{item}").exists():
             try:
                 if folder.is_dir() and go_ready(ctx, items, n):
-                    release(ctx, ctx.planter, item)
+                    tell(ctx, ctx.planter, f"go_{item}", "go\n", replace=False)
                 print(f"go_{item}: " + ("released now" if (folder / f"go_{item}").exists() else "not yet" + ("" if folder.is_dir() else " (the planter has not started)")))
             except Exception as error:
                 print(f"go_{item}: PENDING ({type(error).__name__} reading the records)")

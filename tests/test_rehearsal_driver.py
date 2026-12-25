@@ -3300,7 +3300,9 @@ def test_the_driver_refuses_a_link_or_a_pipe_in_an_agents_rehearsal_folder(
     with pytest.raises(rr.StageError, match="symbolic link"):
         rr.hand_over(ctx)
     with pytest.raises(rr.StageError, match="symbolic link"):
-        rr.release(ctx, second, "OV")  # a link met at the moment of writing, not before
+        rr.tell(
+            ctx, second, "go_OV", "go\n", replace=False
+        )  # a link met at the moment of writing, not before
     (new / "go_OV").unlink()
     os.mkfifo(old / "go_F2")  # a pipe would block a read
     with pytest.raises(rr.StageError, match="not a regular file"):
@@ -3312,10 +3314,17 @@ def test_the_driver_refuses_a_link_or_a_pipe_in_an_agents_rehearsal_folder(
     for call in (
         lambda: rr.hand_over(ctx),
         lambda: rr.journal(ctx, second),
-        lambda: rr.release(ctx, second, "OV"),
+        lambda: rr.tell(ctx, second, "go_OV", "go\n", replace=False),
     ):
         with pytest.raises(rr.StageError, match="symbolic link"):
             call()
+    for call in (
+        lambda: rr.tell(ctx, second, "usage_request.json", "{}"),
+        lambda: rr.tell(ctx, second, "go_F1", "go\n", replace=False),
+    ):
+        with pytest.raises(rr.StageError, match="symbolic link"):
+            call()  # tell: the folder is a link
+    assert not any(moved.glob("*usage*"))
     assert (
         elsewhere.read_text() == '{"step": "x", "state": "done"}\n'
         and not (moved / "go_F1").exists()
