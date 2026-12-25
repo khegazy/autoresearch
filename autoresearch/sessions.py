@@ -158,26 +158,32 @@ TRANSIENT_START_FAILURE = "netlink: Unexpected sequence number"
 WindDown = Callable[[str, float], bool]
 
 
+def podman_run(
+    podman: str, env: Mapping[str, str], *args: str, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Run ``podman-hpc`` (``podman``) with ``args`` and the cleaned environment ``env``, which is never extended; ``check``: raise if it fails."""
+    return subprocess.run([podman, *args], env=env, capture_output=True, text=True, check=check, timeout=300)  # noqa: S603  # fmt: skip
+
+
 def container_state(name: str, podman: str, env: Mapping[str, str]) -> str:
     """Return the state podman lists for container ``name`` (``running``, ``created``, ...), or ``""`` if there is none."""
-    ps = [
-        "ps",
-        "--all",
-        "--filter",
-        f"name=^{re.escape(name)}$",
-        "--format",
-        "{{.State}}",
-    ]
-    return subprocess.run([podman, *ps], env=env, capture_output=True, text=True, timeout=300).stdout.strip()  # noqa: S603  # fmt: skip
+    return podman_run(podman, env, "ps", "--all", "--filter", f"name=^{re.escape(name)}$", "--format", "{{.State}}", check=False).stdout.strip()  # fmt: skip
 
 
 def remove_container(
     name: str, podman: str, env: Mapping[str, str], check: bool = True
 ) -> None:
     """Remove container ``name`` if it exists (SIGTERM, then SIGKILL after :data:`TERM_SECONDS`); ``check``: raise if podman fails."""
-    rm = [podman, "rm", "--force", "--time", str(TERM_SECONDS), "--ignore", name]
-    subprocess.run(  # noqa: S603
-        rm, env=env, capture_output=True, text=True, check=check, timeout=300
+    podman_run(
+        podman,
+        env,
+        "rm",
+        "--force",
+        "--time",
+        str(TERM_SECONDS),
+        "--ignore",
+        name,
+        check=check,
     )
 
 
@@ -1723,14 +1729,3 @@ class Sessions:
             for role in CHECKER_ROLES
             for a in waiting[role][: max(CHECKERS_PER_ROLE - len(held[role]), 0)]
         ]
-
-    # ---------------------------------------------------------------------------- tools
-
-    def _podman(
-        self, *args: str, check: bool = True
-    ) -> subprocess.CompletedProcess[str]:
-        """Run ``podman-hpc`` with the cleaned environment (never extended)."""
-        return subprocess.run(  # noqa: S603
-            [self.podman, *args],  # type: ignore[attr-defined]
-            env=podman_env(self.podman_scratch), capture_output=True, text=True, check=check, timeout=300,
-        )  # fmt: skip
