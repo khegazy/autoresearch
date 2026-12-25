@@ -23,6 +23,9 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from os import (
+    scandir,  # bound at import, before a test can monkeypatch os.scandir (``processes_under`` runs at teardown; as for Popen below, #79)
+)
 from pathlib import Path
 from subprocess import (
     Popen,  # bound at import, before a test can monkeypatch subprocess.Popen (reap_orphan_zombies)
@@ -187,7 +190,7 @@ def processes_under(folder: Path) -> list[tuple[int, str]]:
         os.fsencode(folder) + b"/",
         [],
     )  # the slash: ``popen-gw1`` is not ``popen-gw13``
-    with os.scandir("/proc") as entries:
+    with scandir("/proc") as entries:
         pids = [e for e in entries if e.name.isdigit() and int(e.name) != os.getpid()]
     for entry in pids:
         try:

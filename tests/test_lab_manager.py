@@ -6,6 +6,7 @@ the_lab.api of ``tests/fakes``; ``tests/serve_driver.py`` kills it after a chose
 """
 
 import asyncio
+import contextlib
 import http.server
 import json
 import os
@@ -634,7 +635,14 @@ def test_a_crash_with_agents_running_ends_and_resumes_them(lab):
     wait_for(lambda: all(_nobody_listens(p) for p in lab.sockets.glob("thelab*.sock")), "servers to die", timeout=60)  # fmt: skip
     start(lab.private, base=lab.holder)
     names = [f"test-lab--{a}" for a in sessions]
-    wait_for(lambda: all(n in lab.containers() and lab.container(n)["pid"] != old_containers[n] for n in names), "new containers", timeout=120)  # fmt: skip
+
+    def new_pid(name):
+        with contextlib.suppress(
+            FileNotFoundError
+        ):  # the old container, ended by the cold start between ``containers()`` and the read
+            return lab.container(name)["pid"]
+
+    wait_for(lambda: all(new_pid(n) not in (None, old_containers[n]) for n in names), "new containers", timeout=120)  # fmt: skip
     running_ok(lab, "postdoc", "student1-g1")
     for agent_id, session in sessions.items():
         assert (
