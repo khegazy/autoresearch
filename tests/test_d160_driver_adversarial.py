@@ -58,18 +58,20 @@ def test_the_lease_does_not_end_the_lab_under_a_stage_that_is_still_making_progr
     """The deadline moves only when a stage begins. A stage whose waits each succeed but together last longer than
     ``LEASE_HOURS`` (phase 2 has about 17 waits of up to 20 minutes, 60 after commit 5dc6f34) has its lab cleaned up
     by the lease while the driver is still waiting on it."""
-    monkeypatch.setattr(rr, "LEASE_HOURS", 0.3 / 3600)  # 0.3 s
+    # A lease of 2 s is out of reach of a slow runner's stalls; the three waits of 1 s together outlast it, so a deadline that is not moved ends the lab.
+    monkeypatch.setattr(rr, "LEASE_HOURS", 2 / 3600)
+    monkeypatch.setattr(rr, "MINUTE", 0.1)  # 20 minutes = 2 s
 
     def long_stage(ctx):
-        for n in range(3):  # three waits that each succeed after 0.2 s
+        for n in range(3):  # three waits that each succeed after 1 s
             at = time.monotonic()
             rr.expect(
                 ctx,
                 f"wait {n}",
-                lambda at=at: time.monotonic() - at > 0.2,
+                lambda at=at: time.monotonic() - at > 1.0,
                 20,
                 poll=0.01,
-            )  # 20 minutes = 0.4 s in the rig
+            )
         deadline = json.loads((ctx.root / "driver" / "deadline.json").read_text())[
             "deadline"
         ]
