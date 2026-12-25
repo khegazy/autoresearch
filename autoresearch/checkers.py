@@ -47,7 +47,7 @@ from autoresearch.flow_tools import (
     leaves,
     unaudited,
 )
-from autoresearch.git_fetch import lab_git
+from autoresearch.git_fetch import STUDENT_REF, lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent
@@ -631,15 +631,22 @@ class Checkers:
         # commit is the owner's: a fast-forward of a student's branch puts the student's commits on it (the lab refuses that, ``adopt_main``, but a ``main`` adopted
         # before that is judged here), and the history of a merged pull request is not on it at all. A student's commit gets on the chain only that way, and keeps its
         # own first-parent line, so the author's commits of a review are those on the first-parent line of its range, whatever the review's age (a legacy or voided review
-        # included; a voided one cuts nothing), and, where the assignment records a ``main_commit``, not at or below it (a student who branches from ``main``'s tip and asks
-        # for a review from the baseline commit puts ``main``'s chain on the line too): a commit that a student's merge of ``main`` brought in through its second parent is not on it. A merge with ``main`` as
+        # included; a voided one cuts nothing), and, where the assignment records a ``main_commit``, not on its first-parent chain above the baseline commit unless the lab fetched
+        # that commit from a student (a student who branches from ``main``'s tip and asks for a review from the baseline commit puts ``main``'s chain on the line too): a commit that a student's merge of ``main`` brought in through its second parent is not on it. A merge with ``main`` as
         # the first parent puts ``main``'s commits on the line, which fails closed. A review that failed cuts the chain at its commit: every later commit
         # holds it. A later chain commit is the owner's if its first parent is (or is the baseline commit): never because that parent is a reviewed head, since an
         # unreviewed child of a reviewed head can be a student's commit that the owner fast-forwarded ``main`` to.
         main = sub.lab.project.main_ref
         chain = {c: (ps[0] if ps else None) for c, *ps in (line.split() for line in lab_git(repo, "rev-list", "--first-parent", "--parents", f"{baseline}..{main}").splitlines())} if baseline and self.git_ok("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}") else {}  # fmt: skip
         trees = rev_range(repo, f"{baseline}..{next(iter(chain))}") if chain else {}  # commit -> tree, for the whole chain  # fmt: skip
-        lines = {r.id: rev_range(repo, r.commit_range, first_parent=True).keys() - (rev_range(repo, a.detail["main_commit"]) if a.detail.get("main_commit") else {}).keys() for r, a in everyone}  # fmt: skip  # per review: the author's commits
+        taken = {ref.rpartition("/")[2] for ref in lab_git(repo, "for-each-ref", "--format=%(refname)", STUDENT_REF.format("")).split()}  # the commits the lab fetched from a student (``record_student_commits``)  # fmt: skip
+        lines = {}  # per review: the author's commits
+        for r, a in everyone:
+            lines[r.id] = set(rev_range(repo, r.commit_range, first_parent=True))
+            if (
+                main_commit := a.detail.get("main_commit")
+            ):  # what the range merged from ``main`` is main's: its first-parent chain, but never a commit that the lab fetched from a student
+                lines[r.id] -= rev_range(repo, f"{baseline}..{main_commit}" if baseline else main_commit, first_parent=True).keys() - taken  # fmt: skip
         own: dict[str, str] = {}
         for c in reversed(chain):
             theirs = [r for r, line in lines.items() if c in line]

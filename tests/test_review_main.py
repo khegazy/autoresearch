@@ -434,7 +434,7 @@ def test_an_old_failed_assignment_with_no_main_commit_still_leaves_mains_commits
 def test_a_merge_with_main_as_the_first_parent_puts_mains_commits_on_the_authors_line_and_fails_closed(
     rv,  # noqa: F811
 ):
-    """The student merges the branch into ``main`` (``main`` is the first parent): the first-parent line of the range runs through ``main``'s commits, so they are the author's."""
+    """The student merges the branch into ``main`` (``main`` is the first parent): the first-parent line of the range runs through ``main``'s commits, so they are the author's (for an old assignment with no ``main_commit``; a recorded one takes main's chain off the line)."""
     cover(rv, rv.head)
     m1 = on_main(rv, "owner.py", "x = 1\n")
     commit_file(rv, "s1.py", "y = 1\n", "the author's change")
@@ -453,9 +453,12 @@ def test_a_merge_with_main_as_the_first_parent_puts_mains_commits_on_the_authors
     git(rv.project, "checkout", "-q", "idea/1")
     rv.scored(merged)
     assert rv.checkers.review_of(approach(rv), [merged], {**START, "base": rv.head})[2] == "started"  # from the covered head, as the author may ask (by default the base is ``main``'s own commit and the range holds none of it)  # fmt: skip
-    rv.review(
-        "pass"
-    )  # once a review of the range is written, its first-parent line decides
+    assert rv.assignment("reviewer-RV-002").detail["main_commit"] == m1
+    assert m1 in rv.checkers.coverage(approach(rv)).own
+    before_d179(
+        rv, "RV-002"
+    )  # an assignment that records ``main_commit`` has main's chain taken off the line; one that does not (an old one) has the whole line
+    rv.review("pass")
     assert m1 not in rv.checkers.coverage(approach(rv)).own
 
 
@@ -475,6 +478,30 @@ def test_a_student_who_branches_from_mains_tip_and_asks_for_a_review_from_the_ba
     cov = rv.checkers.coverage(approach(rv))
     assert m1 in cov.own and m1 not in cov.failed  # main's chain is still the owner's
     assert mine in cov.failed  # the student's commit is failed
+
+
+def test_a_commit_the_lab_fetched_from_a_student_is_never_taken_off_the_authors_line_by_main_commit(
+    rv,  # noqa: F811
+):
+    """A ``main`` adopted before the guard was fast-forwarded to U, a student's unreviewed child of the baseline that the lab fetched (so it has a ref). V on top of it fails a review from the baseline: ``main_commit`` is U, but U is the author's."""
+    git(rv.project, "checkout", "-q", "--detach", rv.base)
+    u = commit_file(rv, "u.py", "u = 1\n", "the student's commit")
+    git(
+        rv.project, "update-ref", "refs/heads/main", u
+    )  # the fast-forward, as a lab before the guard adopted it
+    git(
+        rv.project, "update-ref", f"refs/lab/student/{u}", u
+    )  # what ``fetch_commit`` recorded
+    v = commit_file(rv, "v.py", "v = 1\n", "on top of it")
+    git(rv.project, "push", "-qf", rv.mirror, f"{v}:refs/heads/idea/1")
+    git(rv.project, "checkout", "-q", "idea/1")
+    assert u in rv.checkers.coverage(approach(rv)).own  # nothing says otherwise yet
+    rv.scored(v)
+    assert rv.checkers.review_of(approach(rv), [v], {**START, "base": rv.base})[2] == "started"  # fmt: skip
+    assert rv.assignment("reviewer-RV-001").detail["main_commit"] == u
+    rv.review("fail")
+    cov = rv.checkers.coverage(approach(rv))
+    assert u not in cov.own and u not in cov.covered and u in cov.failed
 
 
 def test_the_tree_of_the_owners_own_commit_is_never_a_failed_tree(rv):  # noqa: F811
