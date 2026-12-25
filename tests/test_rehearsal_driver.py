@@ -2119,7 +2119,12 @@ def live(rig, monkeypatch):
     subprocess.run(["git", "clone", "-q", str(rig.source), str(folder)], check=True)
     planter = folder / "planter"
     planter.mkdir(mode=0o700)
-    steps = [{"name": f"{p}{i}"} for i in ITEMS for p in ("go-", "")]
+    steps = [{"name": name} for i in ITEMS for name in (f"go-{i}", f"{i}-done")] + [
+        {
+            "name": "F3-submit",
+            "args": {"template": "poisson", "seeds": list(range(2, 10))},
+        }
+    ]
     (planter / "planter.json").write_text(
         json.dumps({"agent": rr.PLANTER, "role": "student", "steps": steps})
     )
@@ -2130,6 +2135,9 @@ def live(rig, monkeypatch):
     lab["lab"]["phase"] = 2
     lab["project"]["case_set"] = "full-v2"
     lab["evaluation"]["noise_seeds"] = 8
+    lab["budget"]["approval"]["per_batch"] = (
+        0.1  # node-hours: between one trial (0.029) and the F3 batch of 8 seeds (0.232)
+    )
     lab["lab_manager"]["scripted"] = {
         "student3": {"command": rr.AGENT_COMMAND, "role_file": str(planter / "role.md")}
     }
@@ -2256,7 +2264,10 @@ def test_live_prepare_says_when_the_role_file_would_be_untracked(live, capsys):
     commit_all(live.folder)
     with pytest.raises(SystemExit, match=r"1 gap"):
         live.main("live-prepare")
-    assert "planter/role.md" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert (
+        "uncommitted changes" in out and "planter/role.md" not in out
+    )  # git's file names are not printed
 
 
 def test_live_prepare_refuses_a_planter_folder_that_is_not_private_and_a_root_in_the_public_repository(
@@ -2371,7 +2382,8 @@ def test_live_check_does_nothing_of_the_rehearsals_lease_pause_or_slack_and_leav
     running.check()
     driver = running.ctx.root / "driver"
     assert sorted(p.name for p in driver.iterdir()) == [
-        "items.json"
+        "baseline.json",
+        "items.json",
     ]  # no live-check.json, deadline.json or lease.pid
     assert (
         running.rig.lab_commands == [] and running.rig.calls == []
@@ -2520,3 +2532,281 @@ def test_live_check_never_prints_a_hidden_id_or_value(running, capsys):
             v in text
             for v in ("0.123456789", "0.31415926", "secret-case", "L-000001", "wrong")
         )
+
+
+# ------------------------------------------------------------------ the baseline, the gaps, the crashes
+
+
+class Notebook:
+    """Fake notebook records for ``rr.list_records``: ``add(cls, id, **fields)``; each record has an ``id``."""
+
+    def __init__(self, monkeypatch):
+        self.found: dict[type, list] = {cls: [] for cls in rr.RECORD_KINDS}
+        monkeypatch.setattr(
+            rr, "list_records", lambda notebook, cls: list(self.found[cls])
+        )
+
+    def add(self, cls, id, **fields):
+        self.found[cls].append(types.SimpleNamespace(id=id, **fields))
+
+
+def write_run(ctx, n, student, kind="agent"):
+    (ctx.state / "runs" / f"T-{n:06d}").mkdir(parents=True, exist_ok=True)
+    (ctx.state / "runs" / f"T-{n:06d}" / "run.json").write_text(
+        json.dumps({"trial": f"T-{n:06d}", "kind": kind, "student": student})
+    )
+
+
+def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_one(
+    live, capsys
+):
+    ctx = live.ctx
+    live.rig.event("trial.state", "T-000001", state="scored")
+    write_run(ctx, 1, "student1-g1")
+    notebook = Notebook(pytest.MonkeyPatch())
+    notebook.add(rr.Approach, "AP-0001", student="student1-g1")
+    live.main("live-prepare")
+    path = ctx.root / "driver" / "baseline.json"
+    first = json.loads(path.read_text())
+    assert (first["events"], first["runs"], first["records"]) == (
+        1,
+        ["T-000001"],
+        ["AP-0001"],
+    )
+    assert (
+        stat.S_IMODE(path.stat().st_mode) == 0o600
+        and "baseline written" in capsys.readouterr().out
+    )
+    live.rig.event("trial.state", "T-000001", state="counted")
+    live.main("live-prepare")
+    assert json.loads(path.read_text())["events"] == 2  # moved
+
+
+def test_live_prepare_writes_no_baseline_while_a_gap_is_left(live):
+    live.edit(lambda raw: raw["students"].update(count=2))
+    with pytest.raises(SystemExit, match=r"gap"):
+        live.main("live-prepare")
+    assert not (live.ctx.root / "driver" / "baseline.json").exists()
+
+
+def test_live_check_refuses_without_a_baseline_with_exit_2_and_a_plain_message(
+    live, capsys
+):
+    with pytest.raises(SystemExit) as stop:
+        live.main("live-check")
+    assert stop.value.code == 2 and "run live-prepare" in capsys.readouterr().err
+
+
+def test_the_history_of_the_lab_before_the_baseline_releases_nothing_and_satisfies_no_row_but_the_new_records_do(
+    live, monkeypatch, capsys
+):
+    rig, ctx = live.rig, live.ctx
+    notebook = Notebook(monkeypatch)
+    # Phase 1: both students ran trials, a request was closed as an overlap, an intent was answered, a review and a checker job ran
+    for n, student in enumerate(rr.STUDENTS, 1):
+        write_run(ctx, n, student)
+    write_run(ctx, 8, None, "review_test")
+    write_run(ctx, 9, None, "skeptic_rerun")
+    rig.event("trial.state", "T-000001", state="scored")
+    rig.event("intent.notice", "IN-0001")
+    notebook.add(
+        rr.Intent,
+        "IN-0001",
+        preflight_answers={"IN-0000": types.SimpleNamespace(reason="old")},
+    )
+    notebook.add(
+        rr.Request, "RQ-0001", reason="overlap", status="closed", closing_summary="old"
+    )
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "start")
+    live.main("live-check")
+    out = capsys.readouterr().out
+    assert (
+        not rr.folder_of(ctx, rr.PLANTER).joinpath("go_OV").exists()
+        and "go_OV: not yet" in out
+    )
+    assert (
+        "PENDING a review_test job and a skeptic_rerun job ran" in out
+        and "PENDING OV:" in out
+    )
+    # after the baseline: a successor of student1 and student2 trial; the planter is released by slot
+    write_run(ctx, 20, "student1-g2")
+    live.main("live-check")
+    assert (
+        not rr.folder_of(ctx, rr.PLANTER).joinpath("go_OV").exists()
+    )  # student2 has no new trial yet
+    write_run(ctx, 21, "student2-g1")
+    write_run(ctx, 22, None, "review_test")
+    write_run(ctx, 23, None, "skeptic_rerun")
+    rig.event("intent.notice", "IN-0002")
+    rig.event("trial.state", "T-000020", state="pending")
+    notebook.add(
+        rr.Intent,
+        "IN-0002",
+        preflight_answers={
+            "IN-0001": types.SimpleNamespace(reason="a different decay")
+        },
+    )
+    notebook.add(
+        rr.Request,
+        "RQ-0002",
+        reason="overlap",
+        status="closed",
+        closing_summary="merged",
+    )
+    capsys.readouterr()
+    live.main("live-check")
+    out = capsys.readouterr().out
+    assert rr.folder_of(ctx, rr.PLANTER).joinpath("go_OV").exists()
+    assert (
+        "PASS    a review_test job and a skeptic_rerun job ran" in out
+        and "PASS    OV:" in out
+    )
+
+
+def test_a_baseline_hides_old_candidates_and_a_run_without_a_student_is_skipped(
+    live, monkeypatch
+):
+    ctx = live.ctx
+    Notebook(monkeypatch)
+    write_run(ctx, 1, None)  # a lab run: no student
+    live.main("live-prepare")
+    ctx.baseline = rr.marked(ctx, "baseline")
+    write_run(ctx, 2, None)
+    assert [r["trial"] for r in rr.runs(ctx)] == ["T-000002"]
+    assert rr.go_ready(ctx, ITEMS, 0) is False  # no student key: skipped, not a crash
+
+
+def test_live_prepare_checks_the_f3_approval_split_against_the_private_scenario(
+    live, capsys
+):
+    for per_batch, text in ((0.5, "must lie between"), (0.001, "must lie between")):
+        live.edit(
+            lambda raw, v=per_batch: raw["budget"]["approval"].update(per_batch=v)
+        )
+        with pytest.raises(SystemExit, match=r"1 gap"):
+            live.main("live-prepare")
+        assert text in capsys.readouterr().out
+    steps = json.loads((live.planter / "planter.json").read_text())
+    steps["steps"] = [s for s in steps["steps"] if s["name"] != "F3-submit"]
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.1))
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "no F3-submit step" in capsys.readouterr().out
+
+
+def test_live_prepare_names_an_item_without_its_done_step_by_id_only(live, capsys):
+    steps = json.loads((live.planter / "planter.json").read_text())
+    steps["steps"] = [s for s in steps["steps"] if s["name"] != "F1-done"]
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "no F1-done step" in capsys.readouterr().out
+
+
+def test_live_prepare_prints_every_gap_even_when_a_check_crashes_or_the_models_refuse_the_file(
+    live, monkeypatch, capsys
+):
+    live.edit(
+        lambda raw: (
+            raw["lab"].update(instance="other") or raw["students"].update(count=2)
+        )
+    )  # load_config refuses an instance that is not the folder's name
+    monkeypatch.setattr(
+        rr,
+        "check_config_repos",
+        lambda *a: (_ for _ in ()).throw(RuntimeError("git failed at /secret/place")),
+    )
+    with pytest.raises(SystemExit, match=r"gap\(s\) above"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert (
+        "set students.count to 3" in out
+        and "must be the folder name" in out
+        and "RuntimeError" not in out
+        and "git failed at /secret/place" in out
+    )  # a gap each; the text of a crash is the lead's own
+    assert "approval.per_batch" not in out  # the split is fine: that check still ran
+
+
+def test_live_prepare_accepts_the_role_file_through_a_link(live):
+    link = live.rig.tmp / "home-link"
+    link.symlink_to(live.folder)
+    live.edit(
+        lambda raw: raw["lab_manager"]["scripted"]["student3"].update(
+            role_file=str(link / "planter" / "role.md")
+        )
+    )
+    live.main("live-prepare")
+
+
+def test_live_prepare_never_prints_the_names_of_the_private_repositorys_changed_files(
+    live, capsys
+):
+    (live.folder / "secret-case-name.txt").write_text("x")
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "secret-case-name" not in capsys.readouterr().out
+
+
+def test_live_check_survives_a_crashing_row_check_or_release_and_prints_only_the_type(
+    running, monkeypatch, capsys
+):
+    rig = running.rig
+    rig.journal(rr.PLANTER, "start")
+    monkeypatch.setattr(
+        rr, "go_ready", lambda *a: (_ for _ in ()).throw(KeyError("H-000555 secret"))
+    )
+    monkeypatch.setattr(
+        rr,
+        "planted_failures",
+        lambda ctx: (_ for _ in ()).throw(RuntimeError("H-000556 secret")),
+    )
+    monkeypatch.setattr(
+        rr, "check_failed", lambda ctx: (_ for _ in ()).throw(OSError("/private/path"))
+    )
+    with pytest.raises(SystemExit, match=r"2 check\(s\) FAIL"):
+        running.check()
+    out = capsys.readouterr().out
+    assert (
+        "go_OV: PENDING (KeyError" in out
+        and "FAIL    planted_failures: RuntimeError while checking" in out
+    )
+    assert "FAIL    programs and agents: OSError while checking" in out
+    assert not any(x in out for x in ("secret", "/private/path", "H-00055"))
+
+
+def test_a_missing_file_ends_a_live_stage_with_its_type_and_never_a_path(
+    running, monkeypatch, capsys
+):
+    def gone(ctx, items):
+        raise FileNotFoundError(2, "No such file", "/secret/private/file")
+
+    monkeypatch.setattr(rr, "phase2_rows", gone)
+    with pytest.raises(SystemExit) as stop:
+        running.check()
+    assert (
+        str(stop.value) == "rehearsal live-check: FileNotFoundError"
+        and "secret" not in capsys.readouterr().err
+    )
+
+
+def test_the_rehearsal_phase2_reads_memory_once_before_the_rows_and_planted_failures_only_at_the_end(
+    prepared2, monkeypatch, capsys
+):
+    rr.marker(prepared2.ctx, "start")
+    calls = []
+    monkeypatch.setattr(
+        rr, "planted_failures", lambda ctx: calls.append("planted") or []
+    )
+    monkeypatch.setattr(
+        rr,
+        "phase2_rows",
+        lambda ctx, items: ([("Row: x", lambda: calls.append("row") or True)], []),
+    )
+    rr.main(argv(prepared2, "phase2", "--dry-run"))
+    assert calls == []  # a dry run reads no planted event
+    rr.main(argv(prepared2, "phase2"))
+    assert calls == ["row", "planted"]
