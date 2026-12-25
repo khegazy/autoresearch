@@ -3862,20 +3862,23 @@ def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:
 
     ``working_commit`` is ``project.working_evaluator.commit``. ``private_commit`` is the last commit of the private repository that touched
     ``evaluator/``, the only folder of it that the scorer lays into a hidden run (:func:`autoresearch.scoring.stage_evaluator`), so a commit
-    elsewhere in the repository (a planter file, ``lab.yaml``) never changes the evaluator version (D-185). The two configuration commits are the
+    elsewhere in the repository (a planter file, ``lab.yaml``) never changes the evaluator version (D-185). It is ``None`` at phase 1, which has no
+    hidden kind; from phase 2 a private repository with no such commit raises ``ValueError``, so ``serve`` refuses to start. The two configuration commits are the
     heads of the private repository and of the site file's repository.
     """
     heads = {
         name: lab_git(folder, "rev-parse", "HEAD")
         for name, folder in (("lab_yaml", private), ("site_file", site_file.parent))
     }
+    evaluator_commit = lab_git(private, "log", "-1", "--format=%H", "--", "evaluator")
+    if (
+        lab.lab.phase >= 2 and not evaluator_commit
+    ):  # the hidden kinds (phase 2) are scored by it
+        raise ValueError(f"the private repository {private} has no commit that touched its evaluator/ folder, which the hidden kinds are scored with (project.private_evaluator)")  # fmt: skip
     return {
         "evaluator": {
             "working_commit": lab.project.working_evaluator.commit,
-            "private_commit": lab_git(
-                private, "log", "-1", "--format=%H", "--", "evaluator"
-            )
-            or None,
+            "private_commit": evaluator_commit or None,
             "case_set": lab.project.case_set,
         },
         "config_commits": heads,

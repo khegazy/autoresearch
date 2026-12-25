@@ -11,6 +11,7 @@ import time
 
 import autoresearch.lab_manager as lab_manager
 import httpx
+import pytest
 import yaml
 from autoresearch.lab_manager import _lab_tools, run_steps, start
 from autoresearch.submission import Settings, SubmitTrial, hash_data, provenance
@@ -218,6 +219,24 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
     assert hash_data([data / "a.npy"]) == {
         str(data / "a.npy"): hashlib.sha256(b"aaa").hexdigest()
     }
+
+
+def test_provenance_refuses_a_private_repository_without_an_evaluator_commit_from_phase_2(
+    tmp_path,
+):
+    """The hidden kinds are scored with the private ``evaluator/``: from phase 2 no commit of it is an error, at phase 1 it is ``None`` (D-185)."""
+    private, sites = tmp_path / "private", tmp_path / "sites"
+    for repo in (private, sites):
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "f").write_text(repo.name)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "x")
+    phase1 = Settings.model_validate(SUBMISSION_LAB)
+    phase2 = Settings.model_validate({**SUBMISSION_LAB, "lab": {**SUBMISSION_LAB["lab"], "phase": 2}})  # fmt: skip
+    assert provenance(phase1, private, sites / "test.yaml")["evaluator"]["private_commit"] is None  # fmt: skip
+    with pytest.raises(ValueError, match=r"private repository .*evaluator/ folder"):
+        provenance(phase2, private, sites / "test.yaml")
 
 
 def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
