@@ -171,7 +171,7 @@ def git(repo, *args):
 def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_hashes_of_public_data(
     tmp_path,
 ):
-    """``private_commit`` is the last commit that touched ``evaluator/``, not the head: a commit elsewhere keeps it, a commit in ``evaluator/`` moves it (D-185)."""
+    """``private_commit`` is the last commit that touched ``evaluator/`` or ``hidden/<case_set>/``, not the head: a commit elsewhere keeps it, one in either moves it (D-185)."""
     private, sites, data = tmp_path / "private", tmp_path / "sites", tmp_path / "data"
     for repo in (private, sites):
         repo.mkdir()
@@ -188,6 +188,22 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
     (private / "methods" / "planted.yaml").write_text("{}\n")
     git(private, "add", ".")
     git(private, "commit", "-qm", "a planter file")
+
+    def version():
+        return provenance(Settings.model_validate(SUBMISSION_LAB), private, sites / "test.yaml")["evaluator"]["private_commit"]  # fmt: skip
+
+    assert version() == evaluator_commit  # a planter file does not move it
+    (private / "hidden" / "sel-v1" / "refs").mkdir(parents=True)
+    (private / "hidden" / "sel-v1" / "refs" / "r.npy").write_bytes(b"r")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "references")
+    evaluator_commit = git(private, "rev-parse", "HEAD")
+    assert version() == evaluator_commit  # the case set's references do
+    (private / "planter").mkdir()
+    (private / "planter" / "p.txt").write_text("p")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "another planter file")
+    assert version() == evaluator_commit
     (data / "sub").mkdir(parents=True)
     (data / "a.npy").write_bytes(b"aaa")
     (data / "sub" / "b.npy").write_bytes(b"bbb")

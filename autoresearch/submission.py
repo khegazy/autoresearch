@@ -1075,8 +1075,8 @@ class Submission:
                     kind == "planted.failed"
                     and data["reason"] == "wrong_answer"
                     and data.get("score") is None
-                    and not data.get("rechecked")
-                ):  # no record was found (D-185): it is checked again, once
+                    and "rechecked" not in data
+                ):  # no record was found, in a check from before D-185 (every later failure carries ``rechecked``): checked again, once
                     stale.add(subject)
             elif kind == "planted.failed" and data.get("reason") == "bad_methods":
                 self.warned.add(("planted", "-", data["error"]))
@@ -3555,9 +3555,9 @@ class Submission:
             logger.exception("the upload to Weights & Biases failed")
 
     def record_name(self, trial: str) -> str:
-        """Return the file stem of the score record that is written now for a trial: the working evaluator's commit, and for a hidden kind the private evaluator's too (the evaluator versions of this start). To read a record that exists, use :meth:`score_record`."""
+        """Return the file stem of the score record that is written now for a trial: the working evaluator's commit, and for a hidden kind the private evaluator's too and 8 digits of the hash of ``project.private_evaluator`` (the evaluator versions of this start). To read a record that exists, use :meth:`score_record`."""
         private = (
-            "-" + self.provenance["evaluator"]["private_commit"]
+            f"-{self.provenance['evaluator']['private_commit']}-{hashlib.sha256(self.lab.project.private_evaluator.encode()).hexdigest()[:8]}"  # the setting that picks the evaluator file is in no commit of evaluator/
             if self.runs[trial].kind in HIDDEN_SCORED
             else ""
         )
@@ -3567,10 +3567,24 @@ class Submission:
         """Return the score record of a run that exists, whatever evaluator version wrote it, or ``None`` (D-185).
 
         This is the one reading of an existing run's score. It is the latest record, and a ``failed`` record never replaces an ``ok``
-        or ``invalid`` one (D-028). :meth:`record_name` names only a record that is being written now: a run keeps the versions it was
+        or ``invalid`` one (D-028). A file that does not parse or lacks ``status`` or ``scored_at`` is skipped with a warning that names it. :meth:`record_name` names only a record that is being written now: a run keeps the versions it was
         scored with, so a later version never hides its record.
         """
-        found = [json.loads(p.read_text()) for p in sorted((self.state_dir / "runs" / trial / "scores").glob("*.json"))]  # fmt: skip
+        found = []
+        for path in sorted((self.state_dir / "runs" / trial / "scores").glob("*.json")):
+            try:
+                record = json.loads(path.read_text())
+                record["status"], record["scored_at"]  # the keys the choice below reads
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+            ):  # a truncated file, or one that is no score record
+                logger.warning(
+                    "the score record %s cannot be read and is skipped", path
+                )
+                continue
+            found.append(record)
         return max(found, key=lambda r: (r["status"] != "failed", r["scored_at"]), default=None)  # fmt: skip
 
     @property
@@ -3861,8 +3875,8 @@ def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:
     """Return what every run record of this start carries: evaluator versions, configuration commits and the hashes of the templates' public data.
 
     ``working_commit`` is ``project.working_evaluator.commit``. ``private_commit`` is the last commit of the private repository that touched
-    ``evaluator/``, the only folder of it that the scorer lays into a hidden run (:func:`autoresearch.scoring.stage_evaluator`), so a commit
-    elsewhere in the repository (a planter file, ``lab.yaml``) never changes the evaluator version (D-185). It is ``None`` at phase 1, which has no
+    ``evaluator/`` (the folder that the scorer lays into a hidden run, :func:`autoresearch.scoring.stage_evaluator`) or ``hidden/<case_set>/`` (its
+    cases and references, read by the hidden scoring), so a commit elsewhere in the repository (a planter file, ``lab.yaml``) never changes the evaluator version (D-185). It is ``None`` at phase 1, which has no
     hidden kind; from phase 2 a private repository with no such commit raises ``ValueError``, so ``serve`` refuses to start. The two configuration commits are the
     heads of the private repository and of the site file's repository.
     """
@@ -3870,15 +3884,23 @@ def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:
         name: lab_git(folder, "rev-parse", "HEAD")
         for name, folder in (("lab_yaml", private), ("site_file", site_file.parent))
     }
-    evaluator_commit = lab_git(private, "log", "-1", "--format=%H", "--", "evaluator")
-    if (
-        lab.lab.phase >= 2 and not evaluator_commit
+    if lab.lab.phase >= 2 and not lab_git(
+        private, "log", "-1", "--format=%H", "--", "evaluator"
     ):  # the hidden kinds (phase 2) are scored by it
         raise ValueError(f"the private repository {private} has no commit that touched its evaluator/ folder, which the hidden kinds are scored with (project.private_evaluator)")  # fmt: skip
     return {
         "evaluator": {
             "working_commit": lab.project.working_evaluator.commit,
-            "private_commit": evaluator_commit or None,
+            "private_commit": lab_git(
+                private,
+                "log",
+                "-1",
+                "--format=%H",
+                "--",
+                "evaluator",
+                f"hidden/{lab.project.case_set}",
+            )
+            or None,
             "case_set": lab.project.case_set,
         },
         "config_commits": heads,

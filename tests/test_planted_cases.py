@@ -395,3 +395,44 @@ def test_a_scored_run_with_no_record_at_all_fails_the_second_check_once_and_is_t
     again = [e for e in events_named(lab, "planted.failed") if e["subject"] == t]
     assert [e["data"].get("rechecked") for e in again] == [None, True]
     assert t not in {e["subject"] for e in events_named(lab, "planted.passed")}
+
+
+def test_a_failure_written_after_d_185_with_no_score_is_not_checked_again(tmp_path):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    t = planted_runs(lab)["leaky"]
+    forget_the_passes(lab)
+    for record in (lab.sub.state_dir / "runs" / t / "scores").glob("*.json"):
+        record.unlink()  # a scored run that has no record: the check of this code fails it, with a ``rechecked`` mark
+    for _ in range(4):
+        lab.reopen().step()
+    assert [e["subject"] for e in events_named(lab, "planted.failed")] == [t]
+
+
+def test_a_score_record_that_cannot_be_read_is_skipped_with_a_warning_that_names_it(
+    tmp_path, caplog
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    t = planted_runs(lab)["leaky"]
+    scores = lab.sub.state_dir / "runs" / t / "scores"
+    good = lab.sub.score_record(t)
+    (scores / "0-truncated.json").write_text('{"status": "ok", "cases": {"c1"')
+    (scores / "0-no-time.json").write_text('{"status": "ok", "cases": {}}')
+    with caplog.at_level("WARNING"):
+        assert lab.sub.score_record(t) == good
+    assert "0-truncated.json" in caplog.text and "0-no-time.json" in caplog.text
+
+
+def test_the_record_name_of_a_hidden_kind_follows_the_private_evaluator_setting(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    lab.sub.step()
+    hidden, visible = by_kind(lab, "planted")[0], by_kind(lab, "noise")[0]
+    before = lab.sub.record_name(hidden)
+    project = lab.sub.lab.project.model_copy(
+        update={"private_evaluator": "evaluator/other.py"}
+    )
+    lab.sub.lab = lab.sub.lab.model_copy(update={"project": project})
+    assert lab.sub.record_name(hidden) != before and before.startswith(lab.sub.record_name(visible))  # fmt: skip

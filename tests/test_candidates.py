@@ -8,6 +8,7 @@ run and end, with the exit codes and the scores a test gives.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -519,10 +520,11 @@ def test_hidden_runs_are_scored_with_the_private_evaluator_and_the_case_sets_ref
         (lab.root / "trials" / trial / "fake_score_request.json").read_text()
     )
     kwargs = request["kwargs"]
-    assert kwargs["version"] == "a" * 40 + "-" + "b" * 40
+    version = "a" * 40 + "-" + "b" * 40 + "-" + hashlib.sha256(b"evaluator/full_eval.py").hexdigest()[:8]  # the commits, then the setting that picks the evaluator file (D-185)  # fmt: skip
+    assert kwargs["version"] == version
     assert kwargs["evaluator"] == "evaluator/full_eval.py"
     assert kwargs["refs_src"] == str(lab.private / "hidden" / "sel-v1" / "refs")
-    assert kwargs["eval_src"].endswith("a" * 40 + "-" + "b" * 40)
+    assert kwargs["eval_src"].endswith(version)
     assert request["private"] == [str(lab.private), "b" * 40]
     visible = (
         lab.sub.runs
