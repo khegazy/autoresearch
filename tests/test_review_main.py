@@ -7,6 +7,7 @@ refusal of a changed protected file tells the student to do).
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
@@ -175,7 +176,9 @@ def test_no_diff_base_when_the_head_brings_nothing_from_main(rv):  # noqa: F811
     sha = rv.commit("own.py", "y = 1\n")
     rv.checkers.review_of(approach(rv), [sha], START)
     detail = rv.assignment("reviewer-RV-001").detail
-    assert "diff_base" not in detail and "main_commit" not in detail
+    assert (
+        "diff_base" not in detail and detail["main_commit"] is None
+    )  # written, as none: an assignment without the key is from before D-179
 
 
 @pytest.mark.parametrize("how", ["--no-ff", "--ff-only"])
@@ -265,7 +268,7 @@ def test_main_fast_forwarded_to_an_unreviewed_child_of_a_failed_commit_covers_ne
     detail = rv.assignment("reviewer-RV-002").detail
     assert (
         detail["recheck_of"] == ["RV-001"]
-        and "main_commit" not in detail
+        and detail["main_commit"] is None
         and "diff_base" not in detail
     )  # main's failed state is no owner's
     assert (
@@ -275,3 +278,82 @@ def test_main_fast_forwarded_to_an_unreviewed_child_of_a_failed_commit_covers_ne
 
 def changed(rv, a, b):  # noqa: F811
     return git(rv.project, "diff", "--name-only", a, b).split()
+
+
+def test_a_branch_fast_forwarded_into_main_puts_no_interior_commit_among_the_owners(rv):  # noqa: F811
+    """The author hides a fault in an interior commit and removes it at the head; a pass covers the head only; the owner fast-forwards ``main`` to it."""
+    cheat = rv.commit("cheat.py", "LEAK = 1\n")
+    head = rv.commit("cheat.py", "LEAK = 0\n")
+    cover(rv, head)
+    assert status(rv, cheat) != "covered"
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--ff-only", head)
+    git(rv.project, "checkout", "-q", "idea/1")
+    own = rv.checkers.coverage(approach(rv)).own
+    assert (
+        cheat not in own and rv.head not in own
+    )  # the author's, though they are on main's chain now
+    assert status(rv, cheat) != "covered"
+    git(rv.project, "checkout", "-q", "-b", "other", rv.base)
+    other = commit_file(rv, "other.py", "x = 1\n", "other")
+    git(
+        rv.project, "push", "-q", rv.mirror, f"{other}:refs/heads/idea/other"
+    )  # a reviewer's clone needs the commit
+    cover(rv, other)
+    git(
+        rv.project, "merge", "-q", "--no-ff", "-m", "merge the interior commit", cheat
+    )  # a clean merge of a commit that main holds, but not an owner's state
+    assert status(rv, git(rv.project, "rev-parse", "HEAD")) != "covered"
+    git(rv.project, "checkout", "-q", "idea/1")
+    later = on_main(
+        rv, "owner.py", "x = 1\n"
+    )  # the owner's commit on top of the reviewed head
+    assert (
+        later in rv.checkers.coverage(approach(rv)).own
+        and status(rv, later) == "covered"
+    )
+
+
+def test_an_assignment_from_before_d179_still_has_main_commits_below_its_range_not_failed(
+    rv,  # noqa: F811
+):
+    """An assignment without ``main_commit`` (the live lab's) gets it derived: ``main``'s commits in a failed range stay the owner's, and so do later ones."""
+    cover(rv, rv.head)
+    m1 = on_main(rv, "owner.py", "x = 1\n")
+    merged = merge_main(rv, {"extra.py": "z = 1\n"})  # a hand edit: needs a review
+    rv.scored(merged)
+    rv.checkers.review_of(approach(rv), [merged], {**START, "base": rv.head})
+    path = rv.checkers.folder("reviewer-RV-002") / "assignment.json"
+    old = json.loads(path.read_text())
+    assert old["detail"].pop("main_commit") == m1 and old["detail"].pop("diff_base")
+    path.write_text(json.dumps(old))  # as written before D-179
+    rv.review("fail")
+    m2 = on_main(rv, "later.py", "y = 1\n")
+    cov = rv.checkers.coverage(approach(rv))
+    assert (
+        merged in cov.failed
+        and {m1, m2} <= set(cov.own)
+        and not {m1, m2} & set(cov.failed)
+    )
+
+
+def test_a_clean_merge_of_main_is_covered_though_main_holds_a_failure_that_was_rechecked(
+    rv,  # noqa: F811
+):
+    """F failed, its recheck passed at H on top of it, the owner merged H into ``main``: a covered head that merges ``main`` is covered."""
+    failed = rv.head
+    rv.scored(failed)
+    rv.checkers.review_of(approach(rv), [failed], START)
+    rv.review("fail")
+    fixed = rv.commit("fix.py", "ok = 1\n")
+    cover(rv, fixed)  # the recheck passes
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--no-ff", "-m", "pull request", fixed)
+    git(rv.project, "checkout", "-q", "-b", "other", rv.base)
+    other = commit_file(rv, "other.py", "x = 1\n", "other")
+    git(
+        rv.project, "push", "-q", rv.mirror, f"{other}:refs/heads/idea/other"
+    )  # a reviewer's clone needs the commit
+    cover(rv, other)
+    git(rv.project, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    assert status(rv, git(rv.project, "rev-parse", "HEAD")) == "covered"

@@ -251,11 +251,6 @@ class Pulls:
         )  # the decision log's (mtime, size) and the rejected pull requests read at it
         sub.pulls = self
 
-    @property
-    def main(self) -> str:
-        """The lab's ``main`` ref, the base of its pull requests (``project.main_branch``)."""
-        return f"refs/heads/{self.sub.lab.project.main_branch}"
-
     def tools(self) -> list[Tool]:
         """Return ``open_pull_request`` (phase 2, students) for :func:`autoresearch.lab_tools.make_handler`."""
         return [
@@ -415,7 +410,7 @@ class Pulls:
         rejected = self.rejections()
         if not rejected:
             return set()
-        commits, main = set(commits), lab_git(self.project, "rev-parse", "--verify", self.main)  # fmt: skip
+        commits, main = set(commits), lab_git(self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref)  # fmt: skip
         heads = [h for pr in self.records() if pr.id in rejected for h in pr.heads if not self.holding([h], [main])]  # fmt: skip
         named = {r.commit for r in self.sub.runs.values() if rejected & set(r.pending_capabilities)} & commits  # fmt: skip
         return {c for c in self.holding(heads, commits, main) | named if not self.holding([c], [main])}  # fmt: skip
@@ -478,13 +473,13 @@ class Pulls:
             )
         if self.blocked([head]):
             raise Refusal("invalid", f"{approach.branch} holds the code of a pull request the owner rejected: it cannot be proposed again; remove that change first")  # fmt: skip
-        if lab_git(self.project, "rev-list", "--full-history", "-n1", f"{self.main}..{head}", "--", WORKFLOW_DIR):  # every commit that would be pushed, merges and side branches included  # fmt: skip
+        if lab_git(self.project, "rev-list", "--full-history", "-n1", f"{self.sub.lab.project.main_ref}..{head}", "--", WORKFLOW_DIR):  # every commit that would be pushed, merges and side branches included  # fmt: skip
             raise Refusal("invalid", f"a commit of {approach.branch} adds or changes a path under {WORKFLOW_DIR}/, which GitHub runs (Actions): a pull request may not touch it; remove that change first")  # fmt: skip
         checkers.require(approach, [head], {"kind": "pull_request", "requested_by": "lab_manager", "purpose": f"The head of {approach.id}, proposed as a pull request."})  # fmt: skip
         review_id = checkers.review_of(approach, [head])[1]
         review = sub.find(Review, review_id)[0] if review_id else None
         branch = f"lab/{approach.id}"
-        files = [f for f in lab_git(self.project, "diff", "--no-renames", "--name-only", "-z", f"{self.main}...{head}").split("\0") if f]  # fmt: skip
+        files = [f for f in lab_git(self.project, "diff", "--no-renames", "--name-only", "-z", f"{self.sub.lab.project.main_ref}...{head}").split("\0") if f]  # fmt: skip
         listed = "\n".join(files[:MAX_FILES_LISTED]) + (f"\n... and {len(files) - MAX_FILES_LISTED} more" if len(files) > MAX_FILES_LISTED else "")  # fmt: skip
         title = f"{approach.id}: shared bug fix" if a.bug_fix else f"{approach.id}: change from the lab"  # fmt: skip
         body = (
@@ -590,7 +585,9 @@ class Pulls:
                 logger.error("polling GitHub failed (%d in a row): %s", self.failures, failed)  # fmt: skip
                 if self.failures == FAILURES_BEFORE_PING:
                     emit(sub.events, "github.failed", "github", f"the lab could not read its pull requests from GitHub for {self.failures} polls in a row: {str(failed)[:100]}")  # fmt: skip
-        main = lab_git(self.project, "rev-parse", "--verify", self.main)
+        main = lab_git(
+            self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref
+        )
         for pr in (p for p in self.records() if p.state == "closed"):
             if pr.id not in self.rejections():
                 self.reject(pr, pr.closed_by or "lab_manager")
@@ -629,7 +626,7 @@ class Pulls:
         Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's: the lab never goes back.
         """
         name = self.sub.lab.project.main_branch
-        self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.main}:refs/lab/github-main")  # fmt: skip
+        self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:refs/lab/github-main")  # fmt: skip
         new = lab_git(self.project, "rev-parse", "--verify", "refs/lab/github-main")
         if not adopt_main(self.sub.root, name, new, self.sub.events):
             raise GitHubError(
@@ -638,7 +635,12 @@ class Pulls:
 
     def rebuild(self, ready: list[PullRequest]) -> None:
         """Make the pending branch from the :meth:`usable`, non-conflicting open pull requests ``ready`` (:meth:`step`, item 4), publish it to the mirror, and mark conflicts."""
-        sub, tip = self.sub, lab_git(self.project, "rev-parse", "--verify", self.main)
+        sub, tip = (
+            self.sub,
+            lab_git(
+                self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref
+            ),
+        )
         self.included = set()
         for pr in ready:
             merged = merge_commit(self.project, tip, pr.head, f"pending: {pr.id}")

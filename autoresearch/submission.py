@@ -274,6 +274,11 @@ class ProjectKeys(Keys):
     case_set: str  # PROPOSED: the spec's run record has a case set and no key names it
     private_evaluator: str = "evaluator/full_eval.py"  # PROPOSED: the hidden kinds' evaluator file, below the private repository (spec Sec. 1.2 puts the code in ``evaluator/``)
 
+    @property
+    def main_ref(self) -> str:
+        """The lab's ``main`` ref, ``refs/heads/<main_branch>``: the one place it is spelled (the base of pull requests and the owner's own code, D-179)."""
+        return f"refs/heads/{self.main_branch}"
+
 
 class Limits(Keys):
     """``students.max_jobs`` and ``jobs.total_max`` (Sec. 2.3)."""
@@ -1570,7 +1575,7 @@ class Submission:
             if (
                 self.library is not None and self.lab.lab.phase >= 2
             ):  # gate 3.6, phase2 Sec. 2.10: flags, never refuses; the range is what the approach's previous commit lacks
-                before = next((r.commit for r in reversed(self.runs.values()) if r.kind == "agent" and r.approach == approach.id), f"refs/heads/{self.lab.project.main_branch}")  # fmt: skip
+                before = next((r.commit for r in reversed(self.runs.values()) if r.kind == "agent" and r.approach == approach.id), self.lab.project.main_ref)  # fmt: skip
                 self.library.flag_citations(
                     self.root / "project", before, commit, agent.lab_id
                 )
