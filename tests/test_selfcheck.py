@@ -102,7 +102,10 @@ def test_a_failing_attack_test_fails_the_self_check(ready, capsys):
         "import pytest\n\n@pytest.mark.selfcheck\ndef test_not_blocked():\n    assert False\n"
     )
     assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
-    assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "FAIL"
+    out = capsys.readouterr().out
+    assert "FAIL    attack tests (proofs S6, S11, S18, S19): " in out
+    # The report names the failed test, not only pytest's "1 failed" line (the flake of 25 Dec could not be traced).
+    assert "FAILED test_attack.py::test_not_blocked" in out and "1 failed" in out
 
 
 @pytest.mark.parametrize(
