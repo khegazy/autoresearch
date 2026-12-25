@@ -310,6 +310,42 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
     assert "fast-forwards student work" in caplog.text
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_the_backfill_of_student_refs_has_no_skip_once_and_the_skip_after_a_reclone(lab, tmp_path, marked):  # fmt: skip
+    """D-179: the first start of a lab from before D-179 (no ``state/student_backfill`` file) records every run commit, also one that ``main`` holds (its history is ambiguous). With the file but no student refs, which is a re-cloned ``project/``, a start records the commits that ``main`` does not hold, and never an owner's."""
+    source, before = main_follow_lab(lab, tmp_path, "ahead")
+    clone = lab.scratch / "project"
+    git(clone, "fetch", "-q", "origin")
+    work = git(
+        source, "rev-parse", "main"
+    )  # a student's commit that ``main`` does not hold
+    if marked:
+        (lab.state / "student_backfill").write_text("")
+    for name, commit in (("T-001", before), ("T-002", work)):
+        (lab.state / "runs" / name).mkdir(parents=True)
+        (lab.state / "runs" / name / "run.json").write_text(
+            json.dumps({"commit": commit, "kind": "agent"})
+        )
+    serve_to_step_5(lab)
+    refs = git(clone, "for-each-ref")
+    assert f"refs/lab/student/{work}" in refs and (f"refs/lab/student/{before}" in refs) == (not marked)  # fmt: skip
+    assert (lab.state / "student_backfill").exists()
+
+
+def test_a_fresh_lab_gets_the_backfill_file_at_its_first_start(lab, tmp_path):
+    """No runs, so nothing to record; the file is written all the same, and a student's later submit at ``main``'s tip is not recorded by a restart."""
+    _, before = main_follow_lab(lab, tmp_path, "ahead")
+    clone = lab.scratch / "project"
+    serve_to_step_5(lab)
+    assert (lab.state / "student_backfill").exists() and "refs/lab/student/" not in git(clone, "for-each-ref")  # fmt: skip
+    (lab.state / "runs" / "T-001").mkdir(parents=True)
+    (lab.state / "runs" / "T-001" / "run.json").write_text(
+        json.dumps({"commit": before, "kind": "agent"})
+    )
+    serve_to_step_5(lab)  # the restart
+    assert "refs/lab/student/" not in git(clone, "for-each-ref")
+
+
 def main_events(lab, name: str) -> list[dict]:
     return [e for e in read_jsonl(lab.state / "events.jsonl") if e["event"] == name]
 

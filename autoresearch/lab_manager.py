@@ -76,6 +76,8 @@ from autoresearch.digest import run_digests
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import (
+    ORIGIN_MAIN_REF,
+    STUDENT_REF,
     bundle_branch,
     fetch_commit,
     lab_git,
@@ -480,13 +482,13 @@ def follow_main(root: Path, settings: Settings, events: JsonlLog) -> None:
         return
     clone, name = root / "project", settings.project.main_branch
     try:
-        fetch_origin(clone, f"+refs/heads/{name}:refs/lab/origin-main")
+        fetch_origin(clone, f"+refs/heads/{name}:{ORIGIN_MAIN_REF}")
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         logger.warning("the lab's %s was not compared with the origin's: %s", name, redact_url(str(error)))  # fmt: skip
         return
     old = lab_git(clone, "rev-parse", "--verify", settings.project.main_ref)
     try:
-        new = lab_git(clone, "rev-parse", "--verify", "refs/lab/origin-main^{commit}")
+        new = lab_git(clone, "rev-parse", "--verify", f"{ORIGIN_MAIN_REF}^{{commit}}")
     except (
         RuntimeError
     ):  # an annotated tag peels to its commit; a blob or a tree has none
@@ -500,7 +502,7 @@ def follow_main(root: Path, settings: Settings, events: JsonlLog) -> None:
         logger.warning("the lab kept its %s: %s", name, error)
         emit(events, "main.diverged", name, f"the origin's {error}")
         return
-    found = new or f"{lab_git(clone, 'cat-file', '-t', 'refs/lab/origin-main')} {lab_git(clone, 'rev-parse', 'refs/lab/origin-main')}, which is not a commit,"  # fmt: skip
+    found = new or f"{lab_git(clone, 'cat-file', '-t', ORIGIN_MAIN_REF)} {lab_git(clone, 'rev-parse', ORIGIN_MAIN_REF)}, which is not a commit,"  # fmt: skip
     logger.warning("the origin's %s (%s) does not contain the lab's (%s): the lab kept its own", name, found, old)  # fmt: skip
     emit(events, "main.diverged", name, f"the origin's {name} is {found} and does not contain the lab's {name} {old}: reconcile them")  # fmt: skip
 
@@ -916,7 +918,17 @@ async def serve(
             check_scoring_commits(
                 root / "project", settings, fetch=True
             )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
-            record_student_commits(root / "project", (r["commit"] for p in (private / "state" / "runs").glob("*/run.json") if (r := json.loads(p.read_bytes()))["kind"] in ("agent", "review_test")))  # the commits that students and reviewers submitted (a lab-made run may be at an owner's commit not adopted yet); a lab from before D-179 has no record of them, and ``adopt_main`` needs it  # fmt: skip
+            marker = (
+                private / "state" / "student_backfill"
+            )  # beside the run records it summarizes; a re-cloned ``project/`` loses its refs, this file stays
+            if (
+                not marker.exists()
+                or not lab_git(
+                    root / "project", "for-each-ref", STUDENT_REF.format("")
+                ).strip()
+            ):  # a lab from before D-179 (no file: every run commit, as its history is ambiguous), or a re-clone (the file but no refs: those main does not hold); afterwards ``fetch_commit`` alone writes refs
+                record_student_commits(root / "project", (r["commit"] for p in (private / "state" / "runs").glob("*/run.json") if (r := json.loads(p.read_bytes()))["kind"] in ("agent", "review_test")), settings.project.main_ref if marker.exists() else None)  # the commits that students and reviewers submitted (a lab-made run may be at an owner's commit not adopted yet)  # fmt: skip
+                write_durable(marker, "")
             follow_main(root, settings, events)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
@@ -951,7 +963,7 @@ async def serve(
                 return fetch_commit(
                     lab_repo=root / "project", mirror=root / "mirror.git", hidden=root / "project-hidden", fetch_root=root / "fetch",
                     agent_id=agent.lab_id, branch=approach.branch, protected=settings.project.protected_files,
-                    main_branch=settings.project.main_branch, bundle=made,
+                    project=settings.project, bundle=made,
                 )  # fmt: skip
 
             submission = Submission(

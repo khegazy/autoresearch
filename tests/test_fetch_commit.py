@@ -10,12 +10,16 @@ import time
 from pathlib import Path
 
 import pytest
+from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import (
+    GITHUB_MAIN_REF,
     FetchRefused,
     bundle_branch,
     fetch_commit,
     record_student_commits,
 )
+from autoresearch.pulls import adopt_main
+from autoresearch.submission import ProjectKeys
 
 from helpers import GIT_IDENTITY
 
@@ -113,7 +117,7 @@ class Fixture:
         )  # fmt: skip
         return fetch_commit(
             lab_repo=self.lab, mirror=self.mirror, hidden=self.hidden, fetch_root=self.fetch_root, agent_id="student1-g1",
-            branch=branch, protected=["evaluate.py", "data/*"], main_branch="main", bundle=made,
+            branch=branch, protected=["evaluate.py", "data/*"], project=ProjectKeys.model_construct(main_branch="main"), bundle=made,
         )  # fmt: skip
 
     def calls(self) -> list[list[str]]:
@@ -197,15 +201,63 @@ def test_a_reviewers_branch_tip_is_recorded_like_a_students(fx):
     assert f"refs/lab/student/{tip} {tip}" in refs(fx.lab)
 
 
+def test_a_fetch_records_the_head_and_every_ancestor_that_main_lacks_and_no_commit_main_holds(
+    fx,
+):
+    """Interior commits of a submitted branch are the student's too (D-179): a head with two student commits below it gives three refs, none for ``main``'s commit."""
+    held = git(fx.lab, "rev-parse", "main")
+    commits = [fx.commit(model=f"x = {i}\n") for i in (1, 2, 3)]
+    assert fx.fetch() == commits[-1]
+    assert {
+        r.split("/")[-1] for r in refs(fx.lab).split() if "refs/lab/student/" in r
+    } == set(commits)
+    assert f"refs/lab/student/{held}" not in refs(fx.lab)
+
+
+def test_a_student_who_merged_a_main_the_clone_lacks_gets_no_ref_on_the_owners_commits(
+    fx, tmp_path
+):
+    """``adopt_main`` publishes the new ``main`` to the mirror before it moves the clone's; a failed last step leaves the mirror ahead (D-179). A student who merges it and submits gets refs on their own work only, and the next ``adopt_main`` succeeds."""
+    git(fx.lab, "checkout", "-q", "-b", "owner")
+    (fx.lab / "owner.py").write_text("y = 1\n")
+    git(fx.lab, "add", ".")
+    git(fx.lab, "commit", "-qm", "owner work")
+    owner = git(fx.lab, "rev-parse", "HEAD")
+    git(fx.lab, "checkout", "-q", "main")
+    git(fx.lab, "update-ref", GITHUB_MAIN_REF, owner)  # fetched from GitHub
+    git(
+        fx.lab, "push", "-q", str(fx.mirror), f"{owner}:refs/heads/main"
+    )  # the first step of ``adopt_main``
+    git(fx.clone, "pull", "-q", "--ff-only", "origin", "main")  # the student merges it
+    mine = fx.commit(model="x = 2\n")
+    assert fx.fetch() == mine
+    assert f"refs/lab/student/{mine}" in refs(fx.lab) and f"refs/lab/student/{owner}" not in refs(fx.lab)  # fmt: skip
+    project = ProjectKeys.model_construct(main_branch="main")
+    assert adopt_main(tmp_path, project, owner, JsonlLog(tmp_path / "events.jsonl")) and git(fx.lab, "rev-parse", "main") == owner  # fmt: skip
+
+
 def test_the_record_of_student_commits_is_idempotent_skips_a_missing_commit_and_writes_one_ref_each(
     fx,
 ):
     tip = fx.commit(model="x = 2\n")
     git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
     for _ in range(2):  # the second call changes nothing
-        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]])  # only a full lower-case id  # fmt: skip
+        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]], "refs/heads/main")  # only a full lower-case id  # fmt: skip
     assert refs(fx.lab).count("refs/lab/student/") == 1 and f"refs/lab/student/{tip} {tip}" in refs(fx.lab)  # fmt: skip
-    record_student_commits(fx.lab, [])
+    record_student_commits(fx.lab, [], "refs/heads/main")
+
+
+def test_a_commit_that_the_labs_main_holds_gets_no_ref_and_one_it_lacks_does(fx):
+    """A student who submits at ``main``'s own commit, or a pre-guard fast-forward of ``main``, must not give an owner commit a student ref (D-179)."""
+    held, tip = git(fx.lab, "rev-parse", "main"), fx.commit(model="x = 2\n")
+    git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
+    record_student_commits(fx.lab, [held, tip], "refs/heads/main")
+    assert f"refs/lab/student/{tip} {tip}" in refs(fx.lab) and f"refs/lab/student/{held}" not in refs(fx.lab)  # fmt: skip
+    git(
+        fx.lab, "update-ref", "refs/heads/main", tip
+    )  # main moves to it later: the ref stays, and nothing new is written for it
+    record_student_commits(fx.lab, [held, tip], "refs/heads/main")
+    assert refs(fx.lab).count("refs/lab/student/") == 1
 
 
 @pytest.mark.parametrize(
@@ -345,3 +397,34 @@ def test_two_fetches_of_one_agent_do_not_share_a_bundle_or_a_container_name_and_
     assert (
         not stale.exists() and young.exists()
     )  # only a bundle over an hour old is stale
+
+
+@pytest.mark.parametrize("name", ["main", "release/1.0", "idea-1"])
+def test_a_branch_name_git_accepts_is_a_main_branch(name):
+    project = {
+        "case_set": "c",
+        "working_evaluator": {"path": "e.py", "commit": "a" * 40},
+    }
+    assert ProjectKeys.model_validate({**project, "main_branch": name}).main_ref == f"refs/heads/{name}"  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "-x", "a..b", "a b", "main\n--not", "refs/heads/x.lock", "a~1", "@{-1}"],
+)
+def test_a_name_git_refuses_is_not_a_main_branch(name):
+    project = {
+        "case_set": "c",
+        "working_evaluator": {"path": "e.py", "commit": "a" * 40},
+    }
+    with pytest.raises(ValueError, match="valid git branch name"):
+        ProjectKeys.model_validate({**project, "main_branch": name})
+
+
+def test_a_missing_git_is_a_refusal_of_the_branch_name_not_a_crash(monkeypatch):
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    with pytest.raises(ValueError, match="could not be checked"):
+        ProjectKeys.model_validate({"main_branch": "main", "case_set": "c", "working_evaluator": {"path": "e.py", "commit": "a" * 40}})  # fmt: skip

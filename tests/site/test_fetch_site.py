@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from autoresearch.agent import AGENT_UID, CONTAINER_LIMITS
 from autoresearch.git_fetch import FetchRefused, bundle_branch, fetch_commit
+from autoresearch.submission import ProjectKeys
 from autoresearch.trial import podman_env
 from test_sessions_site import (  # noqa: F401 (image is a fixture: the one check of the agent image)
     IMAGE,
@@ -44,7 +45,7 @@ def fetch(fx):
     )  # fmt: skip
     return fetch_commit(
         lab_repo=fx.lab, mirror=fx.mirror, hidden=fx.hidden, fetch_root=fx.fetch_root, agent_id="student1-g1",
-        branch="idea/1", protected=["evaluate.py"], main_branch="main", bundle=made,
+        branch="idea/1", protected=["evaluate.py"], project=ProjectKeys.model_construct(main_branch="main"), bundle=made,
     )  # fmt: skip
 
 

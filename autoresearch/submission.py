@@ -274,6 +274,20 @@ class ProjectKeys(Keys):
     case_set: str  # PROPOSED: the spec's run record has a case set and no key names it
     private_evaluator: str = "evaluator/full_eval.py"  # PROPOSED: the hidden kinds' evaluator file, below the private repository (spec Sec. 1.2 puts the code in ``evaluator/``)
 
+    @field_validator("main_branch")
+    @classmethod
+    def _is_a_branch_name(cls, name: str) -> str:
+        """Refuse a name that git would not take as a branch (``git check-ref-format --branch``): it is spelled into ``refs/heads/<name>`` and into git's input lists."""
+        try:  # from ``/``: ``@{-1}`` is not read against the current folder's repository
+            valid = bool(name) and subprocess.run(["git", "check-ref-format", "--branch", name], capture_output=True, text=True, cwd="/").stdout.strip() == name  # noqa: S603, S607  # fmt: skip
+        except OSError as error:  # git is not installed
+            raise ValueError(
+                f"main_branch {name!r} could not be checked: {error}"
+            ) from error
+        if not valid:
+            raise ValueError(f"main_branch {name!r} is not a valid git branch name")
+        return name
+
     @property
     def main_ref(self) -> str:
         """The lab's ``main`` ref, ``refs/heads/<main_branch>``: the one place it is spelled (the base of pull requests and the owner's own code, D-179)."""

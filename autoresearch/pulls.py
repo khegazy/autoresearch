@@ -39,7 +39,7 @@ from pydantic import Field
 from autoresearch.agent import check_private
 from autoresearch.checkers import merge_commit, rev_range
 from autoresearch.durable import JsonlLog
-from autoresearch.git_fetch import STUDENT_REF, lab_git
+from autoresearch.git_fetch import GITHUB_MAIN_REF, STUDENT_REF, lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
 from autoresearch.pings import HIDDEN_ID, emit
@@ -159,7 +159,7 @@ def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> 
     fast-forwarded ``main`` to student work, and the lab takes the first-parent history of ``main`` for the owner's own code. An owner's commit is on no student branch before
     the lab adopts it (students see only the lab's ``main``), so a normal ``main`` has no such commit. A student's commits are those the lab took (``refs/lab/student/<commit>`` of
     the clone, written by :func:`~autoresearch.git_fetch.record_student_commits` and never deleted, so a later submit that moves the student's branch does not hide them), those of the
-    pull requests (``refs/lab/pulls``) and those on a branch of the mirror now; only what the lab's ``main`` lacks is read. A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
+    pull requests (``refs/lab/pulls``) and those on a branch of the mirror now; only what the lab's ``main`` and the mirror's ``main`` lack is read (the mirror's is the owner's: only this function writes it, after the check). A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
     merges with a merge commit or a squash.
 
     Parameters
@@ -194,7 +194,10 @@ def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> 
         raise
     old = lab_git(repo, "rev-parse", "--verify", ref)
     mine = set(lab_git(repo, "rev-list", "--first-parent", f"{ref}..{new}").split())
-    students = set(lab_git(repo, "rev-list", f"--glob={STUDENT_REF.format('*')}", "--glob=refs/lab/pulls/*", "--not", ref).split()) | set(lab_git(root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches", "--not", ref).split())  # fmt: skip
+    published = lab_git(
+        root / "mirror.git", "for-each-ref", "--format=%(objectname)", ref
+    ).split()  # what the mirror's ``main`` holds: an earlier call that failed at its last step left it ahead of the clone's, and a student who merged it has it on a branch
+    students = set(lab_git(repo, "rev-list", f"--glob={STUDENT_REF.format('*')}", "--glob=refs/lab/pulls/*", "--not", ref, *published).split()) | set(lab_git(root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches", "--not", ref).split())  # fmt: skip
     if mine & students:
         raise StudentWorkError(f"{main_branch} {new[:12]} fast-forwards student work, so it was not adopted: reset the origin's {main_branch} to {old[:12]}, then merge the branch with `git merge --no-ff` or squash it")  # fmt: skip  # one line of at most 200 characters with the news prefix: it is the owner's ping
     lab_git(repo, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
@@ -660,8 +663,8 @@ class Pulls:
         Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's (the lab never goes back); ``StudentWorkError`` when GitHub's ``main`` fast-forwards student work (:func:`adopt_main`).
         """
         name = self.sub.lab.project.main_branch
-        self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:refs/lab/github-main")  # fmt: skip
-        new = lab_git(self.project, "rev-parse", "--verify", "refs/lab/github-main")
+        self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:{GITHUB_MAIN_REF}")  # fmt: skip
+        new = lab_git(self.project, "rev-parse", "--verify", GITHUB_MAIN_REF)
         if not adopt_main(self.sub.root, self.sub.lab.project, new, self.sub.events):
             raise GitHubError(
                 f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
