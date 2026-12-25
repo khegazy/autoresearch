@@ -60,7 +60,7 @@ from autoresearch.records import (
     write_state_json,
 )
 from autoresearch.show import show
-from autoresearch.submission import Submission
+from autoresearch.submission import ProjectKeys, Submission
 from autoresearch.trial import utc_now
 from autoresearch.trial_tools import TrialTools
 
@@ -99,6 +99,10 @@ class GitHubError(RuntimeError):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+class StudentWorkError(GitHubError):
+    """The ``main`` to adopt holds a fast-forward of a student's branch (:func:`adopt_main`); nothing moved."""
 
 
 ODD = (
@@ -140,7 +144,7 @@ def fenced(text: str) -> str:
     return f"{fence}text\n{text}\n{fence}"
 
 
-def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool:
+def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> bool:
     """Move the lab's ``main_branch`` to commit ``new``, publish it and tell every agent (``main.moved``), unless the lab's own is not an ancestor of ``new`` (the lab never goes back).
 
     Both ways to bring the owner's ``main`` in call this: :meth:`Pulls.fetch_main` (a merged pull request) and
@@ -151,12 +155,17 @@ def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool
     Where ``main`` is checked out (the clone is made that way) it moves with ``merge --ff-only``, which moves its files too: a moved ref over
     old files looks like uncommitted changes, and the_lab.api's "pre-slurm submit" commit then put the old tree back on ``main`` (25 Dec 2026).
 
+    A ``new`` whose first-parent history holds a commit of a student's branch in the mirror is refused before anything moves (:class:`StudentWorkError`, D-179): the owner
+    fast-forwarded ``main`` to student work, and the lab takes the first-parent history of ``main`` for the owner's own code. An owner's commit is on no student branch before
+    the lab adopts it (students see only the lab's ``main``), so a normal ``main`` has no such commit. A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
+    merges with a merge commit or a squash.
+
     Parameters
     ----------
     root : pathlib.Path
         The lab's scratch folder.
-    main_branch : str
-        ``project.main_branch``.
+    project : autoresearch.submission.ProjectKeys
+        The ``project`` settings (``main_branch``, ``main_ref``).
     new : str
         A commit of ``<root>/project``.
     events : autoresearch.durable.JsonlLog
@@ -166,25 +175,37 @@ def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool
     -------
     bool
         ``True`` if the lab's ``main`` is ``new`` now; ``False`` (nothing changed) if it was not an ancestor of ``new``.
+
+    Raises
+    ------
+    StudentWorkError
+        ``new`` is a fast-forward of a student's branch; nothing changed.
     """
-    project, ref = root / "project", f"refs/heads/{main_branch}"
+    repo, ref, main_branch = root / "project", project.main_ref, project.main_branch
     try:
-        lab_git(project, "merge-base", "--is-ancestor", ref, new)
+        lab_git(repo, "merge-base", "--is-ancestor", ref, new)
     except RuntimeError as error:
         if (
             getattr(error, "returncode", None) == 1
         ):  # a missing object (any other code) raises
             return False
         raise
-    old = lab_git(project, "rev-parse", "--verify", ref)
-    lab_git(project, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
-    lab_git(project, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
+    mine = set(lab_git(repo, "rev-list", "--first-parent", f"{ref}..{new}").split())
+    if taken := mine & set(
+        lab_git(
+            root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches"
+        ).split()
+    ):
+        raise StudentWorkError(f"{main_branch} {new[:12]} fast-forwards student work ({len(taken)} commit(s) of a student's branch, for example {sorted(taken)[0][:12]}), so the lab did not adopt it: merge that branch with `git merge --no-ff` (or squash it) and the lab adopts the merge")  # fmt: skip
+    old = lab_git(repo, "rev-parse", "--verify", ref)
+    lab_git(repo, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
+    lab_git(repo, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
     if (
-        lab_git(project, "rev-parse", "--symbolic-full-name", "HEAD") == ref
+        lab_git(repo, "rev-parse", "--symbolic-full-name", "HEAD") == ref
     ):  # checked out: its files move too
-        lab_git(project, "merge", "--ff-only", "--quiet", new)
+        lab_git(repo, "merge", "--ff-only", "--quiet", new)
     else:
-        lab_git(project, "update-ref", ref, new)
+        lab_git(repo, "update-ref", ref, new)
     if old != new:
         emit(events, "main.moved", main_branch, f"{main_branch} moved from {old} to {new}: merge {main_branch} into your branch before your next trial")  # fmt: skip
     return True
@@ -623,12 +644,12 @@ class Pulls:
     def fetch_main(self) -> None:
         """Bring GitHub's ``main`` into the lab (spec Sec. 5.5.6, item 4): fetch it, move the lab's ``main`` to it, and publish it to the mirror and the hidden clone.
 
-        Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's: the lab never goes back.
+        Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's (the lab never goes back), and when GitHub's ``main`` fast-forwards student work (:func:`adopt_main`).
         """
         name = self.sub.lab.project.main_branch
         self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:refs/lab/github-main")  # fmt: skip
         new = lab_git(self.project, "rev-parse", "--verify", "refs/lab/github-main")
-        if not adopt_main(self.sub.root, name, new, self.sub.events):
+        if not adopt_main(self.sub.root, self.sub.lab.project, new, self.sub.events):
             raise GitHubError(
                 f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
             )

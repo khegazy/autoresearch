@@ -3,7 +3,7 @@ title: "Pull requests and the pending branch"
 subtitle: "How a reviewed branch reaches GitHub, and what the lab does when the owner merges or closes it (from Phase 2)"
 ---
 
-A student's reviewed approach branch can become a *pull request* on the project's GitHub repository. The owner merges it (with a merge commit or a squash, never a rebase-merge: the copies have new commit ids, so the lab would take them for the owner's own code, D-179) or closes it
+A student's reviewed approach branch can become a *pull request* on the project's GitHub repository. The owner merges it (with a merge commit or a squash, never a rebase-merge: the copies have new commit ids, so the lab would take them for the owner's own code, D-179; a fast-forward of `main` to a student's branch is refused by `adopt_main` for the same reason) or closes it
 on GitHub; the lab only carries the change there and keeps its own records honest. This page describes `autoresearch/pulls.py` and the small
 parts of `submission.py`, `checkers.py`, `lab_manager.py`, `console.py`, `flow_tools.py` and `git_fetch.py` that it touches. The rules are Section 5.5.6 of the interface
 specification (revision 6); the decisions are D-125, D-143 and D-144 in the build log. Everything is offered only at `lab.phase` 2 or

@@ -82,7 +82,7 @@ from autoresearch.lab_view import LabView
 from autoresearch.library import Library
 from autoresearch.pings import PingConfig, Pinger, RefusalMonitor, emit
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
-from autoresearch.pulls import Pulls, adopt_main
+from autoresearch.pulls import Pulls, StudentWorkError, adopt_main
 from autoresearch.records import (
     Approach,
     Candidate,
@@ -464,26 +464,33 @@ def follow_main(root: Path, settings: Settings, events: JsonlLog) -> None:
 
     - equal to the lab's ``main``: nothing happens;
     - the lab's ``main`` is an ancestor: it is adopted (:func:`~autoresearch.pulls.adopt_main`, which writes ``main.moved``: a branch must merge ``main`` before its next trial);
-    - anything else (a diverged or older origin, or a ``main`` that is not a commit): nothing moves, a warning is logged and ``main.diverged`` tells the owner, who must reconcile it. It repeats at every start.
+    - anything else (a diverged or older origin, a ``main`` that is not a commit, or one that fast-forwards a student's branch, :class:`~autoresearch.pulls.StudentWorkError`): nothing moves, a warning is logged and ``main.diverged`` tells the owner, who must reconcile it. It repeats at every start.
 
     A fetch that fails (the origin may be unreachable) is logged and the start goes on. ``root`` is the scratch folder.
     """
-    clone, name = root / "project", settings.project.main_branch
     if settings.github:
         return
+    clone, name = root / "project", settings.project.main_branch
     try:
         fetch_origin(clone, f"+refs/heads/{name}:refs/lab/origin-main")
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         logger.warning("the lab's %s was not compared with the origin's: %s", name, redact_url(str(error)))  # fmt: skip
         return
-    old = lab_git(clone, "rev-parse", "--verify", f"refs/heads/{name}")
+    old = lab_git(clone, "rev-parse", "--verify", settings.project.main_ref)
     try:
         new = lab_git(clone, "rev-parse", "--verify", "refs/lab/origin-main^{commit}")
     except (
         RuntimeError
     ):  # an annotated tag peels to its commit; a blob or a tree has none
         new = None
-    if new == old or (new and adopt_main(root, name, new, events)):
+    try:
+        if new == old or (new and adopt_main(root, settings.project, new, events)):
+            return
+    except (
+        StudentWorkError
+    ) as error:  # the origin's ``main`` fast-forwards a student's branch: nothing moved
+        logger.warning("the lab kept its %s: %s", name, error)
+        emit(events, "main.diverged", name, f"the origin's {error}")
         return
     found = new or f"{lab_git(clone, 'cat-file', '-t', 'refs/lab/origin-main')} {lab_git(clone, 'rev-parse', 'refs/lab/origin-main')}, which is not a commit,"  # fmt: skip
     logger.warning("the origin's %s (%s) does not contain the lab's (%s): the lab kept its own", name, found, old)  # fmt: skip

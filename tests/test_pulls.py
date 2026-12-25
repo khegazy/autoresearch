@@ -116,9 +116,10 @@ class FakeGitHub:
         return httpx.Response(404, json={"message": "Not Found"})
 
     def merge(self, number: int) -> None:
-        """The owner merges on GitHub: ``main`` of the bare repository becomes the pull request's head."""
+        """The owner merges on GitHub with a merge commit (the button never fast-forwards; the lab refuses a ``main`` that does, D-179): ``main`` of the bare repository becomes a merge of the pull request's head."""
         pull = self.pulls[number]
-        git(self.bare, "update-ref", "refs/heads/main", pull["head"]["sha"])
+        merged = merge_commit(self.bare, git(self.bare, "rev-parse", "refs/heads/main"), pull["head"]["sha"], f"Merge pull request {number}")  # fmt: skip
+        git(self.bare, "update-ref", "refs/heads/main", merged)
         pull.update(state="closed", merged=True)
 
     def close_on_github(self, number: int) -> None:
@@ -464,13 +465,16 @@ def test_a_merge_is_fetched_back_and_published(gh):
     before = gh.main()
     gh.fake.merge(7)
     gh.pulls.step()
-    assert gh.main() == sha != before  # the lab's main moved to GitHub's
+    merged = git(
+        gh.bare, "rev-parse", "refs/heads/main"
+    )  # GitHub's merge commit of the pull request
+    assert gh.main() == merged != before  # the lab's main moved to GitHub's
     (moved,) = gh.events(
         "main.moved"
     )  # every agent is told, as after the start's follow of the origin (D-178)
-    assert before in moved["summary"] and sha in moved["summary"]
-    assert git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/main") == sha
-    assert git(gh.p.root / "project-hidden", "rev-parse", "refs/lab/main") == sha
+    assert before in moved["summary"] and merged in moved["summary"]
+    assert git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/main") == merged
+    assert git(gh.p.root / "project-hidden", "rev-parse", "refs/lab/main") == merged
     assert (
         read_state_json(
             gh.p.private / "state" / "pulls" / "PR-7.json", PullRequest
@@ -1162,9 +1166,9 @@ def test_the_merge_button_uses_the_merge_token_and_the_next_poll_sees_the_result
         "merge_method": "merge",
     }
     gh.pulls.step()
-    assert gh.main() == sha and [e["subject"] for e in gh.events("pr.merged")] == [
-        "PR-7"
-    ]
+    assert gh.main() == git(gh.bare, "rev-parse", "refs/heads/main") and [
+        e["subject"] for e in gh.events("pr.merged")
+    ] == ["PR-7"]
     with pytest.raises(Refusal, match="not an open pull request"):
         gh.pulls.merge(7)
 

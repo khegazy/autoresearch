@@ -582,7 +582,7 @@ class Checkers:
         first covered and the second one of the owner's own commits (the chain below), whose tree is exactly that of ``git merge-tree`` of the two (:func:`clean_merge`; a conflict or a hand edit is not clean; D-179). The owner's own code (:attr:`Coverage.own`) is covered as the baseline commit is, and is never failed: the first-parent chain of ``main`` above the baseline commit, without
         the commits that are the author's (a commit in the range of a review, unless that review's ``main_commit`` has it below it; a fast-forward of a student's branch puts such commits on
         the chain), and cut at the first commit in the range of a failed review. A chain commit after one the author's stays the owner's only if its first parent is, or is the baseline
-        commit or the head of a pass. The rest of ``main``'s history (the commits of a merged pull request) is judged by the ordinary rules, and a failure that lies below the owner's newest code a commit holds is not that commit's. ``commits``
+        commit (never because its parent is a reviewed head: an unreviewed child of one can be a student's commit that the owner fast-forwarded ``main`` to). The rest of ``main``'s history (the commits of a merged pull request) is judged by the ordinary rules, and a failure that lies below the owner's newest code a commit holds is not that commit's. ``commits``
         are the commits the caller asks about, which are tested for that exemption with their ancestors above the baseline commit (a base of a new review may be covered that way), besides those of the reviews' ranges. A failed review's *failed range* is the commits of
         its range that no earlier pass covered when it was requested (``detail["requested_at"]``, a journal position; a commit judged with a
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
@@ -618,37 +618,26 @@ class Checkers:
         head = {rid: r.commit_range.split("..")[1] for rid, r in by.items()}
         fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
         passes = [rid for rid, r in by.items() if r.verdict == "pass" and rid in order and head[rid] in span[rid]]  # fmt: skip  # a pass with no position, or of an empty range, covers nothing
-        # The owner's own code (D-179): the first-parent chain of ``main`` above the baseline commit (``states``, newest first). Not every chain commit is the
-        # owner's: a fast-forward of a student's branch puts the student's commits on it, and the history of a merged pull request is not on it at all.
-        # A chain commit lies in the range of a review and is the author's, not the owner's, unless the review's ``main_commit`` has it below it (what the
-        # range merged from ``main``); an assignment written before D-179 has none and brings nothing, which fails closed (the owner voids such a review, D-180).
-        # A review that failed cuts the chain at its commit: every later commit holds it. A pass takes out its commit only: a later chain commit is the
-        # owner's if its first parent is (or is the baseline commit, or the head of a pass: the owner's work on top of reviewed code).
+        # The owner's own code (D-179): the first-parent chain of ``main`` above the baseline commit (``chain``: commit -> first parent, newest first). Not every chain
+        # commit is the owner's: a fast-forward of a student's branch puts the student's commits on it (the lab refuses that, ``adopt_main``, but a ``main`` adopted
+        # before that is judged here), and the history of a merged pull request is not on it at all. A chain commit lies in the range of a review and is the
+        # author's, not the owner's, unless the review's ``main_commit`` has it below it (what the range merged from ``main``); an assignment written before D-179 has
+        # none and brings nothing, which fails closed (the owner voids such a review, D-180). A review that failed cuts the chain at its commit: every later commit
+        # holds it. A later chain commit is the owner's if its first parent is (or is the baseline commit): never because that parent is a reviewed head, since an
+        # unreviewed child of a reviewed head can be a student's commit that the owner fast-forwarded ``main`` to.
         main = sub.lab.project.main_ref
-        states = lab_git(repo, "rev-list", "--first-parent", f"{baseline}..{main}").split() if baseline and self.git_ok("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}") else []  # fmt: skip
-        trees = (
-            rev_range(repo, f"{baseline}..{states[0]}") if states else {}
-        )  # commit -> tree, for the whole chain
-        tops = {head[p] for p in passes}
-
-        def trust(brought: dict[str, dict[str, str]]) -> dict[str, str]:
-            """Return ``{commit: tree}``, oldest first, of the chain commits that are the owner's; ``brought`` is, per review, the commits ``main`` brought into its range."""
-            out: dict[str, str] = {}
-            for c in reversed(states):
-                theirs = [
-                    r for r, below in brought.items() if c in span[r] and c not in below
-                ]
-                if any(r in fails for r in theirs):
-                    break
-                if not theirs and (
-                    (first := rev_parents(repo, c)[0]) in out
-                    or first in tops
-                    or first not in trees
-                ):
-                    out[c] = trees[c]
-            return out
-
-        own = trust({r.id: rev_range(repo, a.detail["main_commit"]) if a.detail.get("main_commit") else {} for r, a in rows})  # fmt: skip
+        chain = {c: (ps[0] if ps else None) for c, *ps in (line.split() for line in lab_git(repo, "rev-list", "--first-parent", "--parents", f"{baseline}..{main}").splitlines())} if baseline and self.git_ok("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}") else {}  # fmt: skip
+        trees = rev_range(repo, f"{baseline}..{next(iter(chain))}") if chain else {}  # commit -> tree, for the whole chain  # fmt: skip
+        brought = {r.id: rev_range(repo, a.detail["main_commit"]) if a.detail.get("main_commit") else {} for r, a in rows}  # fmt: skip
+        own: dict[str, str] = {}
+        for c in reversed(chain):
+            theirs = [
+                r for r, below in brought.items() if c in span[r] and c not in below
+            ]
+            if any(r in fails for r in theirs):
+                break
+            if not theirs and (chain[c] in own or chain[c] not in trees):
+                own[c] = trees[c]
         cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} | (set(by[rid].vouched) & span[rid].keys()) for rid in by}  # fmt: skip
         # exempt changes: a commit with one parent and an exempt change from it is covered with its parent (``kids``: parent -> such children), among
         # the commits of the ranges and those asked about; a cover grows by them, and so does the baseline commit's (a pseudo-pass, ``None``), which also

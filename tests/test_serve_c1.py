@@ -256,6 +256,36 @@ def test_a_start_moves_nothing_unless_origins_main_contains_the_labs(lab, tmp_pa
         assert "does not contain the lab's" in caplog.text
 
 
+@pytest.mark.parametrize("merge", ["fast-forward", "no-ff"])
+def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab, tmp_path, merge, caplog):  # fmt: skip
+    """The owner's ``git merge`` of a student's branch fast-forwarded origin's ``main`` to student commits (D-179): nothing moves and the owner is told. A merge commit of the same branch is adopted."""
+    source, before = main_follow_lab(lab, tmp_path, "ahead")
+    clone, mirror = lab.scratch / "project", lab.scratch / "mirror.git"
+    work = git(source, "rev-parse", "main")
+    if merge == "no-ff":
+        git(source, "checkout", "-q", "-b", "student", before)
+        git(source, "commit", "-q", "--allow-empty", "-m", "student work")
+        work = git(source, "rev-parse", "HEAD")
+        git(source, "checkout", "-q", "main")
+        git(
+            source, "merge", "-q", "--no-ff", "-m", "owner merges the branch", "student"
+        )
+    git(clone, "fetch", "-q", "origin")
+    git(
+        clone, "push", "-q", str(mirror), f"{work}:refs/heads/idea/1"
+    )  # the student's branch, as agents push it
+    newer = git(source, "rev-parse", "main")
+    serve_to_step_5(lab)
+    if merge == "no-ff":
+        assert git(clone, "rev-parse", "main") == git(mirror, "rev-parse", "main") == newer and len(main_events(lab, "main.moved")) == 1  # fmt: skip
+        assert not main_events(lab, "main.diverged")
+        return
+    assert git(clone, "rev-parse", "main") == git(mirror, "rev-parse", "main") == before and not main_events(lab, "main.moved")  # fmt: skip
+    (told,) = main_events(lab, "main.diverged")
+    assert work[:12] in told["summary"] and "git merge --no-ff" in told["summary"]
+    assert "fast-forwards student work" in caplog.text
+
+
 def main_events(lab, name: str) -> list[dict]:
     return [e for e in read_jsonl(lab.state / "events.jsonl") if e["event"] == name]
 

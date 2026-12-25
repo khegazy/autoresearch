@@ -307,11 +307,68 @@ def test_a_branch_fast_forwarded_into_main_puts_no_interior_commit_among_the_own
     git(rv.project, "checkout", "-q", "idea/1")
     later = on_main(
         rv, "owner.py", "x = 1\n"
-    )  # the owner's commit on top of the reviewed head
+    )  # the owner's commit on top of the fast-forwarded head
+    assert later not in rv.checkers.coverage(approach(rv)).own and status(rv, later) != "covered"  # fails closed: the head is not the owner's  # fmt: skip
+
+
+def ff_main(rv, sha):  # noqa: F811
+    """The owner's plain ``git merge`` of a branch fast-forwards ``main`` to ``sha``."""
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--ff-only", sha)
+    git(rv.project, "checkout", "-q", "idea/1")
+
+
+def test_main_fast_forwarded_to_an_unreviewed_child_of_a_covered_head_does_not_make_it_the_owners(
+    rv,  # noqa: F811
+):
+    """A reviewed head H is covered; the student pushes U on top of it; ``git merge idea/1`` fast-forwards ``main`` to U. U is in no review range."""
+    cover(rv, rv.head)
+    u = rv.commit("cheat.py", "LEAK = 1\n")
+    assert status(rv, u) != "covered"
+    ff_main(rv, u)
     assert (
-        later in rv.checkers.coverage(approach(rv)).own
-        and status(rv, later) == "covered"
+        u not in rv.checkers.coverage(approach(rv)).own and status(rv, u) != "covered"
     )
+    v = rv.commit(
+        "next.py", "y = 1\n"
+    )  # the student goes on from U: its review must judge U too
+    rv.scored(v)
+    assert status(rv, v, START) == "started"
+    detail = rv.assignment("reviewer-RV-002").detail
+    assert (
+        detail["main_commit"] is None and "diff_base" not in detail
+    )  # U is no owner's: the reviewer sees it in the diff
+    assert detail["diff_lines"] == 2  # cheat.py and next.py, one line each
+
+
+def test_an_owner_merge_commit_of_a_failure_nothing_rechecked_is_the_owners_code(rv):  # noqa: F811
+    """Documented behaviour (D-179): the merge commit M is the owner's code, so the failure it merged is absorbed and a student's clean merge of ``main`` is covered. The owner merges reviewed heads only."""
+    failed = rv.head
+    rv.scored(failed)
+    rv.checkers.review_of(approach(rv), [failed], START)
+    rv.review("fail")
+    git(rv.project, "checkout", "-q", "main")
+    git(
+        rv.project,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "owner merges the failed branch",
+        failed,
+    )
+    m = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "checkout", "-q", "-b", "other", rv.base)
+    other = commit_file(rv, "other.py", "x = 1\n", "other")
+    git(
+        rv.project, "push", "-q", rv.mirror, f"{other}:refs/heads/idea/other"
+    )  # a reviewer's clone needs the commit
+    cover(rv, other)
+    git(rv.project, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    c = git(rv.project, "rev-parse", "HEAD")
+    assert m in rv.checkers.coverage(approach(rv), [c]).own
+    assert status(rv, c) == "covered"
+    assert status(rv, failed) != "covered"  # the failed commit itself stays failed
 
 
 def test_a_clean_merge_of_main_is_covered_though_main_holds_a_failure_that_was_rechecked(
