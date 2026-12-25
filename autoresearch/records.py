@@ -303,7 +303,7 @@ class Intent(Record):
     method_family: Line = own("A")
     component_changed: Line = own("A")
     data_used: Line = own("A")
-    links: list[str] = own("A", [], max_length=8)
+    links: list[str] = own("A", [], max_length=8, description="the idea notes (N-) and idea cards (I-) this intent builds on; never the problem")  # fmt: skip
     preflight_answers: dict[str, PreflightAnswer] = own("A", {})
     other_problems: dict[ident("P"), ProblemAnswer] = own("A", {})
     author: Agent = own("L")

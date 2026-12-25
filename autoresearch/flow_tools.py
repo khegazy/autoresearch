@@ -1072,7 +1072,9 @@ class FlowTools:
         """State what you will try next, in one line, before the approach note; the lab runs the pre-flight and returns its matches and the other open problems, each to be answered with ``answer_preflight``.
 
         Refused with ``gate_summary_ack`` while a completion summary whose tags match yours is not acknowledged (:meth:`owed_summaries`; ``acknowledge_summary``), with
-        ``invalid`` for a problem you do not work on, and with ``not_found`` for a link that names no idea note or idea card. The writes of all agents run one at
+        ``invalid`` for a problem you do not work on or a link that is not an idea note or idea card id (a problem, trial or
+        report id included: the refusal names the field, since "no P-007" was read as a missing problem in the Phase 2 acceptance run), and with
+        ``not_found`` for an idea note or idea card id that names no record. The writes of all agents run one at
         a time (spec Sec. 5.1), so of two intents posted together the second finds the first on the board.
         """
         sub, me = self.sub, agent.lab_id
@@ -1080,7 +1082,9 @@ class FlowTools:
         if problem.id not in {p.id for p in self.view.problems_of(me)}:
             raise Refusal("invalid", f"{problem.id} is not a problem you work on")
         for link in a.links:
-            if not re.fullmatch(r"(?:N|I)-[0-9]{4,}", link) or not self.names(link):
+            if not re.fullmatch(r"(?:N|I)-[0-9]{4,}", link):
+                raise Refusal("invalid", f"links takes only idea note (N-) and idea card (I-) ids, not {link!r}; the problem goes in problem")  # fmt: skip
+            if not self.names(link):
                 raise Refusal("not_found", f"no {link}")
         record = self.make(
             Intent,

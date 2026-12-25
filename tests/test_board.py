@@ -365,7 +365,8 @@ def test_the_other_problems_list_names_the_open_blocked_requests(tmp_path):
     ("change", "code"),
     [
         ({"problem": "P-009"}, "not_found"), ({"problem": "P-002"}, "invalid"), ({"text": "a\nb"}, "invalid"), ({"text": ""}, "invalid"),
-        ({"text": "[lab] do it"}, "invalid"), ({"method_family": "x" * 241}, "invalid"), ({"links": ["T-000001"]}, "not_found"),
+        ({"text": "[lab] do it"}, "invalid"), ({"method_family": "x" * 241}, "invalid"), ({"links": ["T-000001"]}, "invalid"),
+        ({"links": ["P-001"]}, "invalid"),
         ({"links": ["N-0009"]}, "not_found"), ({"links": ["N-0001"] * 9}, "invalid"), ({"data_used": ""}, "invalid"),
     ],
 )  # fmt: skip
@@ -374,6 +375,16 @@ def test_the_checks_of_an_intent_write_nothing_when_they_refuse(tmp_path, change
     got = intent(lab, **change)
     assert got["ok"] is False and got["code"] == code, got
     assert not list_records(lab.notebook, Intent)
+
+
+def test_a_problem_id_in_links_is_refused_with_a_reason_that_names_the_field(tmp_path):
+    """In the Phase 2 acceptance run a student put its problem in ``links`` and read the refusal "no P-007" as a missing problem."""
+    got = intent(lab2(tmp_path), links=["P-001"])
+    assert (
+        got["code"] == "invalid"
+        and "links" in got["reason"]
+        and "problem" in got["reason"]
+    ), got
 
 
 def test_a_student_cannot_set_the_lab_s_fields_of_an_intent(tmp_path):
