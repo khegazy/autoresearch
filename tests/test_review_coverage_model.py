@@ -23,6 +23,7 @@ commits at once.
 from __future__ import annotations
 
 import ast
+import os
 import random
 import subprocess
 from dataclasses import dataclass, field
@@ -414,8 +415,10 @@ def probe(sc: Scenario) -> list[tuple[str, str, str | None, bool]]:
 
 # ------------------------------------------------------------------------------------------------ the tests
 
-# 80 scenarios, seeds 0 to 79, about 3 s each with the probe (200 took 12 min); a rig per batch keeps review ids below RV-999
-BATCHES, PER_BATCH = 4, 20
+# 80 scenarios, seeds 0 to 79, about 3 s each with the probe (200 took 12 min); a rig per batch keeps review ids below RV-999.
+# ``COVERAGE_MODEL_SEEDS=300`` runs seeds 0 to 299 (a wider check before changing ``coverage``).
+PER_BATCH = 20
+BATCHES = int(os.environ.get("COVERAGE_MODEL_SEEDS", 80)) // PER_BATCH
 
 
 @pytest.mark.parametrize("batch", range(BATCHES))

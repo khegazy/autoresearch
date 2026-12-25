@@ -309,7 +309,7 @@ needs a cited candidate and every cited candidate's `review` `passed`, else `unr
 
 **Order, failure everywhere, pending.** Reviews are taken in the order they were written (the journal position of the
 `review.submitted` event, the one source; a review with no such event sorts as the earliest if it failed and covers nothing if it passed), not by `created_at`. A commit in a failed range, or with the tree of one, is failed under every approach of the problem
-(`Coverage.failed`, `failed_trees`; a tree that a commit covered at the request also has, or the baseline commit's tree, is not a failed tree: a revert to approved content is harmless); the recheck count stays per approach, and a sibling whose head descends from the failed head gets one recheck of its own. A pending review is named only for
+(`Coverage.failed`, `failed_trees`; a tree that a commit covered at the request also has, or the tree of the baseline commit or of one of the owner's own commits (D-179), is not a failed tree: a revert to approved content is harmless); the recheck count stays per approach, and a sibling whose head descends from the failed head gets one recheck of its own. A pending review is named only for
 its head and commits with its tree. A failed review whose head is an ancestor of an earlier passed head sends the postdoc the overlap news.
 `Checkers.count` leaves alone a `reviewed` trial that was `counted` once (`Submission.counted`), so a move back holds. Ancestry uses
 `git merge-base --is-ancestor`, and only `base..head` ranges are cached (`rev_range`, at most 256).
