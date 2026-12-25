@@ -38,9 +38,10 @@ from autoresearch.durable import JsonlLog
 from autoresearch.lab_tools import make_handler
 from autoresearch.lab_view import LabView
 from autoresearch.records import RunRecord, append_decision, write_record
-from autoresearch.sessions import admission_order
+from autoresearch.sessions import LabManagerConfig, admission_order
 
 from helpers import make_agent, make_control, wait_for
+from test_sessions2 import SCRIPTED
 
 POSTDOC, S1, S2 = "postdoc", "student1-g1", "student2-g1"
 HOUR = 3600.0
@@ -1674,6 +1675,29 @@ def test_a_student_with_no_turn_for_two_hours_is_reported_once_per_idle_spell(tw
     two.clock.advance(HOUR + 60)
     two.control.idle()
     assert len(two.events("agent.idle")) == 2
+
+
+@pytest.mark.parametrize(
+    "scripted", ["student3-g1", "student3-g2"]
+)  # the slot's successor too: the live planter was g2
+def test_a_scripted_slot_never_raises_agent_idle_but_a_real_student_still_does(
+    lab, tmp_path, scripted
+):
+    """D-175 (live run, 25 Dec 2026): a scripted program writes no transcript, so its agent was reported idle while it
+    waited for its go file, and the postdoc replaced it. The real student of the same lab is reported as before."""
+    folder = tmp_path / "planter"
+    folder.mkdir(mode=0o700)
+    role_file = folder / "scenario.md"
+    role_file.write_text("a scenario\n")
+    role_file.chmod(0o600)
+    config = LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, scripted={"student3": {"command": SCRIPTED, "role_file": role_file}})  # fmt: skip
+    rig = make_control(lab, POSTDOC, S1, scripted, config=config)
+    rig.clock.advance(2 * HOUR + 60)
+    rig.control.idle()
+    assert [e["subject"] for e in rig.events("agent.idle")] == [S1]
+    rig.clock.advance(2 * HOUR)  # a repeat is for the real student alone as well
+    rig.control.idle()
+    assert [e["subject"] for e in rig.events("agent.idle")] == [S1, S1]
 
 
 def test_a_held_student_idle_for_two_hours_is_named_with_its_request_for_the_professor(

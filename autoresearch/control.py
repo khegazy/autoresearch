@@ -1506,7 +1506,9 @@ class Control:
         verdict's release that woke a student resting for 2 hours raised a false ``agent.idle`` in between (D-115). A student
         nudged again and again with no turn is ``agent.no_progress`` (:meth:`wake`).
 
-        1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent). It is news for the
+        1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent), unless its slot is scripted
+           (``lab_manager.scripted``, a test lab): that program writes no transcript, so a turn says nothing of its health, which the
+           watchdog (``agent.died``, ``agent.no_progress``) and the acceptance driver watch (D-175). It is news for the
            postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student. A student the
            postdoc holds (``reply_request`` with ``hold``) is named with its request: the postdoc has not released it in that
            time, so the professor is asked to settle it (the owner's rule, 20 Dec 2026; D-109). A student that rests (its
@@ -1553,6 +1555,10 @@ class Control:
         }
         repeat = config.idle_repeat_minutes * 60
         for agent, at in active.items():
+            if config.script_of(
+                agent
+            ):  # a program writes no transcript, so a turn says nothing of it (D-175)
+                continue
             new = at > self._idle_reported.get(
                 agent, -1.0
             )  # a new spell, or the one reported before
