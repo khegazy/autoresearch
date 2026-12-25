@@ -1176,6 +1176,8 @@ def restore(ctx: Ctx) -> None:
 def planted_failures(ctx: Ctx) -> list[str]:
     """Name the rule that each ``planted.failed`` event of the journal breaks; an empty list if every event is tolerated.
 
+    A ``planted.failed`` event that a later ``planted.passed`` event of the same run follows is not read (the check was made again, D-185).
+
     The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score says
     nothing about its method's bounds on either side (D-156): they can only be checked at the acceptance run, with the lab's own steps. What the
     rehearsal does test is the wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated
@@ -1193,7 +1195,8 @@ def planted_failures(ctx: Ctx) -> list[str]:
     can raise a text that holds hidden material (the events, the run records and ``lab.yaml`` raise only their key or position).
     """
     steps = lambda folder: raw(folder)["evaluation"]["noise_run"]["steps"]  # noqa: E731
-    failed = events(ctx, "planted.failed")
+    passed = {e["subject"]: e["seq"] for e in events(ctx, "planted.passed")}
+    failed = [e for e in events(ctx, "planted.failed") if e["seq"] > passed.get(e["subject"], -1)]  # a later pass supersedes a failure that found no score (D-185)  # fmt: skip
     try:  # a fault names methods and cases (a hidden event) or quotes the file: only the kind of fault goes on
         methods = read_planted_methods(ctx.private, raw(ctx.private)["project"]["case_set"]) if failed else {}  # fmt: skip
     except Exception as error:

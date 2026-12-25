@@ -659,9 +659,9 @@ def owner_section(trials: TrialTools, request: ApprovalRequest) -> dict[str, Any
         {},
     )  # the page only looks: an unusable file is told by the step
     for t, run in sorted(sub.runs.items()):
-        path = sub.state_dir / "runs" / t / "scores" / f"{sub.record_name(t)}.json"
-        if run.kind == "planted" and run.problem == problem and path.is_file():
-            values = [m[name] for m in json.loads(path.read_text())["cases"].values() if name in m]  # fmt: skip
+        record = sub.score_record(t) if run.kind == "planted" and run.problem == problem else None  # fmt: skip
+        if record:
+            values = [m[name] for m in record.get("cases", {}).values() if name in m]  # fmt: skip
             scored[t] = (sub.planted_method(t, methods or {}), sum(values) / len(values) if values else None)  # fmt: skip
     base = {methods[m].case: v for m, v in scored.values() if m and methods[m].baseline and (v or 0) > 0}  # a case's like-for-like baseline: its do-nothing method's score  # fmt: skip
     for t, (method, score) in scored.items():

@@ -459,7 +459,7 @@ is not settled until a later step: the stall is the lab's fault, not `no_exit`.
    (`scoring.stage_evaluator`, `git archive` of `project.working_evaluator.commit`, made whole or not at all;
    it first removes the `<commit>.tmp.*` folders and archive a killed child left behind)
    and runs `score_trial`. **Hidden kinds** (`full_eval`, `locked_test`) are scored too, after the visible ones: the child
-   stages the private evaluator at `provenance.evaluator.private_commit` next to the working evaluator
+   stages the private evaluator at `provenance.evaluator.private_commit` (the last private commit that touched `evaluator/`, D-185) next to the working evaluator
    (`stage_evaluator(..., private=(repo, commit))`, folder `<working commit>-<private commit>`), runs
    `project.private_evaluator` (default `evaluator/full_eval.py`) and mounts the case set's `refs/` as the scorer's `/refs`
    (`refs_src` of `score_trial`); the trial itself only ever had `inputs/` (Section 18). A scored hidden run stays `scored`:
@@ -755,7 +755,7 @@ refinement candidate) and `flow_tools.py` (the hold).
    `acceptance.primary_score`, as a `(cases, seeds)` grid, to `acceptance.seed_spread`: the sample standard deviation (divisor `n - 1`) over seeds of the log score per case,
    and of the per-seed mean over cases (C-47).
 4. **The planted check.** After scoring (the private evaluator scores a `planted` run like a `full_eval`), the primary score on the method's case (the mean over the record's cases, which is the one case, because the private evaluator scores a run on exactly one) is compared with the `expected` `{min, max}`
-   of the method its overrides (the case's and the method's) name, read from the record of the current evaluator versions (`record_name`). A mismatch, an unknown method or no score is `planted.failed` (`wrong_answer`; `lab_fault` for a run the lab lost): an event of the hidden class, which the digest and every agent view leave out.
+   of the method its overrides (the case's and the method's) name, read from the run's latest score record (`Submission.score_record`, whatever evaluator version names it). A mismatch, an unknown method or no score is `planted.failed` (`wrong_answer`; `lab_fault` for a run the lab lost); a pass is `planted.passed`. Both are events of the hidden class, which the digest and every agent view leave out, and a restart reads them to check no run twice. A `wrong_answer` with no score of a scored run is checked once more at the next start (a pass supersedes it; D-185).
 5. **Comparison and gate 8a.** `submit_trial(comparison: true)` on an approach with `refines: baseline`: no overrides, exactly `acceptance.seeds` seeds; the lab adds the reference arm
    (same seeds, commit and branch from `TrialTools.reference`); both batches record `comparison: {round, arm}`. The round number is the count of distinct earlier rounds plus one, fixed at submission.
 6. **Reference.** Derived, never stored, on every call: see D-132. From phase 2 `reference(problem, publish=True)` pushes the commit to the branch `lab/reference/<P>` of `mirror.git` and `project-hidden/`: `step` does it when it writes a `reference_change`, and `submit_trial(comparison)` and `nominate_candidate` after their other gates pass. `Submission.reference` is set by the lab manager's wiring; a comparison without it is refused. Each part of the lab manager's `step` (submission, trials, flow) and the upload have their own try, so one error never stops the others.

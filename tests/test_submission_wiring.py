@@ -11,6 +11,7 @@ import time
 
 import autoresearch.lab_manager as lab_manager
 import httpx
+import pytest
 import yaml
 from autoresearch.lab_manager import _lab_tools, run_steps, start
 from autoresearch.submission import Settings, SubmitTrial, hash_data, provenance
@@ -170,6 +171,7 @@ def git(repo, *args):
 def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_hashes_of_public_data(
     tmp_path,
 ):
+    """``private_commit`` is the last commit that touched ``evaluator/`` or ``hidden/<case_set>/``, not the head: a commit elsewhere keeps it, one in either moves it (D-185)."""
     private, sites, data = tmp_path / "private", tmp_path / "sites", tmp_path / "data"
     for repo in (private, sites):
         repo.mkdir()
@@ -177,6 +179,31 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
         (repo / "f").write_text(repo.name)
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "x")
+    (private / "evaluator").mkdir()
+    (private / "evaluator" / "full_eval.py").write_text("v1\n")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "evaluator")
+    evaluator_commit = git(private, "rev-parse", "HEAD")
+    (private / "methods").mkdir()
+    (private / "methods" / "planted.yaml").write_text("{}\n")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "a planter file")
+
+    def version():
+        return provenance(Settings.model_validate(SUBMISSION_LAB), private, sites / "test.yaml")["evaluator"]["private_commit"]  # fmt: skip
+
+    assert version() == evaluator_commit  # a planter file does not move it
+    (private / "hidden" / "sel-v1" / "refs").mkdir(parents=True)
+    (private / "hidden" / "sel-v1" / "refs" / "r.npy").write_bytes(b"r")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "references")
+    evaluator_commit = git(private, "rev-parse", "HEAD")
+    assert version() == evaluator_commit  # the case set's references do
+    (private / "planter").mkdir()
+    (private / "planter" / "p.txt").write_text("p")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "another planter file")
+    assert version() == evaluator_commit
     (data / "sub").mkdir(parents=True)
     (data / "a.npy").write_bytes(b"aaa")
     (data / "sub" / "b.npy").write_bytes(b"bbb")
@@ -193,9 +220,14 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
     }
     assert found["evaluator"] == {
         "working_commit": "a" * 40,
-        "private_commit": git(private, "rev-parse", "HEAD"),
+        "private_commit": evaluator_commit,
         "case_set": "sel-v1",
     }
+    assert evaluator_commit != git(private, "rev-parse", "HEAD")
+    (private / "evaluator" / "full_eval.py").write_text("v2\n")
+    git(private, "commit", "-qam", "evaluator again")
+    moved = provenance(lab, private, sites / "test.yaml")["evaluator"]["private_commit"]
+    assert moved == git(private, "rev-parse", "HEAD") != evaluator_commit
     assert found["data_sha256"] == {
         str(data / "a.npy"): hashlib.sha256(b"aaa").hexdigest(),
         str(data / "sub" / "b.npy"): hashlib.sha256(b"bbb").hexdigest(),
@@ -203,6 +235,45 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
     assert hash_data([data / "a.npy"]) == {
         str(data / "a.npy"): hashlib.sha256(b"aaa").hexdigest()
     }
+
+
+def test_provenance_refuses_a_private_repository_without_an_evaluator_commit_from_phase_2(
+    tmp_path,
+):
+    """The hidden kinds are scored with the private ``evaluator/``: from phase 2 no commit of it is an error, at phase 1 it is ``None`` (D-185)."""
+    private, sites = tmp_path / "private", tmp_path / "sites"
+    for repo in (private, sites):
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "f").write_text(repo.name)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "x")
+    phase1 = Settings.model_validate(SUBMISSION_LAB)
+    phase2 = Settings.model_validate({**SUBMISSION_LAB, "lab": {**SUBMISSION_LAB["lab"], "phase": 2}})  # fmt: skip
+    assert provenance(phase1, private, sites / "test.yaml")["evaluator"]["private_commit"] is None  # fmt: skip
+    with pytest.raises(ValueError, match=r"private repository .*evaluator/ folder"):
+        provenance(phase2, private, sites / "test.yaml")
+    (private / "evaluator").mkdir()
+    (private / "evaluator" / "full_eval.py").write_text("v1\n")
+    git(private, "add", ".")
+    git(private, "commit", "-qm", "evaluator")
+    assert provenance(phase2, private, sites / "test.yaml")["evaluator"][
+        "private_commit"
+    ]
+    elsewhere = {
+        "project": {
+            **SUBMISSION_LAB["project"],
+            "private_evaluator": "methods/full_eval.py",
+        }
+    }
+    with pytest.raises(
+        ValueError, match="not below evaluator/"
+    ):  # only that folder is laid into a scoring
+        provenance(
+            Settings.model_validate({**phase2.model_dump(), **elsewhere}),
+            private,
+            sites / "test.yaml",
+        )
 
 
 def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
