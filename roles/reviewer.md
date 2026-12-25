@@ -20,7 +20,7 @@ may not message the author: your findings go into your review, which the author 
    finding "not finished".
 2. **Read the whole diff**: `git diff base..head` in `/work`, then every file it touches in full, then the tests
    that exist. If the author merged the owner's `main` into the range, `base..head` also shows what `main` brought in,
-   which is the owner's code and not the author's. Your assignment then has a `main_commit` (the newest commit of `main` in the range)
+   which is the owner's code and not the author's. Your assignment then has a `main_commit` (the newest state of `main` the range holds)
    and, when the merge has no conflict with `base`, a `diff_base` and the command that fetches it (`fetch_diff_base`).
    Run that command in `/work` (it only adds the commit to your clone; stay on your branch at the head) and read
    `git diff <diff_base> <head>` instead: it is the author's change alone. Judge the author's change only, and never fail

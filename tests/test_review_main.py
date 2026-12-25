@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
 from autoresearch.records import Approach
 
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
@@ -175,6 +176,55 @@ def test_no_diff_base_when_the_head_brings_nothing_from_main(rv):  # noqa: F811
     rv.checkers.review_of(approach(rv), [sha], START)
     detail = rv.assignment("reviewer-RV-001").detail
     assert "diff_base" not in detail and "main_commit" not in detail
+
+
+@pytest.mark.parametrize("how", ["--no-ff", "--ff-only"])
+def test_a_failed_commit_in_the_history_of_a_merge_into_main_stays_failed(rv, how):  # noqa: F811
+    """The owner merges (or fast-forwards to) a branch whose history holds a commit a review failed: that commit is not covered by ``main``."""
+    failed = rv.head
+    rv.scored(failed)
+    rv.checkers.review_of(approach(rv), [failed], START)
+    rv.review("fail")
+    git(rv.project, "checkout", "-q", "main")
+    git(
+        rv.project,
+        "merge",
+        "-q",
+        how,
+        *(["-m", "pull request"] if how == "--no-ff" else []),
+        "idea/1",
+    )
+    tip = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "checkout", "-q", "idea/1")
+    cov = rv.checkers.coverage(approach(rv))
+    assert failed in cov.failed and failed not in cov.covered
+    assert (tip in cov.covered and cov.covered[tip] is None) == (
+        how == "--no-ff"
+    )  # a merge commit is the owner's; a fast-forward is the failed commit itself
+    assert status(rv, failed) == "failed"
+
+
+def test_a_student_who_merges_a_failed_commit_that_main_holds_in_a_pull_requests_history_is_not_covered(
+    rv,  # noqa: F811
+):
+    failed = rv.head
+    rv.scored(failed)
+    rv.checkers.review_of(approach(rv), [failed], START)
+    rv.review("fail")
+    git(rv.project, "checkout", "-q", "main")
+    git(rv.project, "merge", "-q", "--no-ff", "-m", "pull request", "idea/1")
+    git(rv.project, "checkout", "-q", "-b", "other", rv.base)
+    other = commit_file(rv, "other.py", "x = 1\n", "other")
+    git(
+        rv.project, "push", "-q", rv.mirror, f"{other}:refs/heads/idea/other"
+    )  # a reviewer's clone needs the commit
+    cover(rv, other)
+    git(
+        rv.project, "merge", "-q", "--no-ff", "-m", "merge the failed commit", failed
+    )  # a clean merge, its second parent a commit of main's history
+    assert (
+        status(rv, git(rv.project, "rev-parse", "HEAD")) != "covered"
+    )  # the failed commit below it keeps it uncovered
 
 
 def changed(rv, a, b):  # noqa: F811

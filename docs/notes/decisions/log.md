@@ -3698,13 +3698,15 @@ acceptance run).** *What:* in the live run the owner's `main` moved (new evaluat
 into their branches, as the lab's refusal of a changed protected file tells them. Their rechecks had the range
 `failed_head..merge_commit`, whose diff held all of `main`'s change, and both reviewers failed them for "a change that touches the
 evaluation is never part of a passing review", though the students touched nothing there. Two changes. (1) `Checkers.coverage`
-treats every commit of `main` above the problem's baseline commit as covered by the baseline's pseudo-pass (`covered[c] = None`), is never in a
-failed range or failed tree, and covers a clean merge of `main` the way it covers an exempt change: a commit with two parents, the second a commit of
-`main`, whose tree equals the tree of `git merge-tree --write-tree` of the two (`clean_merge`), is covered with its first parent, still under the
-failed-ancestor test of D-135. A merge with a conflict or a hand edit, an octopus merge, and a merge of `main` as the first parent are not covered
+treats the first-parent chain of `main` above the problem's baseline commit (`git rev-list --first-parent`: the states the owner has had) as
+covered by the baseline's pseudo-pass (`covered[c] = None`), never failed and with trees that are never failed trees, except a chain commit that lies in the
+range of a failed review (a fast-forward of a failed branch) unless that review's `main_commit` says `main` brought it in, which the ordinary rules judge; the history of a merged pull request is not seeded, because
+it may hold a commit that a review failed, which must stay failed (a student could otherwise reset to it). Coverage also covers a clean merge of `main` the way it covers an exempt change: a commit with two parents, the second a commit of
+`main`, whose tree equals the tree of `git merge-tree --write-tree` of the two (`clean_merge`; the second parent may be anywhere in `main`'s history), is covered with its first parent, still under the
+failed-ancestor test of D-135 (so a failed commit in the history of `main` that nothing rechecked keeps such a merge uncovered, as it keeps any commit above it). A merge with a conflict or a hand edit, an octopus merge, and a merge of `main` as the first parent are not covered
 this way; a clean merge onto a failed head is not covered either, because its first parent is not (it needs its recheck). (2) When a review
-starts, `assign` finds `merge-base(head, main)`; if it is not an ancestor of the base, the range merges commits of `main`, and the assignment
-names it (`detail["main_commit"]`) and, unless `merge-tree` conflicts with the base, a `diff_base`: a commit of the tree of `merge-tree` of the
+starts, `assign` finds the newest commit of `main`'s first-parent chain that `head` holds; if it is not an ancestor of the base, the range merges commits of `main`, and the assignment
+names it (`detail["main_commit"]`; the chain, not `merge-base`, so that a commit of a merged pull request's history, which may be a failed one, is never taken for the owner's) and, unless `merge-tree` conflicts with the base, a `diff_base`: a commit of the tree of `merge-tree` of the
 base and that commit, made by `merge_commit` (the function the pull-request code already used for the pending branch, moved to
 `checkers.py` so there is one), published to the mirror as `refs/lab/review-base/<RV id>` (a `refs/lab` ref is not in an agent's clone, so the
 assignment view gives the `git fetch /lab/mirror.git ...` command). The reviewer's role tells it to judge `git diff diff_base head`; with a conflict it
