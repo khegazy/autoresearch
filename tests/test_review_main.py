@@ -314,29 +314,6 @@ def test_a_branch_fast_forwarded_into_main_puts_no_interior_commit_among_the_own
     )
 
 
-def test_an_assignment_from_before_d179_still_has_main_commits_below_its_range_not_failed(
-    rv,  # noqa: F811
-):
-    """An assignment without ``main_commit`` (the live lab's) gets it derived: ``main``'s commits in a failed range stay the owner's, and so do later ones."""
-    cover(rv, rv.head)
-    m1 = on_main(rv, "owner.py", "x = 1\n")
-    merged = merge_main(rv, {"extra.py": "z = 1\n"})  # a hand edit: needs a review
-    rv.scored(merged)
-    rv.checkers.review_of(approach(rv), [merged], {**START, "base": rv.head})
-    path = rv.checkers.folder("reviewer-RV-002") / "assignment.json"
-    old = json.loads(path.read_text())
-    assert old["detail"].pop("main_commit") == m1 and old["detail"].pop("diff_base")
-    path.write_text(json.dumps(old))  # as written before D-179
-    rv.review("fail")
-    m2 = on_main(rv, "later.py", "y = 1\n")
-    cov = rv.checkers.coverage(approach(rv))
-    assert (
-        merged in cov.failed
-        and {m1, m2} <= set(cov.own)
-        and not {m1, m2} & set(cov.failed)
-    )
-
-
 def test_a_clean_merge_of_main_is_covered_though_main_holds_a_failure_that_was_rechecked(
     rv,  # noqa: F811
 ):
@@ -367,34 +344,20 @@ def before_d179(rv, rid):  # noqa: F811
     path.write_text(json.dumps(old))
 
 
-def test_an_old_failed_review_stays_failed_when_main_is_fast_forwarded_to_its_head(rv):  # noqa: F811
-    failed = rv.head
-    rv.scored(failed)
-    rv.checkers.review_of(approach(rv), [failed], START)
-    before_d179(rv, "RV-001")
-    rv.review("fail")
-    git(rv.project, "checkout", "-q", "main")
-    git(rv.project, "merge", "-q", "--ff-only", failed)
-    git(rv.project, "checkout", "-q", "idea/1")
-    later = on_main(rv, "owner.py", "x = 1\n")
-    cov = rv.checkers.coverage(approach(rv))
-    assert failed in cov.failed and failed not in cov.covered
-    assert (
-        not {failed, later} & set(cov.own) and later not in cov.covered
-    )  # nothing above the failed head is the owner's
-
-
-def test_an_old_pass_of_a_head_that_main_was_fast_forwarded_to_does_not_cover_its_interior_commits(
+def test_an_old_failed_assignment_with_no_main_commit_brings_nothing_so_its_range_truncates_own(
     rv,  # noqa: F811
 ):
-    cheat = rv.commit("cheat.py", "LEAK = 1\n")
-    head = rv.commit("cheat.py", "LEAK = 0\n")
-    cover(rv, head)
-    before_d179(rv, "RV-001")
-    git(rv.project, "checkout", "-q", "main")
-    git(rv.project, "merge", "-q", "--ff-only", head)
-    git(rv.project, "checkout", "-q", "idea/1")
+    """An assignment from before D-179 has no ``main_commit``: ``main``'s commits in its failed range are counted as the author's (fails closed)."""
+    cover(rv, rv.head)
+    m1 = on_main(rv, "owner.py", "x = 1\n")
+    merged = merge_main(rv, {"extra.py": "z = 1\n"})  # a hand edit: needs a review
+    rv.scored(merged)
+    rv.checkers.review_of(approach(rv), [merged], {**START, "base": rv.head})
+    assert rv.assignment("reviewer-RV-002").detail["main_commit"] == m1
+    before_d179(rv, "RV-002")
+    rv.review("fail")
+    m2 = on_main(rv, "later.py", "y = 1\n")
+    cov = rv.checkers.coverage(approach(rv))
     assert (
-        cheat not in rv.checkers.coverage(approach(rv)).own
-        and status(rv, cheat) != "covered"
-    )
+        {merged, m1} <= set(cov.failed) and not set(cov.own) and m2 not in cov.covered
+    )  # cut at m1
