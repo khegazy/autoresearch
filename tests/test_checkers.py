@@ -637,7 +637,10 @@ def test_at_a_limit_the_lab_stops_the_session_and_writes_the_record_itself(make_
     (told,) = rig.events(
         "review.submitted"
     )  # the lab's review says plainly that it is not a failed one (D-186)
-    assert "does not count as a failed review" in told["summary"] and "fail" not in told["summary"].replace("failed review", "")  # fmt: skip
+    assert told["summary"].startswith(f"review {told['subject']} did not finish and is not a failed review (not finished: ") and "fail" not in told["summary"].replace("failed review", "")  # fmt: skip
+    assert (
+        len(told["summary"]) < 200
+    )  # the reason is not cut: the range is in ``data.target``, not the summary
     assert [e["data"]["agent"] for e in rig.events("investigation.submitted")] == [
         ["postdoc"]
     ]

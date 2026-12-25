@@ -15,6 +15,7 @@ import pytest
 from autoresearch.git_fetch import record_student_commits
 from autoresearch.lab_tools import Refusal
 from autoresearch.records import Approach, Report, Review, list_records
+from pydantic import ValidationError
 
 from helpers import GIT_IDENTITY, wait_for
 from test_checkers import (  # noqa: F401  (``make_rig`` is a fixture)
@@ -637,6 +638,11 @@ def test_a_not_finished_review_is_read_as_one_whether_the_lab_wrote_it_before_or
     assert (
         Review.model_validate(own).verdict == "fail"
     )  # only the lab's record counts as not finished
+    damaged = {**review.model_dump(), "verdict": "fail", "findings": {"x": 1}}
+    with pytest.raises(
+        ValidationError
+    ):  # a hand-damaged file is a validation error that readers skip, not a KeyError
+        Review.model_validate(damaged)
 
 
 def link_head(rv):  # noqa: F811

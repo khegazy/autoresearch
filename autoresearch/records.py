@@ -607,7 +607,7 @@ class Review(Record):
     @classmethod
     def _legacy_not_finished(cls, data: object) -> object:
         """Read a review the lab wrote before D-186 (verdict ``fail``, one finding "not finished") as ``not_finished``."""
-        if isinstance(data, dict) and data.get("verdict") == "fail" and data.get("originator") == "lab_manager" and (found := data.get("findings")) and isinstance(found[0], dict) and str(found[0].get("description")).startswith(NOT_FINISHED):  # fmt: skip
+        if isinstance(data, dict) and data.get("verdict") == "fail" and data.get("originator") == "lab_manager" and isinstance(found := data.get("findings"), list) and found and isinstance(found[0], dict) and str(found[0].get("description")).startswith(NOT_FINISHED):  # fmt: skip
             data = {**data, "verdict": "not_finished"}
         return data
 

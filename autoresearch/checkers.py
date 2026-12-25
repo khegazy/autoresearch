@@ -1498,11 +1498,11 @@ class Checkers:
             else ""
         )  # a pass may carry minor findings: they reach the author as news
         said = (
-            f"did not finish and does not count as a failed review ({record.findings[0].description})"
+            f"review {record.id} did not finish and is not a failed review ({record.findings[0].description})"
             if record.KIND == "review" and record.verdict == "not_finished"
-            else f"was submitted ({record.verdict}{note})"
-        )  # D-186: a review the lab ended at a limit or a stale head must not read as a failed one
-        seq = emit(self.sub.events, f"{record.KIND}.submitted", record.id, f"{record.KIND} {record.id} of {assignment.target} {said}", data={"agent": list(dict.fromkeys(w for w in who if w and w != "lab_manager")), "target": assignment.target})  # fmt: skip  # one event, addressed to each of them (``LabView.items``)
+            else f"{record.KIND} {record.id} of {assignment.target} was submitted ({record.verdict}{note})"
+        )  # D-186: a review the lab ended at a limit or a stale head must not read as a failed one; no range (it is ``data.target``), so its reason fits in the 200 characters of a summary
+        seq = emit(self.sub.events, f"{record.KIND}.submitted", record.id, said, data={"agent": list(dict.fromkeys(w for w in who if w and w != "lab_manager")), "target": assignment.target})  # fmt: skip  # one event, addressed to each of them (``LabView.items``)
         if record.KIND == "review" and self.order is not None:
             self.order.setdefault(
                 record.id, seq
@@ -1543,7 +1543,9 @@ class Checkers:
             record, body = find_record(sub.notebook, Review, review_id)
         except FileNotFoundError:
             raise ValueError(f"{review_id} has not been submitted yet: only a submitted review can be voided") from None  # fmt: skip
-        if record.verdict != "fail":
+        if (
+            record.verdict != "fail" and not record.voided
+        ):  # a voided legacy "not finished" review (read as not_finished) still lets a crashed void finish
             raise ValueError(f"{review_id} did not fail (its verdict is {record.verdict}): only a failed review can be voided; a not_finished one counts for nothing already")  # fmt: skip
         # what an earlier call that crashed after the record was written has done already
         marks = {
