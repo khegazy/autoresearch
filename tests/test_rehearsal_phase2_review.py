@@ -60,14 +60,13 @@ def test_the_scripted_program_prints_no_step_name_to_its_pane(tmp_path, capsys):
 def test_the_successor_of_a_scripted_slot_finds_the_slots_scenario_in_its_role_file():
     """D-147 keys ``lab_manager.scripted`` by slot so that the slot's successors stay scripted; the role file built by
     ``build_private_role_file`` is keyed by the id of the agent it was built for, and ``scenario_of`` (D-190) finds the scenario of the slot
-    for a later generation, marked as a successor, instead of raising ``KeyError`` or idling."""
+    for a later generation instead of raising ``KeyError`` or idling."""
     steps = [{"name": "a", "idle": True}]
-    assert agent.scenario_of({PLANTER: steps}, PLANTER) == (steps, False)
-    assert agent.scenario_of({PLANTER: steps}, "student3-g2") == (steps, True)
-    assert agent.scenario_of({PLANTER: steps}, "student4-g1") == (
-        [{"name": "quiet", "idle": True}],
-        False,
-    )
+    assert agent.scenario_of({PLANTER: steps}, PLANTER) == steps
+    assert agent.scenario_of({PLANTER: steps}, "student3-g2") == steps
+    assert agent.scenario_of({PLANTER: steps}, "student4-g1") == [
+        {"name": "quiet", "idle": True}
+    ]
 
 
 def test_build_private_role_file_refuses_the_repository_when_imported_through_a_symlink(

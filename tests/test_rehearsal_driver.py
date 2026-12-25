@@ -519,7 +519,15 @@ def test_a_half_built_instance_is_not_built_over(prepared):
     [
         s
         for s in rr.STAGES
-        if s not in ("prepare", "phase2", "lease", "live-prepare", "live-check")
+        if s
+        not in (
+            "prepare",
+            "phase2",
+            "lease",
+            "live-prepare",
+            "live-check",
+            "live-rebuild-role",
+        )
     ],
 )  # phase2 is a stage of a phase 2 instance: see its own test; the lease is not run by hand; the live stages refuse a dry run
 def test_dry_run_runs_no_command_for_any_stage(prepared, monkeypatch, capsys, stage):
@@ -2353,7 +2361,7 @@ def test_live_prepare_refuses_a_planter_folder_that_is_not_private_and_a_root_in
     "flag", [["--dry-run"], ["--probe"], ["--phase", "2"], ["--alert-private", "/x"]]
 )
 def test_live_stages_take_only_the_two_paths(live, flag):
-    for stage in ("live-prepare", "live-check"):
+    for stage in ("live-prepare", "live-check", "live-rebuild-role"):
         with pytest.raises(SystemExit) as stop:
             live.main(stage, *flag)
         assert stop.value.code == 2
@@ -3156,7 +3164,11 @@ def test_live_prepare_keeps_its_comparison_copy_under_root_and_removes_it(live):
     ]  # no temporary folder is left
 
 
-def test_a_replaced_planter_is_continued_by_its_successor_which_is_handed_the_journal_and_go_files_once(
+def gos(ctx, agent) -> list[str]:
+    return sorted(p.name for p in rr.folder_of(ctx, agent).glob("go_*"))
+
+
+def test_a_planter_replaced_inside_an_item_is_continued_by_a_successor_that_runs_the_whole_scenario_again(
     live, capsys
 ):
     rig, ctx = live.rig, live.ctx
@@ -3166,10 +3178,8 @@ def test_a_replaced_planter_is_continued_by_its_successor_which_is_handed_the_jo
         write_run(ctx, n, student)
     rig.journal(old, "start-done", problem="P-1")
     rig.journal(old, "OV-done")
-    rig.journal(old, "F1-begun", state="begun")
-    assert (
-        look(live, capsys)["planter"] == "PASS"
-    )  # OV is released into the first planter's folder
+    rig.journal(old, "F1-begun", state="begun")  # cut in the middle of the item F1
+    assert look(live, capsys)["planter"] == "PASS" and gos(ctx, old) == ["go_OV"]
     rig.agent_record(old, state="replaced")
     rig.agent_record(new)
     rig.event(
@@ -3179,36 +3189,39 @@ def test_a_replaced_planter_is_continued_by_its_successor_which_is_handed_the_jo
     assert (
         rows["planter"] == "PASS" and rows["F5 (b)"] == "PASS"
     )  # the successor is the planter now
+    assert ctx.planter == new and rr.done_steps(ctx, new) == {
+        "start-done",
+        "OV-done",
+    }  # what the predecessor passed stays passed
     assert not rr.folder_of(
         ctx, new
     ).exists()  # its program has not started: nothing is handed over yet
     rr.folder_of(ctx, new).mkdir(parents=True)
     capsys.readouterr()
     live.main("live-check")
+    assert f"handed to {new}: go_OV" in capsys.readouterr().out
+    assert (
+        gos(ctx, new) == ["go_F1", "go_OV"]
+    )  # OV copied (not held again), F1 released: OV is done in the predecessor's journal
+    assert not (
+        rr.folder_of(ctx, new) / rr.STEPS
+    ).exists()  # no journal is handed over: the successor starts at its first step
+    rig.journal(
+        new, "start-done", problem="P-2"
+    )  # its own run, from step one, finishes the item F1 that was cut
+    rig.journal(new, "OV-done")
+    rig.journal(new, "F1-done")
+    live.main("live-check")
     out = capsys.readouterr().out
     assert (
-        f"handed to {new}" in out
-        and f"run by {new}" in out
-        and "planter replaced" not in out
+        "handed" not in out
+        and gos(ctx, new) == ["go_F1", "go_F2", "go_OV"]
+        and gos(ctx, old) == ["go_OV"]
     )
-    lines = rr.journal(ctx, new)
-    assert [(e["step"], e["state"]) for e in lines] == [("handover", "done"), ("start-done", "done"), ("OV-done", "done"), ("F1-begun", "begun")]  # fmt: skip
-    assert all(e["inherited"] for e in lines) and rr.scope(ctx, new) == {
-        "problem": "P-1"
-    }
-    gos = lambda agent: sorted(p.name for p in rr.folder_of(ctx, agent).glob("go_*"))  # noqa: E731
-    assert gos(new) == ["go_F1", "go_OV"] and gos(old) == [
-        "go_OV"
-    ]  # OV was copied, F1 is released into the successor's folder
-    before = (rr.folder_of(ctx, new) / rr.STEPS).read_text()
-    rig.journal(new, "F1-done")  # the successor's own step
-    live.main("live-check")
-    assert "handed" not in capsys.readouterr().out and gos(new) == [
-        "go_F1",
-        "go_F2",
-        "go_OV",
-    ]
-    assert (rr.folder_of(ctx, new) / rr.STEPS).read_text().startswith(before)
+    assert rr.scope(ctx, new) == {"problem": "P-2"} and "F1-done" in rr.done_steps(
+        ctx, new
+    )
+    assert "F1-done" not in rr.done_steps(ctx, old)
     rig.agent_record(new, state="stopped", stop_reason="owner_stop")
     capsys.readouterr()
     with pytest.raises(SystemExit):
@@ -3219,34 +3232,106 @@ def test_a_replaced_planter_is_continued_by_its_successor_which_is_handed_the_jo
     )
 
 
-def test_a_second_replacement_is_handed_every_line_once_in_order(live):
+def test_a_second_replacement_reads_every_generation_and_is_handed_each_go_file_once(
+    live, capsys
+):
     rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
     first, second, third = (f"{slot}-g{n}" for n in (1, 2, 3))
     live.main("live-prepare")
     rig.journal(first, "a", problem="P-1")
+    rr.tell(ctx, first, "go_A", "go\n")
+    rr.tell(
+        ctx, first, "go_A.tmp.1.2", "half"
+    )  # a leftover of a crashed write is not a go file
+    rr.tell(ctx, first, "go_bad name", "x")  # nor is a name with a space
     rig.agent_record(first, state="replaced")
     rig.agent_record(second)
-    rr.folder_of(ctx, second).mkdir(parents=True)
-    live.main("live-check")
-    rig.journal(
-        second, "b", problem="P-2"
-    )  # the second one's own line, after the lines it inherited
+    rr.tell(ctx, second, "go_B", "go\n")
+    rig.journal(second, "b", problem="P-2")
     rig.agent_record(second, state="replaced")
     rig.agent_record(third)
     rr.folder_of(ctx, third).mkdir(parents=True)
+    capsys.readouterr()
     live.main("live-check")
-    assert [e["step"] for e in rr.journal(ctx, third)] == [
-        "handover",
-        "a",
-        "b",
-    ]  # "a" once: the second's copy of it is left out
-    assert rr.scope(ctx, third) == {"problem": "P-2"}
+    assert gos(ctx, third) == ["go_A", "go_B"]
+    assert [e["step"] for e in rr.journal(ctx, third)] == ["a", "b"] and rr.scope(
+        ctx, third
+    ) == {"problem": "P-2"}  # oldest first, the newest value last
+    assert [e["step"] for e in rr.journal(ctx, second)] == ["a", "b"] and [
+        e["step"] for e in rr.journal(ctx, first)
+    ] == ["a"]  # a generation reads itself and the older ones
     assert (
         rr.slot_of("student3") is None
         and rr.slot_of("student3-gx") is None
         and rr.slot_of(None) is None
     )
     assert rr.slot_of("student3-g12") == "student3"
+    capsys.readouterr()
+    live.main("live-check")
+    assert "handed" not in capsys.readouterr().out
+
+
+def test_the_driver_refuses_a_symbolic_link_in_an_agents_rehearsal_folder(
+    live, tmp_path
+):
+    rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
+    first, second = f"{slot}-g1", f"{slot}-g2"
+    live.main("live-prepare")
+    rig.agent_record(first, state="replaced")
+    rig.agent_record(second)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text('{"step": "x", "state": "done"}\n')
+    rr.folder_of(ctx, second).mkdir(parents=True)
+    (rr.folder_of(ctx, second) / rr.STEPS).symlink_to(elsewhere)  # read: the journal
+    with pytest.raises(rr.StageError, match="symbolic link"):
+        rr.journal(ctx, second)
+    (rr.folder_of(ctx, second) / rr.STEPS).unlink()
+    rr.tell(ctx, first, "go_A", "go\n")
+    (rr.folder_of(ctx, first) / "go_B").symlink_to(elsewhere)  # read: a go file to copy
+    with pytest.raises(rr.StageError, match="symbolic link"):
+        rr.hand_over(ctx)
+    (rr.folder_of(ctx, first) / "go_B").unlink()
+    (rr.folder_of(ctx, second) / "go_A").unlink()  # copied before the link was met
+    (rr.folder_of(ctx, second) / "go_A").symlink_to(
+        elsewhere
+    )  # write: where a go file would be put
+    with pytest.raises(rr.StageError, match="symbolic link"):
+        rr.hand_over(ctx)
+    (rr.folder_of(ctx, second) / "go_A").unlink()
+    folder = rr.folder_of(ctx, second)
+    moved = folder.with_name("moved")
+    folder.rename(moved)
+    folder.symlink_to(moved, target_is_directory=True)  # the folder itself
+    with pytest.raises(rr.StageError, match="symbolic link"):
+        rr.hand_over(ctx)
+    assert elsewhere.read_text() == '{"step": "x", "state": "done"}\n'
+
+
+def test_live_rebuild_role_rebuilds_only_the_role_file_and_leaves_the_baseline_and_items(
+    live, capsys
+):
+    live.main("live-prepare")
+    driver = live.ctx.root / "driver"
+    kept = {
+        name: (driver / name).read_bytes() for name in ("baseline.json", "items.json")
+    }
+    role = live.planter / "role.md"
+    fresh = role.read_bytes()
+    role.write_text("an old program\n")
+    live.rig.journal(
+        rr.PLANTER, "a-leftover-of-the-run"
+    )  # live-prepare would call it a gap
+    capsys.readouterr()
+    live.main("live-rebuild-role")
+    assert "live-rebuild-role ok" in capsys.readouterr().out
+    assert role.read_bytes() == fresh and stat.S_IMODE(role.stat().st_mode) == 0o600
+    assert {name: (driver / name).read_bytes() for name in kept} == kept
+    (driver / "baseline.json").unlink()
+    with pytest.raises(SystemExit) as stop:
+        live.main(
+            "live-rebuild-role"
+        )  # it needs the baseline: the key of the role file is its planter
+    assert stop.value.code == 2
 
 
 def test_a_stopped_agent_is_the_baselines_only_if_its_stop_time_is_unchanged_too(

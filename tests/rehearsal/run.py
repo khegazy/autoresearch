@@ -28,6 +28,7 @@ holds ``driver/items.json`` and ``driver/baseline.json``. ``live-prepare`` (:fun
 as an action for the lead and, with none, takes the baseline (:func:`take_baseline`: the lab's Phase 1 history, left out of every count of ``live-check``; run
 it last, with ``serve`` stopped, and again only with ``--force``); ``live-check`` (:func:`live_check`) releases at most one planter item and prints each row of :func:`phase2_rows`
 (the rows the ``phase2`` stage waits on) as PASS or PENDING, and each check of :func:`faults` as PASS or FAIL (exit 1). Nothing hidden is printed.
+``live-rebuild-role`` (:func:`live_rebuild_role`, same options) rebuilds only the planter's role file with the current program, without moving the baseline (the operator steps are in its docstring and D-190).
 
 Every external command goes through :func:`run`, which refuses anything not matched by :data:`ALLOWED`: destructive
 commands name one exact id or name (``scancel <id>`` of a job whose name starts with :data:`JOBS`, ``podman-hpc rm`` and
@@ -38,6 +39,7 @@ Paths on the command line must hold no spaces.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import itertools
 import json
@@ -141,7 +143,7 @@ RECORD_KINDS = (
 )  # the notebook records that the rows of ``phase2_rows`` read
 STUDENTS = CAST[1:3]  # the two students whose first trials start the planter's items
 PLANTER_SLOT = "student3"  # Phase 2's third student's slot, which may be scripted with a private scenario (D-147)
-PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the rehearsal's planter and the key of the scenario files. A successor of the slot runs the slot's scenario (``agent.scenario_of``) once :func:`hand_over` has given it its predecessors' journals and go files; the current agent is :attr:`Ctx.planter`. The live lab's first is :attr:`Ctx.first_planter`
+PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the rehearsal's planter and the key of the scenario files. A successor of the slot runs the slot's whole scenario again from its first step (``agent.scenario_of``, D-190), with a journal of its own, and :func:`hand_over` gives it its predecessors' go files; the current agent is :attr:`Ctx.planter`, and :func:`journal` reads every generation. The live lab's first is :attr:`Ctx.first_planter`
 AGENT_COMMAND = [
     "/usr/bin/python3",
     "-I",
@@ -463,31 +465,60 @@ def folder_of(ctx: Ctx, agent: str) -> Path:
     )
 
 
+def plain(path: Path) -> Path:
+    """Return ``path``, or raise :class:`StageError` if it is a symbolic link: an agent owns its home and could point a file of its ``~/.rehearsal`` that the driver reads or writes at another."""
+    if path.is_symlink():
+        raise StageError(
+            f"{path} is a symbolic link; the driver does not follow it (an agent made it): look at it, then remove it"
+        )
+    return path
+
+
 def tell(ctx: Ctx, agent: str, name: str, text: str) -> None:
     """Write file ``name`` into the agent's ``~/.rehearsal``, whole or not at all: the driver's message to a program (``agent.USAGE_REQUEST``, ``agent.GO``)."""
-    folder_of(ctx, agent).mkdir(parents=True, exist_ok=True)
-    write_durable(folder_of(ctx, agent) / name, text)
+    folder = plain(folder_of(ctx, agent))
+    folder.mkdir(parents=True, exist_ok=True)
+    write_durable(plain(folder / name), text)
 
 
 def journal(ctx: Ctx, agent: str) -> list[dict]:
-    """The lines of an agent's ``steps.jsonl``: ``{step, state, at, saved?}``, ``state`` being ``begun``, ``done`` or ``skipped``."""
-    return read_jsonl(folder_of(ctx, agent) / STEPS)
+    """The lines of an agent's ``steps.jsonl``: ``{step, state, at, saved?}``, ``state`` being ``begun``, ``done`` or ``skipped``.
+
+    For an agent of the planter's slot, the lines of every generation of the slot up to it, oldest first: a successor runs the scenario again from
+    its first step (D-190), so what a predecessor passed stays passed, what it left unfinished can pass by the successor, and the successor's
+    saved variables come last.
+    """
+    older = sorted(
+        (
+            a
+            for a in agents(ctx)
+            if slot_of(a) == PLANTER_SLOT == slot_of(agent)
+            and generation(a) < generation(agent)
+        ),
+        key=generation,
+    )
+    return [
+        e
+        for a in (*older, agent)
+        for e in read_jsonl(plain(plain(folder_of(ctx, a)) / STEPS))
+    ]
 
 
 def hand_over(ctx: Ctx) -> None:
-    """Give the planter's successor what its predecessors left, once: their go files, then their ``steps.jsonl`` lines marked ``inherited``, put before the successor's own (``agent.main`` waits for them; the lab gives a successor a new home, and nothing else carries the journal over).
+    """Copy the go files of the planter's predecessors into its successor's ``~/.rehearsal`` (those it does not have), so that an item they were released for is not held again: the successor runs the whole scenario again (D-190) and a go-read step waits for its file.
 
-    Only when :attr:`Ctx.planter` is not :attr:`Ctx.first_planter` and its program has started (its ``~/.rehearsal`` exists), and not again once its journal holds an inherited line.
-    A line that a predecessor itself inherited is left out (the older journal holds it), so a chain of replacements gives each line once, in order.
+    Only when :attr:`Ctx.planter` is not :attr:`Ctx.first_planter` and its program has started (its ``~/.rehearsal`` exists). Only files named ``go_<item>`` (no
+    temporary leftover) are copied, under an exclusive lock on ``<root>/driver/hand_over.lock`` (two ``live-check`` runs at once copy once). A journal is not copied: :func:`journal` reads every generation.
+
+    Raises
+    ------
+    StageError
+        If a folder or file it reads or writes is a symbolic link (:func:`plain`).
     """
     new = ctx.planter
-    folder, mine = folder_of(ctx, new), folder_of(ctx, new) / STEPS
-    if (
-        new == ctx.first_planter
-        or not folder.is_dir()
-        or any(e.get("inherited") for e in journal(ctx, new))
-    ):
+    if new == ctx.first_planter or not folder_of(ctx, new).is_dir():
         return
+    (ctx.root / "driver").mkdir(mode=0o700, parents=True, exist_ok=True)
     older = sorted(
         (
             a
@@ -496,26 +527,25 @@ def hand_over(ctx: Ctx) -> None:
         ),
         key=generation,
     )
-    for old in older:
-        for path in sorted(folder_of(ctx, old).glob(f"{GO}_*")):
-            if not (folder / path.name).exists():
-                tell(ctx, new, path.name, path.read_text())
-    lines = [
-        {"step": "handover", "state": "done", "at": utc_now()},
-        *(e for old in older for e in journal(ctx, old) if not e.get("inherited")),
-    ]
-    tell(
-        ctx,
-        new,
-        STEPS,
-        "".join(json.dumps({**e, "inherited": True}) + "\n" for e in lines)
-        + (mine.read_text() if mine.exists() else ""),
-    )
-    print(f"the journal and go files of {', '.join(older)} were handed to {new}")
+    copied = []
+    with (ctx.root / "driver" / "hand_over.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for old in older:
+            for path in sorted(plain(folder_of(ctx, old)).glob(f"{GO}_*")):
+                if (
+                    re.fullmatch(rf"{GO}_[A-Za-z0-9]+", path.name)
+                    and not plain(folder_of(ctx, new) / path.name).exists()
+                ):
+                    tell(ctx, new, path.name, plain(path).read_text())
+                    copied.append(path.name)
+    if copied:
+        print(
+            f"the go files of the earlier agents of the slot were handed to {new}: {', '.join(copied)}"
+        )
 
 
 def scope(ctx: Ctx, agent: str) -> dict:
-    """What an agent saved in its steps (its variables, as its program rebuilds them after a restart)."""
+    """What an agent saved in its steps (its variables, as its program rebuilds them after a restart; for the planter's slot, every generation's, the newest last: :func:`journal`)."""
     return {k: v for e in journal(ctx, agent) for k, v in e.get("saved", {}).items()}
 
 
@@ -1338,7 +1368,7 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
     ``memory headroom``: the free memory (read once, never waited for, only while a checker runs; 0.0 is a value) is below ``admission_min_free_gib``. In the live lab it is this node's, not necessarily the one ``serve`` runs on.
     ``planted_failures``: a ``planted.failed`` event of the journal that is not tolerated (:func:`planted_failures`).
     ``events journal``, ``decisions journal`` (live only): the file is not the one the baseline was taken from (the line with the baseline's last ``seq`` is missing or another: a restore or a rotation, :func:`line_hash`).
-    ``planter`` (live only): the current agent of the planter's slot (:attr:`Ctx.planter`: a replaced planter's successor runs the scenario on, :func:`hand_over`) is missing or cannot run (:func:`can_run`: paused, or stopped by the owner or a rule), so the scripted run cannot continue.
+    ``planter`` (live only): the current agent of the planter's slot (:attr:`Ctx.planter`: a replaced planter's successor runs the whole scenario again, :func:`hand_over`) is missing or cannot run (:func:`can_run`: paused, or stopped by the owner or a rule), so the scripted run cannot continue.
     In the live lab a check that crashes is a fault named by the exception's type only (its text may hold a path or a hidden run).
     """
 
@@ -1457,11 +1487,11 @@ def phase2(ctx: Ctx) -> None:
             raise StageError("; ".join(bad.values()))
 
     for n, item in enumerate(items):  # the planter's go files, one at a time
-        folder = folder_of(ctx, ctx.planter)
+        folder = plain(folder_of(ctx, ctx.planter))
         if ctx.dry_run or not (folder / f"go_{item}").exists():
             expect(ctx, f"go_{item} may be written: " + (f"{items[n - 1]} is done" if n else "both students submitted a trial"), lambda n=n: go_ready(ctx, items, n), MAX_WAIT_MIN[2])  # fmt: skip
             if not ctx.dry_run:
-                write_durable(folder / f"go_{item}", "go\n", 0o600)
+                write_durable(plain(folder / f"go_{item}"), "go\n", 0o600)
     stop("memory headroom")  # read once, here
     for what, ready in phase2_rows(ctx, items):
         if ready:
@@ -1566,10 +1596,37 @@ def live_prepare(ctx: Ctx) -> None:
     print(f"live-prepare ok: {role} (mode 600), {ctx.root / 'driver' / 'items.json'}; baseline written to {ctx.root / 'driver' / 'baseline.json'} (live-prepare again moves it: only with --force)")
 
 
+def live_rebuild_role(ctx: Ctx) -> None:
+    """Rebuild the planter's role file ``<private>/planter/role.md`` (mode 600) with the current program and scenario, keyed on :attr:`Ctx.first_planter`, and nothing else.
+
+    For a live lab whose ``live-prepare`` is done and whose planter program must change (D-190): ``live-prepare`` rewrites the file only with ``--force``, which moves the baseline
+    that ``live-check`` counts from. This stage never moves the baseline, writes no item order, and does not look for leftover files of the scripted run.
+    A role file is mounted when the agent's container starts, so what to do on the live lab, in this order:
+
+    1. Update the checkout that the driver and the role file are built from.
+    2. ``python tests/rehearsal/run.py live-rebuild-role --root <driver folder> --source <live private repository>``.
+    3. Restart the planter's current agent, so that its container mounts the new file: the owner's ``stop`` of that agent, then ``resume`` (or, if it is not running, ``resume``).
+       Its program runs the slot's scenario from the first step (:func:`agent.scenario_of`); the steps that a predecessor did stay counted by ``live-check`` (:func:`journal`).
+    4. ``live-check`` on its heartbeat: the first run after a replacement copies the predecessors' go files (:func:`hand_over`).
+
+    Raises
+    ------
+    StageError
+        If the scenario folder cannot be built into a role file (:func:`build_private_role_file`: outside the public repository, a scenario for the slot, its output folder mode 700).
+    """
+    folder, role = ctx.private / "planter", ctx.private / "planter" / "role.md"
+    try:
+        build_private_role_file(folder, role, PLANTER_SLOT, ctx.first_planter)
+        check_private(role)  # mode 600 in a mode-700 folder
+    except (ValueError, KeyError, OSError) as error:
+        raise StageError(f"the planter's role file cannot be built from {folder}: {error!r}") from error
+    print(f"live-rebuild-role ok: {role} (mode 600), keyed on {ctx.first_planter}; the baseline and the item order are unchanged. Restart the planter's current agent ({ctx.planter}) so that it mounts the new file")
+
+
 def live_check(ctx: Ctx) -> None:
     """One look at the live acceptance run (run it on a heartbeat of 20 to 30 minutes): release the next planter item if its time has come, print each row, exit 1 if one is definitely FAIL.
 
-    It first hands a successor of the planter the journals and go files of its predecessors (:func:`hand_over`; run it at least once after a replacement).
+    It first hands a successor of the planter the go files of its predecessors (:func:`hand_over`); the rows read every generation's journal (:func:`journal`).
     It waits for nothing, holds no lease, never pauses the lab and posts nothing. It counts only what the lab recorded after ``driver/baseline.json``
     (:func:`take_baseline`; :func:`main` refuses to run without it). At most one go file is written per call (the first of
     :func:`planter_items` once :func:`go_ready` says both student slots have a trial of their own, each later one once the
@@ -1585,15 +1642,15 @@ def live_check(ctx: Ctx) -> None:
     """
     try:
         hand_over(ctx)
-    except Exception as error:
-        print(f"hand over to the planter: PENDING ({type(error).__name__} copying the journal)")
-    items, folder = planter_items(ctx), folder_of(ctx, ctx.planter)
+    except OSError as error:  # a symbolic link is a StageError and ends the stage with its message
+        print(f"hand over to the planter: PENDING ({type(error).__name__} copying the go files)")
+    items, folder = planter_items(ctx), plain(folder_of(ctx, ctx.planter))
     print(f"lab.phase is {ctx.phase} (the acceptance run is at 2); the planter's slot is run by {ctx.planter}")
     for n, item in enumerate(items):
         if not (folder / f"go_{item}").exists():
             try:
                 if folder.is_dir() and go_ready(ctx, items, n):
-                    write_durable(folder / f"go_{item}", "go\n", 0o600)
+                    write_durable(plain(folder / f"go_{item}"), "go\n", 0o600)
                 print(f"go_{item}: " + ("released now" if (folder / f"go_{item}").exists() else "not yet" + ("" if folder.is_dir() else " (the planter has not started)")))
             except Exception as error:
                 print(f"go_{item}: PENDING ({type(error).__name__} reading the records)")
@@ -1839,6 +1896,7 @@ STAGES = {
     "phase2": phase2,
     "live-prepare": live_prepare,
     "live-check": live_check,
+    "live-rebuild-role": live_rebuild_role,
     "cleanup": cleanup,
     "lease": lease,
 }
@@ -1849,6 +1907,7 @@ NO_LEASE_STAGES = (
     "lease",
     "live-prepare",
     "live-check",
+    "live-rebuild-role",
 )  # these neither start the lease nor move its deadline, nor pause the lab on failure, nor resume it on a rerun (``start`` has no lab to pause yet)
 
 
@@ -1940,7 +1999,7 @@ def main(argv: list[str] | None = None) -> None:
         or args.alert_private
     ):
         parser.error(
-            "live-prepare and live-check take only --root (the lead's driver folder) and --source (the live lab's private repository)"
+            "live-prepare, live-check and live-rebuild-role take only --root (the lead's driver folder) and --source (the live lab's private repository)"
         )
     if args.force and args.stage != "live-prepare":
         parser.error("--force belongs to `live-prepare`")
@@ -1959,7 +2018,7 @@ def main(argv: list[str] | None = None) -> None:
                 refuse("lab.yaml is not a mapping")
         except (OSError, ValueError, yaml.YAMLError) as error:
             refuse(f"lab.yaml cannot be read ({type(error).__name__})")
-        if stage == "live-check":
+        if stage in ("live-check", "live-rebuild-role"):
             try:
                 ctx.baseline = marked(ctx, "baseline")
             except (OSError, ValueError) as error:

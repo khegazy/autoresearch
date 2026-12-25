@@ -355,7 +355,7 @@ class Chain2(Chain):
                 and (role := who.split("-")[0]) in CHECKERS
                 and role in scenario
             ):
-                self.add(who, agent.scenario_of(scenario, role)[0], role)
+                self.add(who, agent.scenario_of(scenario, role), role)
 
 
 @pytest.fixture
@@ -433,7 +433,7 @@ def play(chain, names, until, rounds=300):
     with standin_console(chain.lab) as folder:
         chain.standin_dir = folder
         for who in names:
-            chain.add(who, agent.scenario_of(scenario, who)[0], PHASE2[who]["role"])
+            chain.add(who, agent.scenario_of(scenario, who), PHASE2[who]["role"])
         try:
             chain.run(until, scenario, rounds)
         finally:
