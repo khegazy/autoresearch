@@ -185,6 +185,51 @@ def serve_to_step_5(lab) -> None:
         asyncio.run(lab_manager.serve(lab.private, sockets, after_step=after))
 
 
+def test_a_restart_registers_only_the_agents_that_will_run_and_deregisters_the_final_ones(
+    lab, tmp_path
+):
+    """D-192: a replaced student and a finished checker held a place of the server's 64 for ever; a restart gave a replaced student a new one."""
+    an_empty_lab(lab, tmp_path)
+
+    def serve_to(step: int) -> None:
+        def after(done: int) -> None:
+            if done == step:
+                raise Stop
+
+        sockets, _ = choose_sockets(None, lab.holder)
+        with pytest.raises(Stop):
+            asyncio.run(lab_manager.serve(lab.private, sockets, after_step=after))
+
+    folder = lab.scratch / "servers" / "thelab"
+
+    def registry() -> dict:
+        return json.loads((folder / "registry.json").read_text())
+
+    def registers() -> int:
+        return sum(r["path"].endswith("/agents/register") for r in read_jsonl(folder / "requests.jsonl"))  # fmt: skip
+
+    serve_to(9)
+    kept, backlog, lost = (records(lab)[a]["lab_api_agent_id"] for a in ("postdoc", "student1-g1", "student2-g1"))  # fmt: skip
+    for agent, reason in (("student1-g1", "replaced"), ("student2-g1", "replaced")):
+        file = lab.state / "agents" / agent / "resume.json"
+        file.write_text(json.dumps(json.loads(file.read_text()) | {"state": "replaced", "stop_reason": reason}))  # fmt: skip
+    finished = lab.state / "agents" / "skeptic-RP-001"
+    finished.mkdir()
+    (finished / "resume.json").write_text(json.dumps(records(lab)["postdoc"] | {"state": "stopped", "stop_reason": "submitted", "lab_api_agent_id": "agent-finished"}))  # fmt: skip
+    server_has = {
+        k: v for k, v in registry().items() if k != lost
+    }  # ``replace`` had deleted this one's registration
+    (folder / "registry.json").write_text(json.dumps(server_has | {"agent-finished": {"role": "skeptic", "pid": None, "host": None}}))  # fmt: skip
+    before = registers()
+    serve_to(9)
+    assert kept in registry() and not {backlog, lost, "agent-finished"} & set(
+        registry()
+    )
+    assert (
+        registers() == before
+    )  # nothing was registered again: no replaced student, no finished checker
+
+
 def test_a_start_fetches_a_pinned_commit_that_the_clone_lacks_and_origin_has(
     lab, tmp_path
 ):

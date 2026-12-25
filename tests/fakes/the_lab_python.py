@@ -8,8 +8,8 @@ appended to ``$HOME/requests.jsonl``. Imported, it offers :func:`route`, the rou
 function, which the in-process fake of ``tests/conftest.py`` shares.
 
 Routes: ``POST /api/v1/messages`` (answers 201 and keeps nothing; the request log has it),
-``POST /api/v1/agents/register`` (``resume_agent_id`` of an unknown id answers 404, as
-the real server does), ``GET`` and ``DELETE /api/v1/agents/<id>``, ``GET /openapi.json``,
+``POST /api/v1/agents/register`` (``resume_agent_id`` of an unknown id answers 404, and a registration
+past the cap 429, as the real server does), ``GET`` and ``DELETE /api/v1/agents/<id>``, ``GET /openapi.json``,
 ``PUT /api/v1/resources/<name>`` (answers the body). The
 real server and its patches are tested in ``tests/the_lab_api``; the registration route is
 checked against it in ``tests/test_sessions_real_server.py``.
@@ -26,8 +26,12 @@ import uuid
 from pathlib import Path
 
 
-def route(registry, method, path, body):
-    """Answer one request; return ``(status, result)``. ``registry`` is changed in place."""
+def route(registry, method, path, body, limit=64):
+    """Answer one request; return ``(status, result)``. ``registry`` is changed in place.
+
+    ``limit`` is the cap on registered agents (the real server's ``THE_LAB_MAX_AGENTS``, default 64): a registration past it, other
+    than the resumption of a registered id, answers 429.
+    """
     if path == "/openapi.json":
         return 200, {"openapi": "3.1.0", "paths": {}, "components": {}}
     if method == "PUT" and path.startswith(
@@ -39,6 +43,10 @@ def route(registry, method, path, body):
     known = path.removeprefix("/api/v1/agents/")
     if method == "POST" and path == "/api/v1/agents/register":
         wanted = body.get("resume_agent_id")
+        if len(registry) >= limit and wanted not in registry:
+            return 429, {
+                "detail": f"agent registration limit reached ({len(registry)}/{limit})"
+            }
         if wanted and wanted not in registry:
             return 404, {"detail": f"unknown past agent '{wanted}'"}
         agent = wanted or f"agent-{uuid.uuid4().hex[:8]}"
@@ -75,7 +83,7 @@ def main():
             if self.headers.get("Authorization") != f"Basic {login}":
                 status, result = 401, {"detail": "unauthorized"}
             else:
-                status, result = route(registry, self.command, self.path, body)
+                status, result = route(registry, self.command, self.path, body, int(os.environ.get("THE_LAB_MAX_AGENTS") or 64))  # fmt: skip
                 temporary = file.with_name(
                     f".registry.{os.getpid()}.{threading.get_ident()}.tmp"
                 )

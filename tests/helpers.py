@@ -392,6 +392,7 @@ class Lab:
     )
     registry: dict = field(default_factory=dict)
     requests: list = field(default_factory=list)
+    max_agents: int = 64  # the in-process fake's cap on registered agents (the real server's ``THE_LAB_MAX_AGENTS``); change it in a test
     image: str = "localhost/autoresearch-agent:test"
     podman_scratch: Path | None = None  # the real podman folder in site tests
 
@@ -475,7 +476,7 @@ class Lab:
             body = json.loads(request.content or b"{}")
             self.requests.append((request.method, request.url.path, body))
             status, result = server.route(
-                self.registry, request.method, request.url.path, body
+                self.registry, request.method, request.url.path, body, self.max_agents
             )
             return httpx.Response(status, json=result)
 

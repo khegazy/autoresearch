@@ -98,7 +98,6 @@ from autoresearch.records import (
     recover_notebook,
 )
 from autoresearch.sessions import (
-    CHECKER_DONE,
     CHECKER_ROLES,
     MIRROR_MOUNT,
     STALL_PAUSE_HOURS,
@@ -106,6 +105,7 @@ from autoresearch.sessions import (
     LabManagerConfig,
     Sessions,
     agent_reachable_paths,
+    is_over,
     pane_dead,
     role_of,
     run_tmux,
@@ -1008,8 +1008,13 @@ async def serve(
                     if not (home / item.name).exists():
                         item.rename(home / item.name)
                 staged.rmdir()
-        # Step 9: an agent the server lost is registered again.
-        for agent_id in list(records):
+        # Step 9: an agent that will run and that the server lost is registered again; one that is final (a replaced student, a finished checker; D-192)
+        # is deregistered instead, which clears the backlog of an older lab. Those go first, so their places are free for the registrations.
+        # One whose wind-down a crash interrupted still needs its registration for the question (``finish_wind_downs``); its last stop deregisters it.
+        final = [a for a, r in records.items() if is_over(r) and not sessions.wind_down_file(a).exists()]  # fmt: skip
+        for agent_id in final:
+            sessions.deregister(records[agent_id].lab_api_agent_id, best_effort=True)
+        for agent_id in [a for a in records if a not in final]:
             try:
                 sessions.ensure_registered(agent_id)
             except (httpx.HTTPError, KeyError, ValueError) as error:
@@ -1027,11 +1032,9 @@ async def serve(
         live = [
             sessions.proxy_agent(a)
             for a, r in records.items()
-            if r.state != "replaced"
-            and role_of(a) != "standin"  # no proxy socket
-            and not (
-                r.state == "stopped" and r.stop_reason in CHECKER_DONE
-            )  # a checker that is over has no socket (spec Sec. 5.5.1, item 4)
+            if not is_over(r)
+            and role_of(a)
+            != "standin"  # no proxy socket; a checker that is over has none either (spec Sec. 5.5.1, item 4)
         ]
         # A Proxy needs an agent; later agents need a proxy that can grow
         # (docs/notes/issues/replaced_student_has_no_proxy_socket.md).

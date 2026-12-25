@@ -194,6 +194,26 @@ def test_a_failed_start_loses_no_audit_and_the_next_step_repeats_it(rig, monkeyp
     assert skeptics(rig) == ["skeptic-RP-001"]
 
 
+def test_an_audit_the_server_cannot_register_tells_the_owner_once_and_is_cloned_at_the_head_of_the_retry(
+    rig, lab
+):
+    """D-192: the registry was full, no skeptic could start, and nothing said so; the retry's clone must not keep the first try's commit."""
+    a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs="other")
+    report(rig, [a, b], swept=["optim.lr"])
+    lab.max_agents = len(lab.registry)  # the server's cap is reached
+    rig.checkers.step(), rig.checkers.step(), rig.checkers.step()
+    assert skeptics(rig) == [] and owed(rig) == ["RP-001"]
+    [event] = rig.events("audit.start_failed")
+    assert event["subject"] == "RP-001" and event["data"] == {} and "429" in event["summary"]  # fmt: skip
+    assert rig.events("audit.refused") == []
+    git(rig.project, "commit", "-q", "--allow-empty", "-m", "later"), git(rig.project, "push", "-q", rig.p.root / "mirror.git", "HEAD:refs/heads/idea/1")  # fmt: skip  # the branch moves on while the audit waits
+    newer = git(rig.project, "rev-parse", "HEAD")
+    lab.max_agents = 64
+    rig.checkers.step(), rig.checkers.step()
+    assert skeptics(rig) == ["skeptic-RP-001"] and len(rig.events("audit.start_failed")) == 1  # fmt: skip
+    assert rig.checkers.assignment("skeptic-RP-001").detail["commit"] == newer == git(rig.p.root / "agents" / "skeptic-RP-001" / "clone", "rev-parse", "HEAD")  # fmt: skip
+
+
 def test_a_key_finding_starts_its_audit_through_the_one_call_package_e_uses(rig):
     a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs="other")
     finding = Finding(id="F-0001", originator="student1-g1", created_at=NOW, problems=["P-001"], claim="c", category="method_works", key=True, evidence_trial_ids=[a, b])  # fmt: skip
