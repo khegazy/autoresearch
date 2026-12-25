@@ -1459,9 +1459,15 @@ def live_prepare(ctx: Ctx) -> None:
     left = sorted({p.relative_to(ctx.lab) for pattern in (f"agents/{PLANTER_SLOT}-*/home/{FOLDER}/*", f"agents/*/home/{FOLDER}/{FAILED}", f"standin/home/{FOLDER}/{FAILED}") for p in ctx.lab.glob(pattern) if p.name in (STEPS, FAILED) or p.name.startswith(GO)})  # fmt: skip
     if left:  # a journal, go file or FAILED file of an earlier scripted run: the baseline cannot hide it from the rows (names, never content)
         gaps.append(f"{len(left)} leftover file(s) of an earlier scripted run, to remove: {', '.join(map(str, left))}")
+
+    def planter_not_replaced() -> None:  # a successor idles (``agent.scenario_of``), and live-check would FAIL "planter" for ever
+        if later := sorted(a for a in agents(ctx) if slot_of(a) == PLANTER_SLOT and a != PLANTER):
+            raise RuntimeError(f"the planter's slot already has a successor ({', '.join(later)}); the scripted run needs {PLANTER}")
+
+    attempt(planter_not_replaced)
     for gap in gaps:
         print(f"ACTION for the lead: {gap}")
-    print(f"lab.phase is {at('lab.phase')} (2 is expected, and only after the owner's word; `serve` is restarted after he raises it)")
+    print(f"lab.phase is {at('lab.phase')} (2 is expected, and only after the owner's word; `serve` is restarted after the owner raises it)")
     print(f"evaluation.overfit_gap is {at('evaluation.overfit_gap')}: the stand-in must set it from visible numbers before any candidate (phase2.md Section 6.1, item 4)")
     print("OV: type an \"Owner here\" message into the stand-in's terminal asking for two problems that ask, in different words, about the same component of the baseline (for example its learning-rate schedule), each for one student; neither names the known answer of the test problem (phase2.md Section 6.3)")  # fmt: skip
     if gaps:

@@ -3201,3 +3201,14 @@ def test_the_public_planter_notes_come_right_after_f5b_as_in_the_first_version_o
         f"{row}: not run with the public planter"
         for row in ("F3 (b)", "T1", "T2", "T3")
     ]
+
+
+def test_live_prepare_reports_a_planter_that_already_has_a_successor(live, capsys):
+    live.rig.agent_record("student3-g1", state="replaced")
+    live.rig.agent_record(
+        "student3-g2"
+    )  # left by an earlier attempt: it idles, so every live-check would FAIL
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "already has a successor (student3-g2)" in capsys.readouterr().out
+    assert not (live.ctx.root / "driver" / "baseline.json").exists()
