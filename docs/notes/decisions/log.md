@@ -3693,6 +3693,31 @@ finding; its lows added tests with the lab's real refusal text, two key findings
 the board, and a real student answers these the same way. *Reverse if:* the planter is to test the pre-flight
 itself; then its scenario must read the matches from the intent's answer.
 
+**D-180. The owner can void a failed code review that the lab failed (the lead, 25 Dec 2026; found by the Phase 2
+acceptance run).** *What:* `autoresearch void-review <private lab> RV-0003 --reason "<text>"` (also
+`python -m autoresearch.lab_manager void-review ...`). *Route:* like `pause`, `resume` and `replace`, it is a request to
+`control.sock` (`POST /control/void-review`, arguments `review` and `reason`), so `serve` stays the only writer of the
+notebook and `state/events.jsonl`. `serve` runs `Checkers.void_review` under the lab's lock (`call_locked`). With no `serve`
+running the command writes nothing and says "no lab manager runs"; a lab without code review refuses it. *Refused:* an
+unknown id, a review not yet submitted, a passed review, a review already voided, a reason that is blank, over 1000
+characters, starts a line like the lab's voice or names a hidden run, and a failed review whose recheck is still pending
+(see below). *Effect:* the review record stays as written and gets `voided: {by: owner, reason, at}`
+(`records.Voided`, a lab field). `Checkers.coverage` skips a voided review in the one place it lists reviews, so the review
+fails no commit or tree, needs no recheck, is not one of "two failed reviews end the approach" and is not the "one recheck"
+of its failure: a voided failed recheck leaves its failure open for a new recheck, and each review of a chain is voided
+on its own. The owner's action is the decision `review_voided` (by `owner`, target the review, with the reason); the
+author of the code and the postdoc are told with two `review.voided` events (journal only, `data.agent`, in
+`lab_view.ADDRESSED`, so each wakes). Nothing else the failure caused is undone: a report the postdoc returned or an
+approach it abandoned stays so. *Pending recheck:* a failed review whose recheck is not submitted yet cannot be voided. The
+recheck's range starts at the failed head, which a void leaves uncovered, so a pass of it would cover nothing (it is not
+sound, D-135); letting it run on would spend a reviewer on a result that counts for nothing. The owner voids after the
+recheck is submitted, and voids the recheck too if it failed through the lab. *Why:* in the live acceptance run four
+reviews failed through the lab (two because its copy of the project lacked the review-test runner, two because the
+range held the owner's own changes to `main`), and a failed review refuses batches until one recheck passes and ends the
+approach after two failures; the owner had no way to say the lab was at fault. *Reverse if:* the lab gets a real
+fix for both causes and a void is never needed (remove the command, the field and the event), or a void must also reopen
+an approach the postdoc ended (then it is a separate decision of the postdoc's).
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

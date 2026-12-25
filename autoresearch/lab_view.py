@@ -104,6 +104,7 @@ ADDRESSED = frozenset(
         "audit.refused",
         "audit.submitted",
         "review.submitted",
+        "review.voided",
         "investigation.submitted",
         "intent.notice",
         "citation.flagged",

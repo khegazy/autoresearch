@@ -567,6 +567,14 @@ class ReviewFinding(Strict):
     test: str
 
 
+class Voided(Strict):
+    """The owner's mark on a review that failed through a fault of the lab, not of the code (D-180): ``by`` is ``owner``, ``at`` the time."""
+
+    by: Literal["owner"]
+    reason: Prose = Field(max_length=1000)
+    at: Time
+
+
 class Review(Record):
     """Review record (Plan L944-949)."""
 
@@ -589,6 +597,9 @@ class Review(Record):
     recheck_of: list[ident("RV")] = own(
         "L", []
     )  # the failed reviews this one rechecks (S1: every unresolved failure below its head)
+    voided: Voided | None = own(
+        "L", None
+    )  # set by the owner's ``void-review`` (D-180): the review stays as written but counts for nothing (:meth:`Checkers.coverage`)
 
 
 class Investigation(Record):
@@ -1257,6 +1268,7 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "alert_cleared": _HUMAN | {"postdoc"},
     "acceptance": {"lab_manager"},
     "takeover": {"owner"},
+    "review_voided": {"owner"},
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
 }
@@ -1277,7 +1289,7 @@ class Decision(Strict):
         "approval", "mark", "direction_decision", "method_disagreement",
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
-        "config_reload", "capability_rejected", "takeover", "reference_change",
+        "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[

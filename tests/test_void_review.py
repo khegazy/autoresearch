@@ -1,0 +1,201 @@
+"""The owner's ``void-review`` (D-180; interface spec Sec. 5.5.3, "Voiding"). Research-grade.
+
+The rig is that of ``test_review`` (real git repositories, the real ``Sessions`` over fakes, a reviewer played through its own tools);
+``batch`` and ``refused`` are those of ``test_review_early``. The command reaches ``Checkers.void_review`` through ``Control.command``, as
+``serve`` wires it (under the lab's lock, ``lab_manager.call_locked``); a test lab of phase 1 refuses it.
+"""
+
+# ruff: noqa: F811
+from __future__ import annotations
+
+import pytest
+from autoresearch import lab_manager
+from autoresearch.control import Control, UsageConfig
+from autoresearch.lab_view import ADDRESSED
+from autoresearch.records import Approach, Review, find_record, read_decisions
+
+from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
+from test_review import rv  # noqa: F401  (``rv`` is a fixture)
+from test_review_early import batch, refused
+
+REASON = "the lab's copy of the project lacked the review-test runner"
+
+
+@pytest.fixture
+def void(rv):
+    """``void(review_id, reason=REASON)``: the owner's command as ``Control.command`` runs it (``{"ok", "reason"}``)."""
+    control = Control(rv.sessions, rv.sub.events, UsageConfig(), lambda a: None, lambda by: "", lambda: {}, rv.sessions.sockets, void_review=rv.checkers.void_review)  # fmt: skip
+    return lambda review, reason=REASON: control.command(
+        "void-review", {"review": review, "reason": reason}
+    )
+
+
+def coverage(rv):
+    return rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
+
+
+# ------------------------------------------------------------------------------------ refusals
+
+
+def test_the_command_refuses_an_unknown_an_unsubmitted_a_passed_and_a_voided_review(
+    rv, void
+):
+    assert "not a review of this lab" in void("RV-009")["reason"]
+    assert "not a review of this lab" in void("../RV-001")["reason"]
+    rv.nominate(rv.head)  # RV-001 starts and is pending
+    pending = void("RV-001")
+    assert not pending["ok"] and "not been submitted yet" in pending["reason"], pending
+    rv.review("pass")
+    passed = void("RV-001")
+    assert not passed["ok"] and "passed" in passed["reason"], passed
+    assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is None
+    cut = rv.commit("a.py", "a = 1\n")
+    batch(rv, cut)
+    rv.review("fail")  # RV-002
+    assert void("RV-002")["ok"]
+    again = void("RV-002")
+    assert not again["ok"] and "voided already" in again["reason"], again
+    assert (
+        len([e for e in rv.events("review.voided")]) == 2
+    )  # told once: the author and the postdoc
+
+
+def test_the_reason_must_say_something_and_may_not_name_a_hidden_run(rv, void):
+    rv.nominate(rv.head)
+    rv.review("fail")
+    for reason, text in (
+        ("   ", "reason"),
+        ("[lab] it was fine", "reason"),
+        ("see run H-000123", "hidden run"),
+        ("x" * 1001, "reason"),
+    ):
+        got = void("RV-001", reason)
+        assert not got["ok"] and text in got["reason"], got
+    assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is None
+    assert rv.events("review.voided") == [] and read_decisions(rv.sub.decisions.path)[-1].kind != "review_voided"  # nothing was written  # fmt: skip
+
+
+def test_a_failed_review_with_a_recheck_still_pending_is_refused_until_the_recheck_is_submitted(
+    rv, void
+):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001
+    assert (
+        rv.nominate(rv.commit("fix"))["code"] == "unreviewed"
+    )  # RV-002, its recheck, pending
+    got = void("RV-001")
+    assert (
+        not got["ok"]
+        and "RV-002" in got["reason"]
+        and "not submitted yet" in got["reason"]
+    ), got
+    rv.review(
+        "pass"
+    )  # the recheck passes: nothing blocks the void (not needed, but allowed)
+    assert void("RV-001")["ok"]
+
+
+def test_a_lab_without_code_review_and_a_lab_that_is_not_running_refuse_the_command(
+    rv, tmp_path
+):
+    bare = Control(rv.sessions, rv.sub.events, UsageConfig(), lambda a: None, lambda by: "", lambda: {}, rv.sessions.sockets)  # fmt: skip
+    got = bare.command("void-review", {"review": "RV-001", "reason": REASON})
+    assert not got["ok"] and "no code review" in got["reason"], got
+    for args in (
+        {"review": "RV-001"},
+        {"review": 1, "reason": "r"},
+        {"review": "RV-001", "reason": "r", "agent": "postdoc"},
+    ):
+        assert not bare.command("void-review", args)["ok"]
+    with pytest.raises(
+        SystemExit
+    ) as error:  # no ``serve`` runs: the command writes nothing itself and says so
+        lab_manager.main(["void-review", str(tmp_path), "RV-001", "--reason", REASON])
+    assert "no lab manager runs" in str(error.value.code)
+
+
+# ------------------------------------------------------------------------------------ the effect
+
+
+def test_a_voided_failure_no_longer_refuses_a_batch_and_coverage_lists_no_such_review(
+    rv, void
+):
+    bad = rv.commit("a.py", "a = 1\n")
+    batch(rv, bad)
+    rv.review("fail")  # RV-001, which the lab, not the code, failed
+    assert refused(rv, bad, seeds=[1]).code == "review_failed"
+    assert bad in coverage(rv).failed and "RV-001" in coverage(rv).unresolved
+    assert void("RV-001")["ok"]
+    cov = coverage(rv)
+    assert not cov.failed and not cov.failed_trees and not cov.unresolved and not cov.overlap and not cov.rechecks  # fmt: skip
+    assert batch(rv, bad, seeds=[1])["trials"] and rv.pending() == [
+        "reviewer-RV-002"
+    ]  # a fresh early review of the same code
+    rv.review("pass")
+    assert batch(rv, bad, seeds=[2])["trials"] and bad in coverage(rv).covered
+
+
+def test_a_voided_failure_does_not_count_toward_two_failed_reviews_that_end_the_approach(
+    rv, void
+):
+    bad = rv.commit("a.py", "a = 1\n")
+    batch(rv, bad)
+    rv.review("fail")  # RV-001
+    assert void("RV-001")["ok"]
+    git(rv.project, "reset", "-q", "--hard", rv.base)
+    second = rv.commit("a.py", "a = 2\n")
+    batch(rv, second)
+    rv.review("fail")  # RV-002: one failed review that counts
+    git(rv.project, "reset", "-q", "--hard", rv.base)
+    third = rv.commit("a.py", "a = 3\n")
+    assert batch(rv, third)["trials"] and rv.pending() == ["reviewer-RV-003"]  # without the void: "after two failed reviews the approach has ended"  # fmt: skip
+    rv.review("fail")
+    git(rv.project, "reset", "-q", "--hard", rv.base)
+    error = refused(rv, rv.commit("a.py", "a = 4\n"))
+    assert (
+        error.code == "review_failed"
+        and "RV-002" in error.reason
+        and "RV-003" in error.reason
+    ), error  # two that count end it
+
+
+def test_a_voided_failed_recheck_leaves_its_failure_open_for_a_new_recheck(rv, void):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001
+    rv.nominate(rv.commit("fix"))
+    rv.review("fail")  # RV-002, its one recheck, also failed (the lab's fault)
+    assert (
+        rv.nominate(rv.commit("fix again"))["code"] == "review_failed"
+    )  # the chain is dead
+    assert void("RV-002")["ok"]
+    fix = rv.commit("fix thrice")
+    assert (
+        rv.nominate(fix)["code"] == "unreviewed"
+    )  # RV-001 is open for its one recheck again
+    again = rv.assignment("reviewer-RV-003")
+    assert (
+        again.detail["recheck_of"] == ["RV-001"] and again.target == f"{rv.head}..{fix}"
+    )
+    rv.review("pass")
+    assert fix in coverage(rv).covered and not coverage(rv).unresolved
+
+
+def test_the_record_stays_as_written_with_the_owners_mark_the_decision_is_logged_and_the_author_and_postdoc_are_told(
+    rv, void
+):
+    rv.nominate(rv.head)
+    rv.review("fail")
+    before, body = find_record(rv.p.notebook, Review, "RV-001")
+    answer = void("RV-001")
+    assert answer["ok"] and "student1-g1" in answer["reason"], answer
+    after, new_body = find_record(rv.p.notebook, Review, "RV-001")
+    assert new_body == body and after.model_dump(
+        exclude={"voided"}
+    ) == before.model_dump(exclude={"voided"})
+    assert (after.voided.by, after.voided.reason) == ("owner", REASON) and after.voided.at.endswith("Z")  # fmt: skip
+    entry = read_decisions(rv.sub.decisions.path)[-1]
+    assert (entry.kind, entry.by, entry.target, entry.reason) == ("review_voided", "owner", "RV-001", REASON)  # fmt: skip
+    told = rv.events("review.voided")
+    assert [e["data"]["agent"] for e in told] == ["student1-g1", "postdoc"]
+    assert all(e["subject"] == "RV-001" and "voided" in e["summary"] and e["data"]["approach"] == "A-001" and e["data"]["reason"] == REASON for e in told)  # fmt: skip
+    assert "no longer blocks A-001" in told[0]["summary"] and REASON[:20] in told[0]["summary"] and "review.voided" in ADDRESSED  # the hook delivers it, and it wakes its addressee  # fmt: skip
