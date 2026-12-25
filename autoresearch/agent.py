@@ -57,16 +57,14 @@ READ_DIRS = ["/lab"]
 # changes another agent's state. ``tests/test_roles.py`` fails if a tool of the code is in neither list, so a new tool is classified
 # when it is added. A refused call of a tool in ``LAB_ACT_TOOLS`` goes to the postdoc as a ``blocked`` request (D-106, D-108).
 LAB_READ_RECORD_TOOLS = frozenset({
-    "lab_state", "wound_down", "get_trial", "leaderboard", "read_rules", "write_approach_note", "amend_approach", "write_handoff",
-    "request_postdoc", "reply_request", "submit_report", "post_checkpoint", "post_idea_note", "comment_idea_note", "similar_idea_notes",
+    "lab_state", "wound_down", "get_trial", "leaderboard", "read_rules", "write_approach_note", "amend_approach", "request_postdoc", "submit_report", "post_checkpoint", "post_idea_note", "comment_idea_note", "similar_idea_notes",
     "ask_professor", "write_digest_commentary", "post_intent", "answer_preflight", "preflight", "acknowledge_summary", "post_finding",
-    "read_held_finding", "respond_key_finding", "ask_finding_author", "answer_finding_question", "report_fault", "what_if",
-    "write_audit", "submit_review", "submit_investigation", "library_add", "library_verify", "add_evidence_card", "library_search",
+    "read_held_finding", "respond_key_finding", "ask_finding_author", "answer_finding_question", "report_fault", "library_add", "library_verify", "add_evidence_card", "library_search",
 })  # fmt: skip
 LAB_ACT_TOOLS = frozenset({
     "submit_trial", "cancel_trial", "nominate_candidate", "agree_approach", "set_idea_note_status", "record_verdict", "raise_alert",
     "clear_alert", "allocate_budget", "extend_pool", "write_problem_statement", "promote_finding", "set_finding_status",
-    "request_study", "propose_change", "submit_checker_trial", "request_review", "open_pull_request",
+    "request_study", "propose_change", "submit_checker_trial", "request_review", "open_pull_request", "reply_request", "write_handoff", "what_if", "write_audit", "submit_review", "submit_investigation",
 })  # fmt: skip
 WORK_DIR = "/work"
 SOCKET_DIR = "/run/lab/sock"
