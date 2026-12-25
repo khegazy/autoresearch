@@ -43,6 +43,16 @@ from helpers import (
     write_fake,
 )
 
+# Git runs ``git maintenance run --auto`` detached after a commit, merge or fetch (git-config(1): ``maintenance.auto``,
+# ``maintenance.autoDetach``). The detached child is an orphan that this worker, a child subreaper, adopts, and each one
+# became a zombie: one per commit, hundreds within one long test. Tests need no maintenance, so it is off for every git
+# a test starts that inherits this environment.
+os.environ.update(
+    GIT_CONFIG_COUNT="1",
+    GIT_CONFIG_KEY_0="maintenance.auto",
+    GIT_CONFIG_VALUE_0="false",
+)
+
 INFRASTRUCTURE = re.compile(
     r"multiprocessing\.(resource_tracker|forkserver)"
 )  # Python's helpers of this worker, not a test's
