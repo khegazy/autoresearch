@@ -3671,6 +3671,13 @@ rule), and the `planter` fault fires when the baseline's planter is missing or c
 and 3 low findings, all fixed. *Reverse if:* the scripted program comes to key its scenario on the slot, so that a successor continues it;
 then the baseline need not name the agent.
 
+**D-174. `live-prepare` accepts a planter stopped by the owner (the lead, 25 Dec 2026).** *What:* D-173 made a planter
+that the lab will not run a gap, with the rule of `Sessions.resume_all`. But the procedure stops every agent
+(`lab_manager stop`, reason `owner_stop`) and `serve` before `live-prepare`, and resumes them all after `start`, so the
+first use of D-173 on the live lab refused the planter it had just stopped. A planter `stopped` as `owner_stop` is now
+accepted; one that is then not resumed is the `planter` fault of `live-check` (D-173). *Reverse if:* the procedure stops
+`serve` alone and leaves the agents' records as they are.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
