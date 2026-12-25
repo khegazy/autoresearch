@@ -33,7 +33,7 @@ or ``{"has": x}``, ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable t
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
 variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177) fills a refused pre-flight answer.
 
-Where it is, after a restart (nudge, revive, replacement): ``~/.rehearsal/steps.jsonl`` (:data:`STEPS`), in the agent's
+Where it is, after a restart (nudge, revive; a replaced student's successor has a new home and a journal of its own, :func:`scenario_of`): ``~/.rehearsal/steps.jsonl`` (:data:`STEPS`), in the agent's
 own home, which survives its container. It holds one line when a step that changes state begins and one when any step
 ends, with the variables it saved; the lab's own state decides every wait. A state-changing step that began and
 did not end is not repeated: its effect is unknown, so the agent fails. A mismatch writes ``~/.rehearsal/FAILED``
@@ -207,14 +207,17 @@ class Context:
 
 
 def scenario_of(scenarios: dict, agent: str) -> list[dict]:
-    """Return the steps of ``agent``: its own entry, else its role's (the id up to the first ``-``: ``skeptic``, ``reviewer``, ``investigator``).
+    """Return the steps of ``agent``: its own entry, else its role's or slot's (the id up to the first ``-``: ``skeptic``, ``reviewer``, ``studentN``), else the entry of another generation of its slot.
 
-    An agent with neither (the successor of a scripted slot, the second agent of a slot) idles quietly: it makes no call and prints nothing, and
-    nothing of the slot's steps is run twice.
+    The last is the successor of a scripted slot (``studentN-g3`` after ``studentN-g2``, D-190): the lab gives it a new home and clone, so it runs the slot's
+    whole scenario from its first step as a fresh agent, with a journal of its own. The driver copies the go files of the predecessors into its home
+    (``run.hand_over``), so items they were released for are not held again. An agent with no entry at all idles quietly: it makes no call and prints nothing.
     """
+    slot = agent.split("-")[0]
     return (
         scenarios.get(agent)
-        or scenarios.get(agent.split("-")[0])
+        or scenarios.get(slot)
+        or next((v for k, v in scenarios.items() if k.split("-")[0] == slot), None)
         or [{"name": "quiet", "idle": True}]
     )
 

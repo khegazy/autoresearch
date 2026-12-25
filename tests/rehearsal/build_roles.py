@@ -7,6 +7,8 @@ is always a valid Python literal, so JSON's ``true``, ``false`` and ``null`` nee
 """
 
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from autoresearch.lab_manager import PUBLIC_REPO
@@ -93,7 +95,7 @@ def build_role_files(
 def build_private_role_file(
     folder: Path, out: Path, slot: str | None = None, agent: str | None = None
 ) -> Path:
-    """Write ``out``, a role file with the scenarios of the private ``folder``, for ``lab_manager.scripted`` (mode 600, in a mode-700 folder).
+    """Write ``out``, a role file with the scenarios of the private ``folder``, for ``lab_manager.scripted`` (mode 600, in a mode-700 folder), replaced whole: an atomic ``os.replace`` of a temporary file in the same folder.
 
     The folder holds what no agent or the stand-in may read (the planter's scenario), so it must lie outside the public repository, and the
     file is made where only the owner reads it. The lab mounts it into the container of that slot alone, so each slot gets a file of its own
@@ -123,8 +125,15 @@ def build_private_role_file(
     if out.parent.exists() and out.parent.stat().st_mode & 0o777 != 0o700:
         raise ValueError(f"{out.parent} exists and is not mode 700; it is not changed: give an output folder of its own")  # fmt: skip
     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    out.unlink(missing_ok=True)
-    out.touch(mode=0o600)
     # The private planter tests the lab's guards, not its pre-flight: its pre-flight answers are filled in from the live notebook (``owed``, D-177).
-    out.write_text(role_source({a: [{**step, "owed": True} if step.get("tool") == "answer_preflight" else step for step in s["steps"]] for a, s in scenarios.items()}))  # fmt: skip
+    text = role_source({a: [{**step, "owed": True} if step.get("tool") == "answer_preflight" else step for step in s["steps"]] for a, s in scenarios.items()})  # fmt: skip
+    # A running agent's container mounts ``out``: it is replaced whole (a temporary file of mode 600 in the same folder, then ``os.replace``), never half written.
+    descriptor, temporary = tempfile.mkstemp(dir=out.parent, prefix=f"{out.name}.tmp.")
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(text)
+        os.replace(temporary, out)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     return out

@@ -431,6 +431,42 @@ def test_a_state_changing_step_that_began_and_did_not_finish_is_not_repeated_and
     assert log3 == []
 
 
+def test_a_successor_runs_its_slots_whole_scenario_from_the_first_step_with_a_journal_of_its_own(
+    tmp_path,
+):
+    """D-190: the scenario of the slot is found for a later generation; its program starts at step one, whatever a predecessor did (it has no journal of it)."""
+    steps = [
+        {
+            "name": "alloc",
+            "tool": "lab_state",
+            "save": {"problem": "problems.-1.problem"},
+        },
+        {
+            "name": "propose",
+            "tool": "write_approach_note",
+            "args": {"problem": "${problem}"},
+            "save": {"approach": "approach"},
+        },
+        {"name": "go", "tool": "submit_trial", "args": {"approach": "${approach}"}},
+    ]
+    scenarios = {"student5-g2": steps, "skeptic": [{"name": "s"}]}
+    assert agent.scenario_of(scenarios, "student5-g2") == steps
+    assert (
+        agent.scenario_of(scenarios, "student5-g3") == steps
+    )  # the successor of the slot
+    assert agent.scenario_of(scenarios, "skeptic-F-001") == [{"name": "s"}]
+    assert agent.scenario_of(scenarios, "student6-g1") == [
+        {"name": "quiet", "idle": True}
+    ]
+    answers = {**QUIET, "lab_state": {"ok": True, "problems": [{"problem": "P-NEW"}]}, "write_approach_note": {"ok": True, "approach": "A-NEW"}, "submit_trial": {"ok": True}}  # fmt: skip
+    ctx, log = fake_context(tmp_path, answers)
+    with pytest.raises(Killed):
+        agent.main(ctx, agent.scenario_of(scenarios, "student5-g3"))
+    calls = [(name, body) for name, body in log if not name.startswith("hook:") and name != "messages"]  # fmt: skip
+    assert calls == [("lab_state", {}), ("write_approach_note", {"problem": "P-NEW"}), ("submit_trial", {"approach": "A-NEW"})]  # fmt: skip
+    assert ("hook:session_start", None) not in log  # a first start, not a restart
+
+
 def test_the_idle_step_makes_no_call_after_the_stop_hook_and_the_restart_reads_the_nudge_in_the_catch_up(
     tmp_path,
 ):
