@@ -1088,19 +1088,21 @@ def test_a_planted_run_lost_by_the_lab_is_a_lab_fault_and_not_a_wrong_answer(tmp
     )  # told once, also after a restart
 
 
-def test_the_planted_check_reads_the_score_record_of_the_current_evaluator_and_no_other(
+def test_the_planted_check_reads_the_latest_score_record_of_the_run_whatever_evaluator_version_names_it(
     tmp_path,
 ):
     lab = make_p2(tmp_path)
     lab.sub.step()
     for t in by_kind(
         lab, "planted"
-    ):  # a record of an older evaluator, with a bad score, that sorts first
+    ):  # an older record, of another evaluator version, with a bad score, that sorts first
         stale = lab.sub.state_dir / "runs" / t / "scores"
         stale.mkdir(parents=True)
         (stale / f"{'0' * 40}-{'0' * 40}.json").write_text(
             json.dumps(
                 {
+                    "status": "ok",
+                    "scored_at": "2000-01-01T00:00:00Z",
                     "cases": {
                         c: {
                             "rel_l2": 0.5
@@ -1108,7 +1110,7 @@ def test_the_planted_check_reads_the_score_record_of_the_current_evaluator_and_n
                             else 0.0
                         }
                         for c in CASES
-                    }
+                    },
                 }
             )
         )

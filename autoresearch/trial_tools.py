@@ -149,25 +149,15 @@ class TrialTools:
     def score(self, trial: str, raw: bool = False) -> dict[str, Any] | None:
         """Return the score record of a trial that an agent may see, or ``None``.
 
-        The record of the latest evaluator version, preferring an ``ok`` or ``invalid`` one to a
-        ``failed`` one (a ``failed`` record never replaces them, D-028). It passes
+        The record of :meth:`Submission.score_record` (the latest, preferring an ``ok`` or ``invalid`` one to a
+        ``failed`` one, D-028). It passes
         :func:`autoresearch.scoring.agent_view`, so a hidden run's record never comes out. With
         ``raw`` (the lab's own acceptance test only; no tool passes it) the record is returned as it is.
         """
-        run = self.sub.runs.get(trial)
-        found = []
-        for path in sorted(
-            (self.sub.state_dir / "runs" / trial / "scores").glob("*.json")
-        ):
-            if run is not None and (
-                record := json.loads(path.read_text())
-                if raw
-                else agent_view(run.kind, json.loads(path.read_text()))
-            ):
-                found.append(record)
-        return max(
-            found, key=lambda r: (r["status"] != "failed", r["scored_at"]), default=None
-        )
+        run, record = self.sub.runs.get(trial), self.sub.score_record(trial)
+        if run is None or record is None:
+            return None
+        return record if raw else agent_view(run.kind, record)
 
     def working_mean(
         self, trials: list[str], measure: str | None = None, log: bool = False
@@ -406,7 +396,7 @@ class TrialTools:
         ------
         Refusal
             ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the case set is
-            incomplete, or two job slots exceed ``jobs.total_max``), ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered``,
+            incomplete, or two job slots exceed ``jobs.total_max``, or, at phase 2, the commit is new and fails the lab's tree check against ``main`` so no review can start, D-184), ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered``,
             ``full_evals_exhausted``, ``budget_problem`` or ``budget_site``.
         """
         sub, lab = self.sub, self.sub.lab
@@ -911,7 +901,11 @@ class TrialTools:
                             verdict.upper_bound,
                             "welch",
                         )
-                    c.rule_commit = sub.provenance["evaluator"]["private_commit"]
+                    c.rule_commit = sub.provenance[
+                        "config_commits"
+                    ][
+                        "lab_yaml"
+                    ]  # the acceptance rule is in lab.yaml: the private repository's head, not its evaluator's version (D-185)
                     c.rounded_full_score = round_to(
                         float(np.log(new).mean()), lab.acceptance.delta
                     )

@@ -8,6 +8,7 @@ run and end, with the exit codes and the scores a test gives.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -187,7 +188,9 @@ def test_a_nomination_reaches_accepted_or_rejected_and_writes_one_acceptance_dec
     assert decision.by == "lab_manager" and decision.target == got.id
     assert decision.value["verdict"] == expected
     assert decision.value["rounded_full_score"] == got.rounded_full_score
-    assert got.test == "welch" and got.rule_commit == "b" * 40 and got.evaluated_at
+    assert (
+        got.test == "welch" and got.rule_commit == "c" * 40
+    )  # the head of the private repository (lab.yaml), not its evaluator's version (D-185) and got.evaluated_at
     assert lab.sub.reservations[got.id]["released"]  # the slots are free again
     assert not lab.sub.holding(got.id)
     # the leaderboard shows the released verdict
@@ -517,11 +520,13 @@ def test_hidden_runs_are_scored_with_the_private_evaluator_and_the_case_sets_ref
         (lab.root / "trials" / trial / "fake_score_request.json").read_text()
     )
     kwargs = request["kwargs"]
-    assert kwargs["version"] == "a" * 40 + "-" + "b" * 40
+    version = "a" * 40 + "-" + "b" * 40 + "-" + hashlib.sha256(b"evaluator/full_eval.py").hexdigest()[:8]  # the commits, then the setting that picks the evaluator file (D-185)  # fmt: skip
+    assert kwargs["version"] == version
     assert kwargs["evaluator"] == "evaluator/full_eval.py"
-    assert kwargs["refs_src"] == str(lab.private / "hidden" / "sel-v1" / "refs")
-    assert kwargs["eval_src"].endswith("a" * 40 + "-" + "b" * 40)
-    assert request["private"] == [str(lab.private), "b" * 40]
+    refs = "hidden/sel-v1/refs"
+    assert kwargs["refs_src"] == str(Path(kwargs["eval_src"]) / refs)  # staged from the private commit with the evaluator, not read from the live folder (D-185)  # fmt: skip
+    assert kwargs["eval_src"].endswith(version)
+    assert request["private"] == [str(lab.private), "b" * 40, refs]
     visible = (
         lab.sub.runs
     )  # a visible trial is scored with the working evaluator and no refs

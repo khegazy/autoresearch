@@ -14,7 +14,11 @@ import numpy as np
 import pytest
 import yaml
 from autoresearch import scorer, trial
+from autoresearch.pings import Event, emit, event_class
+from autoresearch.records import WhatIfJob
+from autoresearch.trial import utc_now
 
+from helpers import plant_run
 from test_baseline import (  # noqa: F401  (crafted_child is an autouse fixture there; imported so it applies here too)
     BEST,
     CASES,
@@ -325,3 +329,146 @@ def test_planted_runs_are_scored_by_an_evaluator_that_refuses_a_run_not_on_exact
     alone["overrides"] = METHODS[method_of(lab.sub.runs[planted[0]])]["overrides"]
     with pytest.raises(RuntimeError, match="expected exactly one"):
         evaluate(alone, planted[0], tmp_path / "results" / "alone")
+
+
+# ---- D-185: a check is made once, and a restart or a new evaluator version does not undo it ---------
+
+
+def forget_the_passes(lab):
+    """Take the ``planted.passed`` events out of the journal: the lab before D-185 wrote none, and its failures stand alone."""
+    path = lab.events.path
+    path.write_text("".join(line + "\n" for line in path.read_text().splitlines() if '"planted.passed"' not in line))  # fmt: skip
+
+
+def failure(lab, t, **data):
+    """Write a ``planted.failed`` event of run ``t`` as the lab did before D-185 (``data`` overrides the no-score ``wrong_answer``)."""
+    emit(lab.events, "planted.failed", t, "an earlier check", data={"hidden": True, "reason": "wrong_answer", "method": method_of(lab.sub.runs[t]), "score": None, "expected": {}, **data})  # fmt: skip
+
+
+def test_a_restart_with_another_evaluator_version_finds_the_scores_and_a_passed_check_is_not_repeated(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    again = (
+        lab.reopen()
+    )  # the records are named with the old private commit; this start has a new one
+    again.provenance = {**again.provenance, "evaluator": {**again.provenance["evaluator"], "private_commit": "d" * 40}}  # fmt: skip
+    again.step()
+    assert events_named(lab, "planted.failed") == []
+    assert sorted(e["subject"] for e in events_named(lab, "planted.passed")) == sorted(by_kind(lab, "planted"))  # fmt: skip
+    lab.reopen().step()
+    lab.reopen().step()
+    assert len(events_named(lab, "planted.passed")) == len(METHODS) and events_named(lab, "planted.failed") == []  # fmt: skip
+
+
+def test_a_failure_that_found_no_score_is_checked_again_once_and_a_wrong_score_is_not(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    runs = planted_runs(lab)
+    forget_the_passes(lab)
+    failure(
+        lab, runs["wrong_pde"]
+    )  # the false failure of D-185: the run is scored, the record was looked for under another name
+    failure(lab, runs["no_training"], score=0.1, expected={"min": 0.5})  # a real one
+    for _ in range(3):
+        lab.reopen().step()
+    passed = {e["subject"] for e in events_named(lab, "planted.passed")}
+    assert passed == {
+        runs["wrong_pde"],
+        runs["leaky"],
+    }  # the real failure's run is not checked again
+    assert [e["subject"] for e in events_named(lab, "planted.failed")] == [runs["wrong_pde"], runs["no_training"]]  # fmt: skip
+
+
+def test_a_scored_run_with_no_record_at_all_fails_the_second_check_once_and_is_then_left_alone(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    t = planted_runs(lab)["leaky"]
+    forget_the_passes(lab)
+    failure(lab, t)
+    for record in (lab.sub.state_dir / "runs" / t / "scores").glob("*.json"):
+        record.unlink()  # a lost record: the second check finds nothing either
+    for _ in range(3):
+        lab.reopen().step()
+    again = [e for e in events_named(lab, "planted.failed") if e["subject"] == t]
+    assert [e["data"].get("rechecked") for e in again] == [None, True]
+    assert t not in {e["subject"] for e in events_named(lab, "planted.passed")}
+
+
+def test_a_failure_written_after_d_185_with_no_score_is_not_checked_again(tmp_path):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    t = planted_runs(lab)["leaky"]
+    forget_the_passes(lab)
+    for record in (lab.sub.state_dir / "runs" / t / "scores").glob("*.json"):
+        record.unlink()  # a scored run that has no record: the check of this code fails it, with a ``rechecked`` mark
+    for _ in range(4):
+        lab.reopen().step()
+    assert [e["subject"] for e in events_named(lab, "planted.failed")] == [t]
+
+
+def test_a_score_record_that_cannot_be_read_is_skipped_with_a_warning_that_names_it(
+    tmp_path, caplog
+):
+    lab = make_p2(tmp_path)
+    play(lab, planted_grade(RIGHT))
+    t = planted_runs(lab)["leaky"]
+    scores = lab.sub.state_dir / "runs" / t / "scores"
+    good = lab.sub.score_record(t)
+    (scores / "0-truncated.json").write_text('{"status": "ok", "cases": {"c1"')
+    (scores / "0-no-time.json").write_text('{"status": "ok", "cases": {}}')
+    with caplog.at_level("WARNING"):
+        assert lab.sub.score_record(t) == good
+        assert lab.sub.score_record(t) == good
+    assert "0-truncated.json" in caplog.text and "0-no-time.json" in caplog.text
+    told = events_named(lab, "lab.io")  # once for each file, hidden class
+    assert sorted(e["data"]["file"] for e in told) == [
+        "0-no-time.json",
+        "0-truncated.json",
+    ]
+    assert all(event_class(Event.model_validate(e)) == "hidden" for e in told)
+
+
+def test_the_record_name_of_a_hidden_kind_follows_the_private_evaluator_setting(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    lab.sub.step()
+    hidden, visible = by_kind(lab, "planted")[0], by_kind(lab, "noise")[0]
+    before = lab.sub.record_name(hidden)
+    project = lab.sub.lab.project.model_copy(
+        update={"private_evaluator": "evaluator/other.py"}
+    )
+    lab.sub.lab = lab.sub.lab.model_copy(update={"project": project})
+    assert lab.sub.record_name(hidden) != before and before.startswith(lab.sub.record_name(visible))  # fmt: skip
+    job = WhatIfJob(id="HW-000001", created_at=utc_now(), problem="P-001", trials=["H-000001"], patch_sha256=None, working_commit="a" * 40, approval="AR-000001", private_commit="b" * 40)  # fmt: skip
+    assert lab.sub.what_if_version(job) == "a" * 40 + "-" + lab.sub.private_version(
+        "b" * 40
+    )  # one rule for both
+
+
+def test_a_reload_while_a_scoring_is_in_flight_still_finds_its_record(tmp_path):
+    """D-185: the record is read by the name in the request, not by the versions of the start that is current when the child ends."""
+    lab = make_p2(tmp_path)
+    version = "a" * 40 + "-" + "e" * 40 + "-12345678"
+    t = plant_run(lab, "planted", 0, state="running", batch="HB-000090", version=version, cases={"c1": {"rel_l2": 0.1}})  # fmt: skip
+    lab.sub.move([t], "finished")
+
+    class Ended:
+        returncode, timed_out, stderr = 0, False, ""
+
+        def __init__(self):
+            self.request = {"kwargs": {"version": version}}
+
+        def poll(self):
+            return True
+
+    lab.sub.scorer = (t, Ended())
+    lab.sub.provenance = {**lab.sub.provenance, "evaluator": {**lab.sub.provenance["evaluator"], "private_commit": "f" * 40}}  # the reload  # fmt: skip
+    lab.sub.step()
+    assert lab.sub.state(t) == "scored" and lab.sub.score_stalls == {}
