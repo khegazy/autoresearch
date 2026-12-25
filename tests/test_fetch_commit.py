@@ -203,9 +203,22 @@ def test_the_record_of_student_commits_is_idempotent_skips_a_missing_commit_and_
     tip = fx.commit(model="x = 2\n")
     git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
     for _ in range(2):  # the second call changes nothing
-        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]])  # only a full lower-case id  # fmt: skip
+        record_student_commits(fx.lab, [tip, tip, "e" * 40, "HEAD", tip.upper(), "refs/heads/main", tip[:12]], "main")  # only a full lower-case id  # fmt: skip
     assert refs(fx.lab).count("refs/lab/student/") == 1 and f"refs/lab/student/{tip} {tip}" in refs(fx.lab)  # fmt: skip
-    record_student_commits(fx.lab, [])
+    record_student_commits(fx.lab, [], "main")
+
+
+def test_a_commit_that_the_labs_main_holds_gets_no_ref_and_one_it_lacks_does(fx):
+    """A student who submits at ``main``'s own commit, or a pre-guard fast-forward of ``main``, must not give an owner commit a student ref (D-179)."""
+    held, tip = git(fx.lab, "rev-parse", "main"), fx.commit(model="x = 2\n")
+    git(fx.lab, "fetch", "-q", str(fx.clone), "idea/1")
+    record_student_commits(fx.lab, [held, tip], "main")
+    assert f"refs/lab/student/{tip} {tip}" in refs(fx.lab) and f"refs/lab/student/{held}" not in refs(fx.lab)  # fmt: skip
+    git(
+        fx.lab, "update-ref", "refs/heads/main", tip
+    )  # main moves to it later: the ref stays, and nothing new is written for it
+    record_student_commits(fx.lab, [held, tip], "main")
+    assert refs(fx.lab).count("refs/lab/student/") == 1
 
 
 @pytest.mark.parametrize(

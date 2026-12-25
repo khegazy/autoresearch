@@ -409,15 +409,29 @@ def check_tree(
             )
 
 
-STUDENT_REF = "refs/lab/student/{}"  # per commit the lab took from a student, in the lab's clone; never deleted (:func:`record_student_commits`)
+STUDENT_REF = "refs/lab/student/{}"  # per commit the lab took from a student before the lab's ``main`` held it, in the lab's clone; never deleted (:func:`record_student_commits`)
 
 
-def record_student_commits(lab_repo: Path, commits: Iterable[str]) -> None:
-    """Write :data:`STUDENT_REF` for every commit of ``commits`` that ``lab_repo`` has (idempotent; two git calls however many).
+def record_student_commits(
+    lab_repo: Path, commits: Iterable[str], main_branch: str
+) -> None:
+    """Write :data:`STUDENT_REF` for every commit of ``commits`` that ``lab_repo`` has and its ``main_branch`` does not hold yet (idempotent; three git calls however many).
+
+    A ref says "this commit was a student's before ``main`` held it". A commit that ``main`` holds already (a student who submits at ``main``'s own commit, or a pre-guard
+    fast-forward of ``main`` to a student's commit) gets none: a ref on an owner's commit would take it off the owner's own code in ``Checkers.coverage``. Refs written earlier stay.
 
     The record is what :func:`autoresearch.pulls.adopt_main` reads to tell student work from the owner's (D-179): the branch that held a commit may be
     replaced by the student's next submit, and ``refs/lab/incoming/<agent>`` always is. :func:`fetch_commit` records each commit it takes; ``serve`` records
     those of the run records at its start (a lab from before D-179 has none). A commit the clone lacks (pruned) is skipped, and so is anything that is not a full lower-case commit id.
+
+    Parameters
+    ----------
+    lab_repo : pathlib.Path
+        ``project/``.
+    commits : iterable of str
+        The commits to record.
+    main_branch : str
+        ``project.main_branch``; its commits are not recorded.
     """
     if not (
         wanted := sorted({c for c in commits if re.fullmatch(r"[0-9a-f]{40}", c)})
@@ -426,10 +440,11 @@ def record_student_commits(lab_repo: Path, commits: Iterable[str]) -> None:
     seen = lab_git(
         lab_repo, "cat-file", "--batch-check", stdin="".join(f"{c}\n" for c in wanted)
     )  # "<id> commit <size>", or "<id> missing"
-    if have := [
-        line.split()[0] for line in seen.splitlines() if line.split()[1:2] == ["commit"]
-    ]:
-        lab_git(lab_repo, "update-ref", "--stdin", stdin="".join(f"update {STUDENT_REF.format(c)} {c}\n" for c in have))  # fmt: skip
+    if not (have := [line.split()[0] for line in seen.splitlines() if line.split()[1:2] == ["commit"]]):  # fmt: skip
+        return
+    new = set(lab_git(lab_repo, "rev-list", "--stdin", stdin="".join(f"{c}\n" for c in have) + f"--not\nrefs/heads/{main_branch}\n").split())  # fmt: skip  # what ``main`` does not hold
+    if keep := [c for c in have if c in new]:
+        lab_git(lab_repo, "update-ref", "--stdin", stdin="".join(f"update {STUDENT_REF.format(c)} {c}\n" for c in keep))  # fmt: skip
 
 
 def fetch_commit(
@@ -492,7 +507,7 @@ def fetch_commit(
                 f"git refused the bundle of {branch}: {error}"
             ) from error
         record_student_commits(
-            lab_repo, [commit]
+            lab_repo, [commit], main_branch
         )  # before the check: a refused commit is a student's too
         check_tree(lab_repo, commit, protected, main_branch)
         lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")

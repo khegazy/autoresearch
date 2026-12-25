@@ -12,6 +12,7 @@ import os
 import subprocess
 
 import pytest
+from autoresearch.git_fetch import record_student_commits
 from autoresearch.records import Approach
 
 from helpers import GIT_IDENTITY
@@ -471,6 +472,10 @@ def test_a_student_who_branches_from_mains_tip_and_asks_for_a_review_from_the_ba
     mine = commit_file(rv, "mine.py", "y = 1\n", "the student's commit on main's tip")
     git(rv.project, "push", "-qf", rv.mirror, f"{mine}:refs/heads/idea/1")
     git(rv.project, "checkout", "-q", "idea/1")
+    record_student_commits(
+        rv.project, [m1, mine], "main"
+    )  # the student also submitted at main's own commit m1: it gets no ref, because main holds it
+    assert git(rv.project, "for-each-ref", "refs/lab/student/").count("\n") == 0 and f"refs/lab/student/{mine}" in git(rv.project, "for-each-ref")  # fmt: skip
     rv.scored(mine)
     assert rv.checkers.review_of(approach(rv), [mine], {**START, "base": rv.base})[2] == "started"  # fmt: skip
     assert rv.assignment("reviewer-RV-001").detail["main_commit"] == m1
