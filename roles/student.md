@@ -53,7 +53,8 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
 2. **Commit, then submit.** Commit your code to your approach's branch in `/work`. `submit_trial` runs the
    committed code, never uncommitted files. Give it the `template`, `overrides` as Hydra `key=value` strings
    (only keys the template allows), `seeds`, and your `approach`. Check a trial with `get_trial` and cancel one with
-   `cancel_trial`. *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
+   `cancel_trial`. Never `git push`: `/lab/mirror.git` is read-only for you, and the lab fetches your branch from `/work` when a
+   tool needs it (`submit_trial`). *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
    reproduced from a commit.
    Your own container is for editing code, not for running it: it has 4 GB of memory and 1 GB of `/tmp`, so packages
    such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a trial with one seed (its
