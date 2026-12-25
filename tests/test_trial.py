@@ -636,7 +636,9 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
     monkeypatch.setattr(
         trial, "HOST_PATH", f"{lab['code'].parent / 'bin'}:/usr/bin:/bin"
     )
-    (lab["log"] / "start_delay").write_text("1.0")
+    (lab["log"] / "start_delay").write_text(
+        "3.0"
+    )  # several 1 s checks pass before the container exists
     folder = make_trial(lab, overrides={"sleep": 30})
     result = {}
     thread = threading.Thread(
@@ -651,12 +653,16 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
     deadline = time.monotonic() + 30
     while not (folder / "started").exists() and time.monotonic() < deadline:
         time.sleep(0.01)
-    (folder / "cancel").touch()  # before the container exists (it starts after 1 s)
+    (folder / "cancel").touch()  # before the container exists (it starts after 3 s)
     thread.join(timeout=20)
     assert not thread.is_alive(), "the supervisor did not stop the late container"
     containers = list(lab["log"].glob("container_T-000001-*"))
     assert len(containers) == 1  # the container did start, after the cancel
     assert not alive(int(containers[0].read_text()))
+    kills = [c for p in lab["log"].glob("podman_*.json") if (c := json.loads(p.read_text()))["argv"][0] == "kill"]  # fmt: skip
+    assert (
+        len(kills) >= 2
+    )  # the first kill found no container; the supervisor kept killing
     assert result["code"] == -9
     assert json.loads((folder / "exit").read_text())["exit_code"] == -9
 

@@ -769,7 +769,7 @@ def test_a_usage_path_that_could_be_an_attack_is_no_reading(lab, two, kind):
     assert read_usage_files({S1: home})[S1] is None
     assert (
         time.monotonic() - started < 60
-    )  # a FIFO is refused before anything opens it for reading (opening it blocks for ever; 60 s is clear of a slow runner)
+    )  # a FIFO is refused before anything opens it for reading (opening it would block until the read is killed at READ_TIMEOUT_S, which fails the test anyway)
 
 
 def test_a_reader_that_hangs_is_killed_and_nothing_is_read_while_it_is_stuck(

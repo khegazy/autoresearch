@@ -477,8 +477,8 @@ def test_series_drops_the_line_the_writer_has_not_finished_and_a_hostile_file_co
     tiny = b'{"step":1,"a":1}\n' * 400_000
     read_modes(tmp_path, monkeypatch, tiny, "series", timeout=30)
     assert (
-        time.monotonic() - started < 60
-    )  # takes 2 s; a quadratic parse takes minutes, and each read is killed at its own 30 s
+        time.monotonic() - started < 40
+    )  # takes 2 s; a quadratic parse takes minutes; below the 60 s that two reads killed at 30 s each would take
 
 
 UPLOAD = {
@@ -586,8 +586,8 @@ def test_the_larger_limits_cost_the_same_time_and_a_bounded_answer_for_a_hostile
         len(json.dumps(line)) < 1_200_000
     )  # the most one trial can print: 16 measures x 2002 points x about 35 bytes
     assert (
-        time.monotonic() - started < 60
-    )  # takes 2 s; a quadratic parse takes minutes, and each read is killed at its own 30 s
+        time.monotonic() - started < 40
+    )  # takes 2 s; a quadratic parse takes minutes; below the 60 s that two reads killed at 30 s each would take
 
 
 def test_a_child_may_be_given_a_larger_output_cap_than_the_default(monkeypatch):

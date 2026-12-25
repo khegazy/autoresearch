@@ -24,8 +24,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from helpers import wait_for
-
 slurm = pytest.importorskip("the_lab.executors.slurm")
 runner_module = pytest.importorskip("the_lab.runner")
 store_module = pytest.importorskip("the_lab.store")
@@ -566,9 +564,14 @@ def test_p4_a_slow_sacct_does_not_block_squeue(scheduler, make_executor):
     scheduler.set(**{"sacct.delay": "6", "squeue.out": squeue_rows("202")})
     slow = threading.Thread(target=lambda: make_executor().accounting_status("201"))
     slow.start()
-    wait_for(
-        lambda: scheduler.calls("sacct"), "sacct to start"
-    )  # it is now running inside its own key's lock
+    deadline = (
+        time.monotonic() + 30
+    )  # tests/helpers.py cannot be imported here: this Python lacks autoresearch
+    while not scheduler.calls(
+        "sacct"
+    ):  # then sacct is running inside its own key's lock
+        assert time.monotonic() < deadline, "sacct did not start"
+        time.sleep(0.01)
     started = time.monotonic()
     assert make_executor().poll_status("202") == "RUNNING"
     assert (

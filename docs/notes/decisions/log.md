@@ -3544,7 +3544,7 @@ fixed sleep that waited for a result now waits on the result. `scripts/test_slow
 main the pinned full run found no failure; a harsher run (2 cpus, 8 workers, the 35 timing-sensitive files) found one:
 the fake `podman-hpc` in `tests/test_trial.py` imported `autoresearch.trial` before it handled `kill`, and the
 supervisor allows a kill only `poll_s` (0.2 s in the cancel tests), so every cancel test could time out on a slow
-runner. The fake now handles `kill` first and the cancel tests use `poll_s` of 1 s (the default). The lease test of the
+runner. The fake now handles `kill` first and the cancel tests use `poll_s` of 1 s (the `supervise` test helper's default; the lab's `CANCEL_POLL_S` is 30 s). The lease test of the
 D-160 driver used a 0.3 s lease and failed on any stall longer than that; it uses 2 s. The full pinned run and the harsh run both passed after the audit changes (made before the lease change, which passed on its own).
 *Why:* four CI-only timing failures on recent pull requests (among them #56 and #59) each cost a 25-minute CI round, and none showed on a
 quiet login node. *Left unchanged:* the hook bound of 14 s against the hook's own 10 s deadline (`tests/test_hooks.py`),

@@ -57,7 +57,7 @@ the reason is in `docs/notes/decisions/`.
   and below the time the bug it guards would take, with a comment giving both; wait for a
   condition with `wait_for` instead of sleeping. Before a pull request that adds or changes
   such a bound, run `scripts/test_slow_runner.sh` on the changed test files (it pins pytest
-  to 4 cpus with 8 workers; the full suite takes about 30 minutes that way) (D-165).
+  to 4 cpus with 8 workers; the full suite takes about 32 minutes that way) (D-165).
 - Work on a branch, commit with a descriptive message, and open a pull request. The lead
   agent merges it, with a merge commit, once it has had its adversarial review, its
   high-severity security findings are fixed and CI passes (the owner's decision of

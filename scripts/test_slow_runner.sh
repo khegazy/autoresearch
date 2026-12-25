@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 workers="${SLOW_WORKERS:-8}"
-cpus="${SLOW_CPUS:-$(python3 -c "import os, random; print(','.join(map(str, sorted(random.sample(sorted(os.sched_getaffinity(0)), 4)))))")}"
+cpus="${SLOW_CPUS:-$(python3 -c "import os, random; print(','.join(map(str, sorted(random.sample(sorted(os.sched_getaffinity(0)), min(4, len(os.sched_getaffinity(0))))))))")}"
 echo "slow-runner check: cpus ${cpus}, ${workers} workers" >&2
 
 # -m "not site": the site tests need a real cluster, as in CI.
