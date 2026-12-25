@@ -50,6 +50,25 @@ STANDIN_STOP_HOOK = {
 # ``--add-dir``, ``/add-dir``, or ``additionalDirectories`` in your user or managed settings count as working
 # directories", and only a project's settings need the trust dialog (https://code.claude.com/docs/en/permissions).
 READ_DIRS = ["/lab"]
+# The lab tools (server ``lab``, called ``mcp__lab__<name>``) that skip Claude Code's auto-mode safety classifier, and those that
+# stay under it (Q-PERM-1 (c), D-193). A tool is allowed if it only reads the lab, or only writes the caller's own record or message,
+# which others then judge. It stays reviewed if it spends compute or budget itself, starts, stops or cancels a run, nominates, moves
+# budget, agrees, returns or accepts someone's work, records a verdict or mark, promotes or retires a finding, opens a pull request, or
+# changes another agent's state. Two allowed tools start checker work through the lab's own step, within the lab's limits:
+# ``submit_report`` (a review and an audit, one report per stage and approach) and ``post_finding`` with ``key`` (a skeptic's quick
+# check, within the student's key-finding allowance). The classifier no longer reads the text these tools carry, and the act tools
+# that later decide on it pass ids, so the text is judged by the agents who read it. ``tests/test_roles.py`` fails if a tool of the code is in neither list, so a new tool is classified
+# when it is added. A refused call of a tool in ``LAB_ACT_TOOLS`` goes to the postdoc as a ``blocked`` request (D-106, D-108).
+LAB_READ_RECORD_TOOLS = frozenset({
+    "lab_state", "wound_down", "get_trial", "leaderboard", "read_rules", "write_approach_note", "amend_approach", "request_postdoc", "submit_report", "post_checkpoint", "post_idea_note", "comment_idea_note", "similar_idea_notes",
+    "ask_professor", "write_digest_commentary", "post_intent", "answer_preflight", "preflight", "acknowledge_summary", "post_finding",
+    "read_held_finding", "respond_key_finding", "ask_finding_author", "answer_finding_question", "report_fault", "library_add", "library_verify", "add_evidence_card", "library_search",
+})  # fmt: skip
+LAB_ACT_TOOLS = frozenset({
+    "submit_trial", "cancel_trial", "nominate_candidate", "agree_approach", "set_idea_note_status", "record_verdict", "raise_alert",
+    "clear_alert", "allocate_budget", "extend_pool", "write_problem_statement", "promote_finding", "set_finding_status",
+    "request_study", "propose_change", "submit_checker_trial", "request_review", "open_pull_request", "reply_request", "write_handoff", "what_if", "write_audit", "submit_review", "submit_investigation",
+})  # fmt: skip
 WORK_DIR = "/work"
 SOCKET_DIR = "/run/lab/sock"
 PROXY_SOCKET = f"{SOCKET_DIR}/proxy.sock"
@@ -369,7 +388,8 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
     the agent cannot change what it holds; the read-only mount, not file ownership,
     protects it (Plan L602). Key names are those of the interface specification, Section
     1.4 (Plan L602: ``allowManagedHooksOnly``, ``crossSessionInbound``, deny rules, hooks,
-    status line); SP-cli found each name in the 2.1.336 binary. The lab hooks are commands
+    status line); SP-cli found each name in the 2.1.336 binary. ``permissions.allow`` holds one ``mcp__lab__<name>``
+    rule for each tool of :data:`LAB_READ_RECORD_TOOLS` (D-193); every other tool call is judged by the auto-mode classifier. The lab hooks are commands
     under ``/opt/lab/hooks/`` (mounted by the launcher); their scripts are a later work
     package. The shape of the NERSC entry is copied from NERSC's own
     ``/etc/claude-code/managed-settings.json`` on Perlmutter (checked 2026-12-13).
@@ -438,6 +458,9 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
         "skipAutoPermissionPrompt": True,
         "crossSessionInbound": "refuse",
         "permissions": {
+            "allow": [
+                f"mcp__lab__{name}" for name in sorted(LAB_READ_RECORD_TOOLS)
+            ],  # resolve at once, with no classifier (permission-modes docs, "How auto mode evaluates actions")
             "deny": ["SendMessage", "ListAgents"],
             "disableBypassPermissionsMode": "disable",
             "additionalDirectories": READ_DIRS,
