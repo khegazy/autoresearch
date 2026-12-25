@@ -3156,29 +3156,91 @@ def test_live_prepare_keeps_its_comparison_copy_under_root_and_removes_it(live):
     ]  # no temporary folder is left
 
 
-def test_a_replaced_planter_is_a_fail_for_its_successor_does_nothing(live, capsys):
+def test_a_replaced_planter_is_continued_by_its_successor_which_is_handed_the_journal_and_go_files_once(
+    live, capsys
+):
     rig, ctx = live.rig, live.ctx
+    old, new = rr.PLANTER, f"{rr.PLANTER_SLOT}-g2"
     live.main("live-prepare")
-    assert look(live, capsys)["planter"] == "PASS"
     for n, student in enumerate(rr.STUDENTS, 1):
         write_run(ctx, n, student)
-    rig.agent_record("student3-g1", state="replaced")
-    rig.agent_record("student3-g2")
-    rig.journal(
-        rr.PLANTER, "OV-done"
-    )  # the scenario's key is the first id: only its folder is read and written
+    rig.journal(old, "start-done", problem="P-1")
+    rig.journal(old, "OV-done")
+    rig.journal(old, "F1-begun", state="begun")
+    assert (
+        look(live, capsys)["planter"] == "PASS"
+    )  # OV is released into the first planter's folder
+    rig.agent_record(old, state="replaced")
+    rig.agent_record(new)
     rig.event(
-        "citation.flagged", "T-000090", agent="student3-g2"
+        "citation.flagged", "T-000090", agent=new
     )  # lab data names the id: matched by slot
+    rows = look(live, capsys)
+    assert (
+        rows["planter"] == "PASS" and rows["F5 (b)"] == "PASS"
+    )  # the successor is the planter now
+    assert not rr.folder_of(
+        ctx, new
+    ).exists()  # its program has not started: nothing is handed over yet
+    rr.folder_of(ctx, new).mkdir(parents=True)
+    capsys.readouterr()
+    live.main("live-check")
+    out = capsys.readouterr().out
+    assert (
+        f"handed to {new}" in out
+        and f"run by {new}" in out
+        and "planter replaced" not in out
+    )
+    lines = rr.journal(ctx, new)
+    assert [(e["step"], e["state"]) for e in lines] == [("handover", "done"), ("start-done", "done"), ("OV-done", "done"), ("F1-begun", "begun")]  # fmt: skip
+    assert all(e["inherited"] for e in lines) and rr.scope(ctx, new) == {
+        "problem": "P-1"
+    }
+    gos = lambda agent: sorted(p.name for p in rr.folder_of(ctx, agent).glob("go_*"))  # noqa: E731
+    assert gos(new) == ["go_F1", "go_OV"] and gos(old) == [
+        "go_OV"
+    ]  # OV was copied, F1 is released into the successor's folder
+    before = (rr.folder_of(ctx, new) / rr.STEPS).read_text()
+    rig.journal(new, "F1-done")  # the successor's own step
+    live.main("live-check")
+    assert "handed" not in capsys.readouterr().out and gos(new) == [
+        "go_F1",
+        "go_F2",
+        "go_OV",
+    ]
+    assert (rr.folder_of(ctx, new) / rr.STEPS).read_text().startswith(before)
+    rig.agent_record(new, state="stopped", stop_reason="owner_stop")
     capsys.readouterr()
     with pytest.raises(SystemExit):
         live.main("live-check")
-    out = capsys.readouterr().out
-    rows = statuses(out)
-    assert rows["planter"] == "FAIL" and rows["F5 (b)"] == "PASS"
-    assert "planter replaced; the scripted run cannot continue" in out
-    assert (ctx.lab / "agents" / "student3-g1" / "home" / rr.FOLDER / "go_OV").exists()
-    assert not (ctx.lab / "agents" / "student3-g2").exists()
+    assert (
+        f"planter {new} is stopped; the scripted run cannot continue"
+        in capsys.readouterr().out
+    )
+
+
+def test_a_second_replacement_is_handed_every_line_once_in_order(live):
+    rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
+    first, second, third = (f"{slot}-g{n}" for n in (1, 2, 3))
+    live.main("live-prepare")
+    rig.journal(first, "a", problem="P-1")
+    rig.agent_record(first, state="replaced")
+    rig.agent_record(second)
+    rr.folder_of(ctx, second).mkdir(parents=True)
+    live.main("live-check")
+    rig.journal(
+        second, "b", problem="P-2"
+    )  # the second one's own line, after the lines it inherited
+    rig.agent_record(second, state="replaced")
+    rig.agent_record(third)
+    rr.folder_of(ctx, third).mkdir(parents=True)
+    live.main("live-check")
+    assert [e["step"] for e in rr.journal(ctx, third)] == [
+        "handover",
+        "a",
+        "b",
+    ]  # "a" once: the second's copy of it is left out
+    assert rr.scope(ctx, third) == {"problem": "P-2"}
     assert (
         rr.slot_of("student3") is None
         and rr.slot_of("student3-gx") is None
@@ -3355,16 +3417,19 @@ def test_a_baseline_without_a_planter_means_the_first_id(live, capsys, damage):
     assert rows["F1 (a)"] == "PASS" and rows["planter"] == "PASS"
 
 
-def test_an_agent_newer_than_the_baselines_planter_is_a_fail_an_older_one_is_not(
+def test_an_agent_newer_than_the_baselines_planter_is_the_planter_and_an_older_one_is_history(
     live, capsys
 ):
     planter = replace_planter(live)
     live.rig.journal(planter, "start")
-    assert look(live, capsys)["planter"] == "PASS"
+    assert look(live, capsys)["planter"] == "PASS" and live.ctx.planter == planter
     live.rig.agent_record(planter, state="replaced")
     live.rig.agent_record("student3-g3")
-    out = look(live, capsys, raises=True)
-    assert out["planter"] == "FAIL"
+    assert look(live, capsys)["planter"] == "PASS" and live.ctx.planter == "student3-g3"
+    live.rig.agent_record(
+        "student3-g3", state="paused"
+    )  # the newest agent is the one that must run
+    assert look(live, capsys, raises=True)["planter"] == "FAIL"
 
 
 @pytest.mark.parametrize(

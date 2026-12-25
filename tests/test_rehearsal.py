@@ -92,7 +92,7 @@ ACTIONS = {
     "relay",
     "idle",
 }
-KEYS = ACTIONS | {"name", "args", "text", "prepend", "under", "post", "match", "button", "form", "all", "expect", "save", "poll_s", "deadline_s", "soft", "each", "when", "delay_s"}  # fmt: skip
+KEYS = ACTIONS | {"name", "args", "text", "prepend", "under", "post", "match", "button", "form", "all", "expect", "save", "poll_s", "deadline_s", "soft", "each", "when", "delay_s", "again"}  # fmt: skip
 # What the variables of a scenario hold, as far as a step's arguments go (ids and values of the right kind).
 SCOPE = {
     "typed": "A line.", "problem": "P-001", "approach": "A-001", "report": "RP-001", "close_report": "RP-003", "commit": "e" * 40,
@@ -429,6 +429,110 @@ def test_a_state_changing_step_that_began_and_did_not_finish_is_not_repeated_and
     with pytest.raises(Killed):
         agent.main(ctx, steps)
     assert log3 == []
+
+
+def test_a_successor_waits_for_its_predecessors_journal_then_runs_on_from_their_last_step_with_its_own_problem_and_approach(
+    tmp_path,
+):
+    """D-190: no step the predecessors ended runs twice; the ``again`` steps build the successor's own state; a step they began and did not
+    end is skipped, unless repeating it leaves the same state."""
+    steps = [
+        {
+            "name": "alloc",
+            "tool": "lab_state",
+            "again": True,
+            "save": {"problem": "problems.-1.problem"},
+        },
+        {
+            "name": "propose",
+            "tool": "write_approach_note",
+            "args": {"problem": "${problem}"},
+            "again": True,
+            "save": {"approach": "approach"},
+        },
+        {
+            "name": "first",
+            "tool": "submit_trial",
+            "args": {"approach": "${approach}"},
+            "save": {"trial": "trial"},
+        },
+        {"name": "lost", "tool": "submit_report", "args": {}},
+        {"name": "file", "write": "x.txt", "text": "x"},
+        {
+            "name": "last",
+            "tool": "post_checkpoint",
+            "args": {"approach": "${approach}", "after": "${trial}"},
+        },
+    ]
+    old = [
+        ("alloc", "begun", None), ("alloc", "done", {"problem": "P-OLD"}),
+        ("propose", "begun", None), ("propose", "done", {"approach": "A-OLD"}),
+        ("first", "begun", None), ("first", "done", {"trial": "T-1"}),
+        ("lost", "begun", None), ("file", "begun", None),
+    ]  # fmt: skip
+    answers = {**QUIET, "lab_state": {"ok": True, "problems": [{"problem": "P-NEW"}]}, "write_approach_note": {"ok": True, "approach": "A-NEW"}, "post_checkpoint": {"ok": True}}  # fmt: skip
+    ctx, log = fake_context(tmp_path, answers)
+    with pytest.raises(Killed):
+        agent.main(
+            ctx, steps, successor=True
+        )  # nothing handed over yet: it waits and makes no call
+    assert log == []
+    lines = [
+        {
+            "step": s,
+            "state": st,
+            "at": "t",
+            "inherited": True,
+            **({"saved": v} if v else {}),
+        }
+        for s, st, v in old
+    ]
+    journal = tmp_path / "home" / "steps.jsonl"
+    journal.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    ctx, log = fake_context(tmp_path, answers)
+    with pytest.raises(Killed):
+        agent.main(
+            ctx, steps, successor=True
+        )  # as the driver's hand-over leaves the file
+    calls = [(name, body) for name, body in log if not name.startswith("hook:") and name != "messages"]  # fmt: skip
+    assert (
+        calls
+        == [
+            ("lab_state", {}),
+            ("write_approach_note", {"problem": "P-NEW"}),
+            ("post_checkpoint", {"approach": "A-NEW", "after": "T-1"}),
+        ]
+    )  # no submit_trial (done), no submit_report (unknown effect); the trial id is the predecessor's
+    assert ("hook:session_start", None) not in log  # inheriting is not a restart
+    assert (
+        tmp_path / "work" / "x.txt"
+    ).read_text() == "x"  # the repeatable write was run again
+    own = [(e["step"], e["state"]) for e in map(json.loads, journal.read_text().splitlines()) if not e.get("inherited")]  # fmt: skip
+    assert (
+        ("lost", "skipped") in own
+        and ("file", "done") in own
+        and ("first", "done") not in own
+    )
+    ctx, log = fake_context(tmp_path, QUIET)
+    with pytest.raises(Killed):
+        agent.main(
+            ctx, steps, successor=True
+        )  # its own restart: no wait, nothing repeated
+    assert [
+        name for name, _ in log if not name.startswith("hook:") and name != "messages"
+    ] == []
+
+
+def test_scenario_of_gives_a_successor_its_slots_scenario_and_leaves_the_others_quiet():
+    steps = [{"name": "a"}]
+    scenarios = {"student5-g2": steps, "skeptic": [{"name": "s"}]}
+    assert agent.scenario_of(scenarios, "student5-g2") == (steps, False)
+    assert agent.scenario_of(scenarios, "student5-g3") == (steps, True)
+    assert agent.scenario_of(scenarios, "skeptic-F-001") == ([{"name": "s"}], False)
+    assert agent.scenario_of(scenarios, "student6-g1") == (
+        [{"name": "quiet", "idle": True}],
+        False,
+    )
 
 
 def test_the_idle_step_makes_no_call_after_the_stop_hook_and_the_restart_reads_the_nudge_in_the_catch_up(

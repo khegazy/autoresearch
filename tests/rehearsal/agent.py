@@ -31,7 +31,9 @@ it, ``|int`` and ``|stem`` convert); ``expect`` maps a path of the answer to a v
 or ``{"has": x}``, ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer;
 ``poll_s`` repeats the action until ``expect`` holds (``deadline_s``, ``soft`` ends quietly at the deadline);
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
-variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177) fills a refused pre-flight answer.
+variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177) fills a refused pre-flight answer;
+``again`` marks a step that builds state belonging to an agent, not to its slot (its problem, intent, approach, branch, or the trials that
+its reports cite): a successor runs it again (see below).
 
 Where it is, after a restart (nudge, revive, replacement): ``~/.rehearsal/steps.jsonl`` (:data:`STEPS`), in the agent's
 own home, which survives its container. It holds one line when a step that changes state begins and one when any step
@@ -39,6 +41,15 @@ ends, with the variables it saved; the lab's own state decides every wait. A sta
 did not end is not repeated: its effect is unknown, so the agent fails. A mismatch writes ``~/.rehearsal/FAILED``
 (:data:`FAILED`), exits 1 and prints nothing (the step is named in that file; an ``agent.died`` event carries the pane's last text, which must not say what the program is); a program that finds ``FAILED`` at its start only sleeps, so a
 revived container cannot run past a failure or loop through the watchdog's crash-loop stop.
+
+A successor (D-190: ``studentN-g3`` after ``studentN-g2``; the lab gives it a new home and a new clone) finds its scenario by its slot
+(:func:`scenario_of`) and waits, making no call, until the driver has handed it the journals of its predecessors: lines of the predecessors'
+``steps.jsonl`` marked ``"inherited": true``, put before its own (``run.hand_over``). It then runs its slot's scenario from the first step
+that no predecessor ended, with the variables they saved. Its problem, approach and branch are its own, since the lab refuses another
+agent's approach, so every step marked ``again`` is run again, in its place, whatever the predecessors did. A step that a predecessor began
+and did not end is run again only if repeating it leaves the same state (:func:`repeatable`); any other is skipped with a journal line,
+where an agent's own restart fails (its effect is unknown, and a successor must not stop the run for what its predecessor was doing when
+it was replaced).
 
 The driver (``run.py``) imports the names of these files from here, and writes two files into ``~/.rehearsal``: a
 usage request (:data:`USAGE_REQUEST`, the ``rate_limits`` object of Claude Code's status-line input, that is
@@ -202,17 +213,21 @@ class Context:
         self.roots["folder"] = self.folder
 
 
-def scenario_of(scenarios: dict, agent: str) -> list[dict]:
-    """Return the steps of ``agent``: its own entry, else its role's (the id up to the first ``-``: ``skeptic``, ``reviewer``, ``investigator``).
+def scenario_of(scenarios: dict, agent: str) -> tuple[list[dict], bool]:
+    """Return ``(steps, successor)`` for ``agent``: the entry of its id, else of its role or slot (the id up to the first ``-``: ``skeptic``, ``reviewer``, ``studentN``).
 
-    An agent with neither (the successor of a scripted slot, the second agent of a slot) idles quietly: it makes no call and prints nothing, and
-    nothing of the slot's steps is run twice.
+    Failing that, an entry of another generation of its slot (``studentN-g2`` for ``studentN-g3``) makes it a successor (``True``): it runs the
+    slot's scenario after its predecessors (:func:`main`). Only an agent with none of these (a slot that is not scripted, or one the driver
+    does not hand over) idles quietly: it makes no call and prints nothing, and nothing of the slot's steps is run twice.
     """
-    return (
-        scenarios.get(agent)
-        or scenarios.get(agent.split("-")[0])
-        or [{"name": "quiet", "idle": True}]
-    )
+    slot = agent.split("-")[0]
+    if steps := scenarios.get(agent) or scenarios.get(slot):
+        return steps, False
+    if steps := next(
+        (v for k, v in scenarios.items() if k.split("-")[0] == slot), None
+    ):
+        return steps, True
+    return [{"name": "quiet", "idle": True}], False
 
 
 def say(ctx: Context, text: str) -> None:
@@ -615,18 +630,44 @@ def run_step(ctx: Context, step: dict, begun: set[str]) -> None:
     journal(ctx, step["name"], "done", saved)
 
 
-def main(ctx: Context, steps: list[dict]) -> None:
-    """Walk ``steps`` from where the journal says this agent is, then stay parked (taking news and answering a wind-down) until the lab ends it."""
+def repeatable(step: dict) -> bool:
+    """Whether a step that an earlier agent began and did not end may be run again: repeating it leaves the same state (a ``write`` that replaces a file, ``git add``)."""
+    return ("write" in step and "prepend" not in step) or step.get("git", [""])[
+        0
+    ] == "add"
+
+
+def ended(lines: list[dict]) -> set[str]:
+    """The names of the steps that these ``steps.jsonl`` lines show done or skipped."""
+    return {e["step"] for e in lines if e["state"] in ("done", "skipped")}
+
+
+def main(ctx: Context, steps: list[dict], successor: bool = False) -> None:
+    """Walk ``steps`` from where the journal says this agent is, then stay parked (taking news and answering a wind-down) until the lab ends it.
+
+    A ``successor`` first waits, making no call, for the lines its predecessors left (``inherited``, put into its journal by the driver). The steps
+    they ended are not run again, but those marked ``again`` are; one that they began and did not end is run again if :func:`repeatable`, else skipped.
+    """
     ctx.folder.mkdir(mode=0o700, exist_ok=True)
     log = ctx.folder / STEPS
-    entries = []
-    for line in log.read_text().splitlines() if log.exists() else []:
-        try:
-            entries.append(json.loads(line))
-        except ValueError:  # a line cut off by a kill
-            continue
-    done = {e["step"] for e in entries if e["state"] in ("done", "skipped")}
-    begun = {e["step"] for e in entries if e["state"] == "begun"} - done
+    while True:
+        entries = []
+        for line in log.read_text().splitlines() if log.exists() else []:
+            try:
+                entries.append(json.loads(line))
+            except ValueError:  # a line cut off by a kill
+                continue
+        if not successor or any(e.get("inherited") for e in entries):
+            break
+        ctx.sleep(TICK_S)
+    own, inherited = (
+        [e for e in entries if bool(e.get("inherited")) == flag]
+        for flag in (False, True)
+    )
+    again = {s["name"] for s in steps if s.get("again")}
+    done = ended(own) | (ended(inherited) - again)
+    begun = {e["step"] for e in own if e["state"] == "begun"} - done
+    unsure = {e["step"] for e in inherited if e["state"] == "begun"} - done - again
     for entry in entries:
         ctx.scope.update(entry.get("saved", {}))
     if (ctx.folder / FAILED).exists():
@@ -637,7 +678,7 @@ def main(ctx: Context, steps: list[dict]) -> None:
         while True:
             ctx.sleep(TICK_S)
     if (
-        entries and ctx.agent != "standin"
+        own and ctx.agent != "standin"
     ):  # a restart: the lab's catch-up text, as Claude Code's resume hook delivers it
         ctx.scope["catch_up"] = ctx.hook(
             "session_start", {"hook_event_name": "SessionStart", "source": "resume"}
@@ -645,6 +686,13 @@ def main(ctx: Context, steps: list[dict]) -> None:
         journal(ctx, "resume", "done", {"catch_up": ctx.scope["catch_up"]})
     for step in steps:
         if step["name"] in done:
+            continue
+        if step["name"] in unsure and not repeatable(step):
+            say(
+                ctx,
+                f"{step['name']}: a predecessor began it and did not end it; skipped",
+            )
+            journal(ctx, step["name"], "skipped")
             continue
         try:
             run_step(ctx, step, begun)
@@ -666,4 +714,4 @@ if __name__ == "__main__":
     context = Context()
     if context.agent == "postdoc":
         threading.Thread(target=feed, args=(context.stdin,), daemon=True).start()
-    main(context, scenario_of(SCENARIO, context.agent))  # noqa: F821 - written in front of this file by build_roles.py
+    main(context, *scenario_of(SCENARIO, context.agent))  # noqa: F821 - written in front of this file by build_roles.py

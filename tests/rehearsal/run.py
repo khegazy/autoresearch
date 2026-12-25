@@ -141,7 +141,7 @@ RECORD_KINDS = (
 )  # the notebook records that the rows of ``phase2_rows`` read
 STUDENTS = CAST[1:3]  # the two students whose first trials start the planter's items
 PLANTER_SLOT = "student3"  # Phase 2's third student's slot, which may be scripted with a private scenario (D-147)
-PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the rehearsal's planter and the key of the scenario files; the scripted scenario is keyed on the id that runs it (``agent.scenario_of``), so the journal, the go files and the ``FAILED`` file are the folder of this id only; a successor idles. The live lab's is :attr:`Ctx.planter`
+PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the rehearsal's planter and the key of the scenario files. A successor of the slot runs the slot's scenario (``agent.scenario_of``) once :func:`hand_over` has given it its predecessors' journals and go files; the current agent is :attr:`Ctx.planter`. The live lab's first is :attr:`Ctx.first_planter`
 AGENT_COMMAND = [
     "/usr/bin/python3",
     "-I",
@@ -223,9 +223,23 @@ class Ctx:
     )
 
     @property
-    def planter(self) -> str:
-        """The id of the scripted planter: the one ``live-prepare`` recorded in the baseline (a baseline without ``planter``, or with a null one, is :data:`PLANTER`), :data:`PLANTER` in the rehearsal."""
+    def first_planter(self) -> str:
+        """The id of the scripted planter that ``live-prepare`` recorded in the baseline (a baseline without ``planter``, or with a null one, is :data:`PLANTER`), :data:`PLANTER` in the rehearsal."""
         return (self.baseline or {}).get("planter") or PLANTER
+
+    @property
+    def planter(self) -> str:
+        """The id of the agent that runs the planter's scenario now: the newest of the slot of :attr:`first_planter`, which a replacement of the planter moves to its successor (:func:`hand_over`)."""
+        first = self.first_planter
+        return max(
+            (
+                a
+                for a in agents(self)
+                if slot_of(a) == slot_of(first) and generation(a) >= generation(first)
+            ),
+            key=generation,
+            default=first,
+        )
 
     @property
     def cast(self) -> tuple[str, ...]:
@@ -458,6 +472,46 @@ def tell(ctx: Ctx, agent: str, name: str, text: str) -> None:
 def journal(ctx: Ctx, agent: str) -> list[dict]:
     """The lines of an agent's ``steps.jsonl``: ``{step, state, at, saved?}``, ``state`` being ``begun``, ``done`` or ``skipped``."""
     return read_jsonl(folder_of(ctx, agent) / STEPS)
+
+
+def hand_over(ctx: Ctx) -> None:
+    """Give the planter's successor what its predecessors left, once: their go files, then their ``steps.jsonl`` lines marked ``inherited``, put before the successor's own (``agent.main`` waits for them; the lab gives a successor a new home, and nothing else carries the journal over).
+
+    Only when :attr:`Ctx.planter` is not :attr:`Ctx.first_planter` and its program has started (its ``~/.rehearsal`` exists), and not again once its journal holds an inherited line.
+    A line that a predecessor itself inherited is left out (the older journal holds it), so a chain of replacements gives each line once, in order.
+    """
+    new = ctx.planter
+    folder, mine = folder_of(ctx, new), folder_of(ctx, new) / STEPS
+    if (
+        new == ctx.first_planter
+        or not folder.is_dir()
+        or any(e.get("inherited") for e in journal(ctx, new))
+    ):
+        return
+    older = sorted(
+        (
+            a
+            for a in agents(ctx)
+            if slot_of(a) == slot_of(new) and generation(a) < generation(new)
+        ),
+        key=generation,
+    )
+    for old in older:
+        for path in sorted(folder_of(ctx, old).glob(f"{GO}_*")):
+            if not (folder / path.name).exists():
+                tell(ctx, new, path.name, path.read_text())
+    lines = [
+        {"step": "handover", "state": "done", "at": utc_now()},
+        *(e for old in older for e in journal(ctx, old) if not e.get("inherited")),
+    ]
+    tell(
+        ctx,
+        new,
+        STEPS,
+        "".join(json.dumps({**e, "inherited": True}) + "\n" for e in lines)
+        + (mine.read_text() if mine.exists() else ""),
+    )
+    print(f"the journal and go files of {', '.join(older)} were handed to {new}")
 
 
 def scope(ctx: Ctx, agent: str) -> dict:
@@ -1284,7 +1338,7 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
     ``memory headroom``: the free memory (read once, never waited for, only while a checker runs; 0.0 is a value) is below ``admission_min_free_gib``. In the live lab it is this node's, not necessarily the one ``serve`` runs on.
     ``planted_failures``: a ``planted.failed`` event of the journal that is not tolerated (:func:`planted_failures`).
     ``events journal``, ``decisions journal`` (live only): the file is not the one the baseline was taken from (the line with the baseline's last ``seq`` is missing or another: a restore or a rotation, :func:`line_hash`).
-    ``planter`` (live only): a newer agent of the planter's slot than :attr:`Ctx.planter` (the baseline's) exists (it idles: ``agent.scenario_of`` keys the scenario on the planter's id), or the planter is missing or cannot run (:func:`can_run`: paused, or stopped by the owner or a rule); either way the scripted run cannot continue.
+    ``planter`` (live only): the current agent of the planter's slot (:attr:`Ctx.planter`: a replaced planter's successor runs the scenario on, :func:`hand_over`) is missing or cannot run (:func:`can_run`: paused, or stopped by the owner or a rule), so the scripted run cannot continue.
     In the live lab a check that crashes is a fault named by the exception's type only (its text may hold a path or a hidden run).
     """
 
@@ -1302,8 +1356,6 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
     def planter_lost() -> str:
         if not ctx.live:
             return ""
-        if any(slot_of(a) == PLANTER_SLOT and generation(a) > generation(ctx.planter) for a in agents(ctx)):
-            return "planter replaced; the scripted run cannot continue"
         record = agents(ctx).get(ctx.planter)
         return "" if record and can_run(record) else f"planter {ctx.planter} is {record['state'] if record else 'missing'}; the scripted run cannot continue"
 
@@ -1517,6 +1569,7 @@ def live_prepare(ctx: Ctx) -> None:
 def live_check(ctx: Ctx) -> None:
     """One look at the live acceptance run (run it on a heartbeat of 20 to 30 minutes): release the next planter item if its time has come, print each row, exit 1 if one is definitely FAIL.
 
+    It first hands a successor of the planter the journals and go files of its predecessors (:func:`hand_over`; run it at least once after a replacement).
     It waits for nothing, holds no lease, never pauses the lab and posts nothing. It counts only what the lab recorded after ``driver/baseline.json``
     (:func:`take_baseline`; :func:`main` refuses to run without it). At most one go file is written per call (the first of
     :func:`planter_items` once :func:`go_ready` says both student slots have a trial of their own, each later one once the
@@ -1530,8 +1583,12 @@ def live_check(ctx: Ctx) -> None:
     StageError
         If a check of :func:`faults` fails, after printing everything.
     """
+    try:
+        hand_over(ctx)
+    except Exception as error:
+        print(f"hand over to the planter: PENDING ({type(error).__name__} copying the journal)")
     items, folder = planter_items(ctx), folder_of(ctx, ctx.planter)
-    print(f"lab.phase is {ctx.phase} (the acceptance run is at 2)")
+    print(f"lab.phase is {ctx.phase} (the acceptance run is at 2); the planter's slot is run by {ctx.planter}")
     for n, item in enumerate(items):
         if not (folder / f"go_{item}").exists():
             try:
