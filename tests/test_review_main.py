@@ -499,14 +499,15 @@ def test_a_student_commit_fast_forwarded_onto_main_that_no_run_submitted_is_take
     rv,  # noqa: F811
 ):
     """The stated residual (D-179): an interior commit of the student's branch, the head of no run, fast-forwarded onto ``main`` before the guard, has no student ref, so it is taken for the owner's. The same commit, once fetched, is not."""
-    interior = rv.commit("cheat.py", "LEAK = 1\n")
-    head = rv.commit("cheat.py", "LEAK = 0\n")
+    git(rv.project, "checkout", "-q", "--detach", rv.base)
+    interior = commit_file(rv, "cheat.py", "LEAK = 1\n", "interior")
+    head = commit_file(rv, "cheat.py", "LEAK = 0\n", "head")
+    git(rv.project, "push", "-qf", rv.mirror, f"{head}:refs/heads/idea/1")
+    git(rv.project, "checkout", "-q", "idea/1")
     cover(
         rv, head
     )  # the interior commit is on the first-parent line of the reviewed range
-    record_student_commits(
-        rv.project, [rv.head, head], None
-    )  # the heads the lab fetched
+    record_student_commits(rv.project, [head], None)  # the head the lab fetched
     ff_main(rv, head)
     assert interior in rv.checkers.coverage(approach(rv)).own
     record_student_commits(rv.project, [interior], None)

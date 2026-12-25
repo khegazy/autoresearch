@@ -458,7 +458,7 @@ def fetch_commit(
     """Gate 3.3 to 3.5 of ``submit_trial`` (spec Sec. 5.3): bring a bundled branch into the lab's repositories, or refuse.
 
     1. **Import on the host** with :func:`fetch_agent_branch` (R-READ, ``bundle verify``, hardened
-       ``lab_git``): the commit lands in ``refs/lab/incoming/<agent id>`` and is recorded for good (:func:`record_student_commits`).
+       ``lab_git``): the commit lands in ``refs/lab/incoming/<agent id>``; it and its ancestors that ``main`` lacks are recorded for good (:func:`record_student_commits`).
     2. **Tree check** of the whole fetched tree: every file of ``protected`` (globs) is identical
        to ``main_branch``'s, no path shadows a protected Python module (``<name>/__init__.py`` beside a
        protected ``<name>.py``, or ``<name>.py`` beside a protected ``<name>/__init__.py``), and nothing is named as in :data:`FORBIDDEN_NAMES`. A refusal deletes the
@@ -511,8 +511,8 @@ def fetch_commit(
                 f"git refused the bundle of {branch}: {error}"
             ) from error
         record_student_commits(
-            lab_repo, [commit], project.main_ref
-        )  # before the check: a refused commit is a student's too
+            lab_repo, lab_git(lab_repo, "rev-list", commit, "--not", project.main_ref).split(), project.main_ref
+        )  # the head and its ancestors that ``main`` lacks (students see only the lab's ``main``, so none is the owner's); before the check: a refused commit is a student's too  # fmt: skip
         check_tree(lab_repo, commit, protected, project.main_branch)
         lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")
         lab_git(lab_repo, "push", "--quiet", str(hidden), f"+{ref}:{ref}")

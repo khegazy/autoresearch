@@ -198,6 +198,19 @@ def test_a_reviewers_branch_tip_is_recorded_like_a_students(fx):
     assert f"refs/lab/student/{tip} {tip}" in refs(fx.lab)
 
 
+def test_a_fetch_records_the_head_and_every_ancestor_that_main_lacks_and_no_commit_main_holds(
+    fx,
+):
+    """Interior commits of a submitted branch are the student's too (D-179): a head with two student commits below it gives three refs, none for ``main``'s commit."""
+    held = git(fx.lab, "rev-parse", "main")
+    commits = [fx.commit(model=f"x = {i}\n") for i in (1, 2, 3)]
+    assert fx.fetch() == commits[-1]
+    assert {
+        r.split("/")[-1] for r in refs(fx.lab).split() if "refs/lab/student/" in r
+    } == set(commits)
+    assert f"refs/lab/student/{held}" not in refs(fx.lab)
+
+
 def test_the_record_of_student_commits_is_idempotent_skips_a_missing_commit_and_writes_one_ref_each(
     fx,
 ):
