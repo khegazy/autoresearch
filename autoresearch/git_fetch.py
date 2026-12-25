@@ -40,7 +40,8 @@ https://git-scm.com/docs, unless noted):
   and ``.git`` path tricks behind CVE-2018-11235); git 2.51 applies it to a bundle's pack
   too (tested).
 * ``--no-recurse-submodules``, ``--no-tags``, ``--no-write-fetch-head`` and ``gc.auto=0``
-  keep the fetch to the one branch asked for.
+  keep the fetch to the one branch asked for; ``maintenance.auto=false`` keeps git from starting
+  its detached maintenance after a commit, merge or fetch (an orphan process the lab never waits for).
 * ``git bundle verify`` first: the bundle must be complete or its prerequisites must
   already be in the lab repository. A filtered (partial) bundle passes verify but the
   fetch's connectivity check refuses it (tested).
@@ -79,6 +80,7 @@ HARDENED_CONFIG: tuple[str, ...] = (
     "protocol.file.allow=always",
     "transfer.fsckObjects=true",
     "gc.auto=0",
+    "maintenance.auto=false",  # no detached ``git maintenance run --auto`` after a commit, merge or fetch (git-config(1)): it outlives the call as an orphan
 )
 # Largest bundle accepted, in bytes (interface spec Section 5.3, gate 3.3: 1 GiB, Proposed).
 BUNDLE_CAP = 1 << 30
