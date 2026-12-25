@@ -3621,6 +3621,16 @@ test lab to its clone's head. *Why:* a missing commit is found at once at start,
 urgent pings. Reviewed adversarially (no high finding); an automated security review found the token in the URL, which
 `redact_url` fixes. *Reverse if:* the lab gains its own fetch of `project.commit` changes at runtime; then check there.
 
+**D-170. `post_intent` refuses a link that is not an idea note or idea card id as `invalid`, naming the field (the lead,
+25 Dec 2026; found by the Phase 2 acceptance run).** *What:* `student1-g17` posted its P-007 intent with `links:
+["P-007"]` and was refused `not_found`, "no P-007". The student, the postdoc and the stand-in all read that as a missing
+problem; the postdoc held the request (R-0156) as a lab fault until the owner explained it. A link that is not an `N-` or
+`I-` id is now `invalid`, with a reason that says `links` takes only idea note and idea card ids and that the problem goes
+in `problem`; an `N-` or `I-` id that names no record is still `not_found`. The field's description in the tool schema and
+the student role say the same. *Why:* a refusal that names neither the field nor the rule stopped a student for 20 minutes and
+looked like a lab fault. The new code reveals nothing about which records exist, since it depends on the pattern of
+the id alone. *Reverse if:* `links` comes to accept other kinds of record.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

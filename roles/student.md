@@ -170,7 +170,8 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
 
 1. **State your intent.** Before an approach, call `post_intent` with the `problem`, a `text` of what you mean to do,
    and the three fields `method_family`, `component_changed` and `data_used` (each one line of at most 240
-   characters; they are how the lab finds work that overlaps yours). Add `links` to the records you build on.
+   characters; they are how the lab finds work that overlaps yours). Add to `links` the idea notes (`N-`) and idea cards (`I-`) you build on, and nothing else (the problem
+   goes only in `problem`).
    *Why:* two students who start the same approach in the same hours spend a budget twice, and the board can only
    tell them if each says what it is about to do.
 2. **Answer the pre-flight.** The reply lists the earlier work that matches your fields (`preflight` shows it again,
