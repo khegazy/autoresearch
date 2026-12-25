@@ -9,11 +9,11 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-24.
+updated 2026-12-25.
 
 ## Pull requests
 
-#1 to #58 are merged (#47 went in through #48). Since 23 Dec 2026 the lead agent merges pull requests
+#1 to #65 are merged (#47 went in through #48). Since 23 Dec 2026 the lead agent merges pull requests
 itself, with a merge commit, once each has had its adversarial review, its high-severity security
 findings are fixed and CI passes; it tells you after each merge. You may still review or merge any
 open pull request yourself. No pull request waits for you now.
@@ -27,9 +27,6 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
 - **Install `pybtex` and `defusedxml` in the lab's environment.** The library reads BibTeX with `pybtex` and arXiv's
   reply with `defusedxml`; both are in `pyproject.toml`, but the lab's own Python environment needs them installed
   (for example with `uv sync` in the environment the lab manager runs from).
-
-- **Raise `lab.phase` to 2 for the acceptance run, when the lead tells you.** Do not do it before then: from phase 2 the
-  lab refuses to load unless every checker role has a model (D-149), and the opening runs of each problem start at once.
 
 - **Home space.** `myquota` showed 79% used on 16 Dec 2026, after you freed 7 GiB (it was 95% on 14 Dec).
   Each lab's private repository and Claude Code's own files live on home, so keep a few GiB of headroom.
