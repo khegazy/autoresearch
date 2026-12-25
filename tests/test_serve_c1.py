@@ -228,6 +228,8 @@ def test_a_start_adopts_a_newer_main_of_origin_and_tells_everyone(lab, tmp_path)
     serve_to_step_5(lab)
     assert newer != before
     assert git(lab.scratch / "project", "rev-parse", "main") == git(lab.scratch / "mirror.git", "rev-parse", "main") == git(lab.scratch / "project-hidden", "rev-parse", "refs/lab/main") == newer  # fmt: skip
+    # the checked-out files moved too: a moved ref over old files looked like uncommitted changes, which the_lab.api committed back (25 Dec 2026)
+    assert git(lab.scratch / "project", "status", "--porcelain", "--untracked-files=no") == "" and git(lab.scratch / "project", "rev-parse", "HEAD") == newer  # fmt: skip
     (moved,) = [e for e in read_jsonl(lab.state / "events.jsonl") if e["event"] == "main.moved"]  # fmt: skip
     assert before in moved["summary"] and newer in moved["summary"] and "merge main into your branch" in moved["summary"]  # fmt: skip
     from autoresearch.lab_view import BROADCAST

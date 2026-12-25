@@ -3729,7 +3729,10 @@ the lab's `main` moves last, so the next start or poll repeats the whole step. (
 start: it is resolved with `^{commit}` and treated like a diverged origin. (3) In a lab with `github` settings the two paths could
 fight: `follow_main` now does nothing there. A low finding was also fixed: a merge on GitHub told no agent that `main` moved
 (`pr.merged` is journal-only); `adopt_main` now writes `main.moved` for both paths. *Reverse if:* the lab clones the project afresh
-at each start, or the owner moves `main` only through pull requests of the lab's own GitHub repository.
+at each start, or the owner moves `main` only through pull requests of the lab's own GitHub repository. *Addendum (the lead, 25 Dec 2026):* the lab's clone has `main` checked out, so the adopt moves it with `merge --ff-only`, which
+moves its files too. The lead's manual adopt in the live run moved only the ref; the old files then looked like uncommitted changes,
+the_lab.api's "pre-slurm submit" commit put the old tree back on `main` at the next experiment, and every merged branch was refused
+as changing protected files until `main` was restored.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 

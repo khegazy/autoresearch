@@ -154,6 +154,8 @@ def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool
     ``refs/heads/<main_branch>`` of ``<root>/project``; it is pushed to ``<root>/mirror.git`` (where agents clone from) as ``main`` and to
     ``<root>/project-hidden`` as ``refs/lab/main`` (that clone has ``main`` checked out). The pushes come first and the lab's own ``main``
     moves last, so a push that fails (a stale lock, a full disk) leaves the lab's ``main`` where it was and the next call does it all again.
+    Where ``main`` is checked out (the clone is made that way) it moves with ``merge --ff-only``, which moves its files too: a moved ref over
+    old files looks like uncommitted changes, and the_lab.api's "pre-slurm submit" commit then put the old tree back on ``main`` (25 Dec 2026).
 
     Parameters
     ----------
@@ -183,7 +185,12 @@ def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool
     old = lab_git(project, "rev-parse", "--verify", ref)
     lab_git(project, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
     lab_git(project, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
-    lab_git(project, "update-ref", ref, new)
+    if (
+        lab_git(project, "rev-parse", "--symbolic-full-name", "HEAD") == ref
+    ):  # checked out: its files move too
+        lab_git(project, "merge", "--ff-only", "--quiet", new)
+    else:
+        lab_git(project, "update-ref", ref, new)
     if old != new:
         emit(events, "main.moved", main_branch, f"{main_branch} moved from {old} to {new}: merge {main_branch} into your branch before your next trial")  # fmt: skip
     return True
