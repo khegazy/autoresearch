@@ -325,7 +325,7 @@ its expected range") can only be checked at the acceptance run, at the lab's own
 
 F6 needs a lab with `github` settings (the tool `open_pull_request` exists only then, package F, D-143). The in-process test gives its lab a stub
 GitHub that answers reads only and checks that the lab made no other call; the refusal comes before any push. The site rehearsal never has `github`
-settings: `prepare` refuses a source lab that has them (the clone would inherit the real repository and token), and leaves F6 out of the public planter's
+settings: `prepare` drops a source lab's (the clone would inherit the real repository and token), and leaves F6 out of the public planter's
 steps and items, so F4 is released after X1. The F6 row then prints the note "F6: not run, the lab has no github settings (Q-GH-2)". On the live lab,
 `live-prepare` makes a gap of an F6 item in a lab without `github`. A scripted planter whose scenario has no F6 item, in a lab that has `github`, gets
 a note that the item is required for the Phase 2 acceptance (not a failure). The `phase2` stage also checks that no `planted.failed` event appears other than the tolerated one described above, that one `review_test` job and one `skeptic_rerun` job ran, and the login node's free memory

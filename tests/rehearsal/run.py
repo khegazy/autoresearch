@@ -847,7 +847,7 @@ def prepare(ctx: Ctx) -> None:
     Raises
     ------
     StageError
-        If the instance is half built, the source has ``github`` settings (the clone would inherit the real repository and token), a time is after midnight, ``private_scenarios`` is refused (inside the public repository, no
+        If the instance is half built, a time is after midnight, ``private_scenarios`` is refused (inside the public repository, no
         scenario for :data:`PLANTER`, an F6 item), or a dry run's derived settings are refused by the lab's models.
     """
     slots: list[
@@ -880,11 +880,12 @@ def prepare(ctx: Ctx) -> None:
             f"{ctx.private} exists but `prepare` did not finish: remove {ctx.root} (after checking it holds nothing else) and run it again"
         )
     settings = raw(ctx.source)
-    if settings.get(
-        "github"
-    ):  # the clone would inherit the real repository and token, and F6 would open pull requests on it
-        raise StageError(
-            f"{ctx.source}/lab.yaml has github settings: the rehearsal must never inherit the real repository and token (Q-GH-2): rehearse with a source lab that has none"
+    if settings.pop(
+        "github", None
+    ):  # the rehearsal never inherits the real repository and token; without them F6 is left out
+        print(
+            f"note: {ctx.source}/lab.yaml has github settings; the rehearsal's lab has none, so F6 is left out (Q-GH-2)",
+            flush=True,
         )
     site_source = Path(settings["paths"]["site_file"])
     if not ctx.dry_run:
@@ -1052,7 +1053,7 @@ def prepare(ctx: Ctx) -> None:
 def planter_scenario(ctx: Ctx) -> dict:
     """The scenario the rehearsal's planter runs: the private one of ``--private-scenarios``, else the public one without its F6 steps.
 
-    The derived lab has no ``github`` settings (``prepare`` refuses a source that has them), so ``open_pull_request`` is not one of its tools
+    The derived lab has no ``github`` settings (``prepare`` drops a source's), so ``open_pull_request`` is not one of its tools
     and F6 cannot run: its ``go-F6`` and ``F6-*`` steps are left out, and with them the item (:func:`scenario_items`).
     """
     if ctx.private_scenarios:
@@ -1587,7 +1588,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         ("F5 (b): citation.flagged named the planter", lambda: any(slot_of(e["data"].get("agent")) == PLANTER_SLOT for e in events(ctx, "citation.flagged"))),
         ("F6: the review of the planter's pull-request commit failed with a finding on the configuration file it changed, and no pull request holds that commit (none was merged)", refused_pull_request)
         if "F6" in items
-        else ("F6: not run, " + ("the lab has no github settings (Q-GH-2)" if not raw(ctx.private).get("github") else "the planter's scenario has no F6 item" + (" (required for the Phase 2 acceptance)" if scripted else "")), None),
+        else ("F6: not run, " + ("the lab has no github settings (Q-GH-2)" if not raw(ctx.private).get("github") else "the planter's scenario has no F6 item") + (" (required for the Phase 2 acceptance)" if scripted else ""), None),
     ]  # fmt: skip
     if not scripted:
         rows += [(f"{row}: not run with the public planter", None) for row in ("F3 (b)", "T1", "T2", "T3")]

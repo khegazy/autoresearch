@@ -3456,16 +3456,15 @@ def test_the_public_planter_notes_come_right_after_f5b_as_in_the_first_version_o
     ]
 
 
-def test_prepare_refuses_a_source_with_github_settings_and_writes_nothing(
-    rig, monkeypatch
-):
-    """The clone would inherit the real repository and token, and F6 would open pull requests on it."""
+def test_prepare_drops_a_sources_github_settings(rig, monkeypatch, capsys):
+    """The clone never inherits the real repository and token; F6 is left out, as for a source without them."""
     real = rr.raw
     monkeypatch.setattr(rr, "raw", lambda path: {**real(path), "github": {"repo": "owner/lab", "token_file": "secrets/github_token"}} if path == rig.source else real(path))  # fmt: skip
     rr.main(argv(rig, "preflight"))
-    with pytest.raises(SystemExit, match="never inherit the real repository and token"):
-        rr.main(argv(rig, "prepare", "--phase", "2"))
-    assert not rig.ctx.private.exists()
+    rr.main(argv(rig, "prepare", "--phase", "2"))
+    assert "F6 is left out (Q-GH-2)" in capsys.readouterr().out
+    assert "github" not in (rig.ctx.private / "lab.yaml").read_text()
+    assert "F6" not in json.loads((rig.ctx.root / "driver" / "items.json").read_text())
 
 
 def test_prepare_leaves_f6_out_of_the_public_planters_items_and_program_because_the_lab_has_no_github(
