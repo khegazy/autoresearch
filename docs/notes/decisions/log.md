@@ -3587,8 +3587,39 @@ P-008, asked for help (R-0155), and the postdoc held the request as a lab fault.
 approved closing report of another agent that the student has not acknowledged (`owed_summaries(..., any_tags=True)`);
 the gate still owes only the matching ones. *Why:* an answer to a summary that is not owed costs nothing, and the
 alternative, storing the refused intent so both sides see the same tags, adds state for no gain. A test reproduces the
-deadlock and fails without the fix. *Reverse if:* answers to unrelated summaries become noise in the notebook; then
-record the refused intent's tags and match against them.
+deadlock and fails without the fix. The review found a cost: a student may now answer every approved summary at once, as `no_effect`, before any intent
+matches it, and so never meet the gate. Such answers are recorded under the student's name, and the reviewer of a later
+intent can see them. Also left as found: the refusal's list of the summaries still owed does not count the refused
+intent's tags. *Reverse if:* answers to unrelated summaries become noise in the notebook, or students are seen answering
+summaries before they read them; then record the refused intent's tags and match against them.
+
+**D-168. The self-check names its failing tests, and the container test helpers retry podman's transient start
+failure (the lead, 25 Dec 2026; #63).** *What:* before the Phase 2 restart the self-check's attack tests failed 1 of 33
+twice, and passed three times, and the self-check printed only the count. It now runs pytest with `-rfE` and prints the
+test ids of the summary lines (never their reasons, which can quote a test's private input). A cause that fits, though
+the self-check could not show it then, is a container that does not start: one start in about thirty fails with podman's `netlink: Unexpected sequence number`
+(status 126, `docs/sites/perlmutter.qmd` Section 7 item 8), which `Sessions.start` already retried for the agents.
+`run_container` and `start_container` in `tests/helpers.py` now retry it the same way, up to `START_ATTEMPTS`, removing
+the failed container before each new try. One `sessions.podman_run(podman, env, *args, check=True)` runs podman for the
+lab and for both helpers; `container_state` and `remove_container` are module functions of `sessions.py`, and the
+constant is `TRANSIENT_START_FAILURE`. *Why:* a self-check that fails at random cannot gate a restart, and one that does
+not say which test failed cannot be fixed. Reviewed adversarially twice; the findings (ids parsed from the wrong lines,
+no removal between tries, cleanup on an exception) were fixed. *Reverse if:* podman stops showing the netlink failure;
+then the retry can go.
+
+**D-169. `serve` refuses to start, or fetches, when the commit it scores with is missing from the lab's clone of the
+project (the lead, 25 Dec 2026; #64, found by the Phase 2 acceptance run).** *What:* `lab.yaml` pinned
+`project.working_evaluator.commit` to a commit made after the lab's clone `<scratch>/project` was made (17 Dec), so
+`git archive` of it failed and every visible scoring failed with `lab_io` from 03:15 to 03:44 UTC: 20 noise runs failed
+(the lab ran them again; no student budget was spent) and the owner received 19 urgent `lab.io_stalled` pings. The lead
+fixed the run by fetching the clone's `origin`. `lab_manager.check_scoring_commits(clone, settings, *, fetch)` now runs
+at `serve`'s start with `fetch=True`: a missing commit is fetched once from the clone's `origin` (any transport but
+`ext::`), and if it is still missing `serve` refuses, naming the setting, the commit, the clone and the origin. The
+self-check calls it with `fetch=False` from phase 2 and only reports. `redact_url` removes a user name, password, query
+and fragment from every URL in the message, since an HTTPS origin can carry a token. `tests/helpers.pin_project` pins a
+test lab to its clone's head. *Why:* a missing commit is found at once at start, not as a stream of failed trials and
+urgent pings. Reviewed adversarially (no high finding); an automated security review found the token in the URL, which
+`redact_url` fixes. *Reverse if:* the lab gains its own fetch of `project.commit` changes at runtime; then check there.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
