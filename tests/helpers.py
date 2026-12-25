@@ -33,10 +33,15 @@ from autoresearch.lab_manager import lock_status, process_start, start_server
 from autoresearch.lab_tools import Refusal
 from autoresearch.sessions import (
     MIRROR_MOUNT,
+    START_ATTEMPTS,
+    START_POLL_S,
+    TRANSIENT_START_FAILURE,
     AgentsConfig,
     LabManagerConfig,
     ModelEffort,
     Sessions,
+    container_state,
+    remove_container,
 )
 from autoresearch.submission import CancelTrial, SubmitTrial, write_lab_files
 
@@ -64,8 +69,8 @@ def write_fake(folder: Path, name: str, source: str) -> None:
     program.chmod(0o755)
 
 
-def wait_for(condition, what, timeout=30.0):
-    """Poll ``condition()`` until it is truthy; fail with ``what`` (and the output of ``serve``) after ``timeout`` seconds."""
+def wait_for(condition, what, timeout=30.0, poll=0.05):
+    """Poll ``condition()`` every ``poll`` seconds until it is truthy; fail with ``what`` (and the output of ``serve``) after ``timeout`` seconds."""
     deadline = time.monotonic() + timeout
     while not (found := condition()):
         if time.monotonic() > deadline:
@@ -76,8 +81,77 @@ def wait_for(condition, what, timeout=30.0):
                 )
             )
             pytest.fail(f"timed out waiting for {what}\n{output}")
-        time.sleep(0.05)
+        time.sleep(poll)
     return found
+
+
+def remove_failed(command: list[str], env: dict[str, str] | None) -> None:
+    """Remove the container that a failed ``podman-hpc run`` ``command`` may have left under its ``--name`` (the name would refuse the retry)."""
+    if "--name" in command:
+        remove_container(
+            command[command.index("--name") + 1],
+            command[0],
+            env or os.environ,
+            check=False,
+        )
+
+
+def run_container(command: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """Run the ``podman-hpc run`` ``command`` to its end; return the finished process (text, output captured).
+
+    On a busy login node podman's network helper (pasta) sometimes fails to start a container with
+    ``TRANSIENT_START_FAILURE`` (status 126; once in about thirty starts, docs/sites/perlmutter.qmd Section 7 item 8). In a
+    terminal (``--tty``) the text is in stdout, otherwise in stderr. Such a start is repeated, up to
+    ``START_ATTEMPTS`` in all, after the failed container is removed, as ``Sessions._launch`` does; any other failure is
+    returned as it is. ``check=True`` fails the test, with the output, if the command still fails.
+    """
+    check = kwargs.pop("check", False)
+    for _ in range(START_ATTEMPTS):
+        result = subprocess.run(command, capture_output=True, text=True, **kwargs)
+        if (
+            result.returncode == 0
+            or TRANSIENT_START_FAILURE not in result.stdout + result.stderr
+        ):
+            break
+        remove_failed(command, kwargs.get("env"))
+    if check and result.returncode:
+        pytest.fail(
+            f"{command[:3]} ended with status {result.returncode}: {(result.stdout + result.stderr)[-500:]!r}"
+        )
+    return result
+
+
+def start_container(
+    command: list[str], env: dict[str, str], name: str
+) -> subprocess.Popen:
+    """Start the long-running container ``name`` with ``command``; return its client once podman lists it as running.
+
+    The client's output (stdout and stderr together) is its ``stdout`` pipe. A start that fails with
+    ``TRANSIENT_START_FAILURE`` is repeated as in :func:`run_container`; the container must not end by itself while it
+    is waited for. On any exception the client is killed and the container removed before it is raised again.
+    """
+    for attempt in range(1, START_ATTEMPTS + 1):
+        client = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)  # fmt: skip
+        try:
+            wait_for(
+                lambda c=client: c.poll() is not None or container_state(name, command[0], env) == "running",
+                f"container {name} to run", 120, START_POLL_S,
+            )  # fmt: skip
+            if client.poll() is None:
+                return client
+            text = client.stdout.read()
+        except BaseException:
+            client.kill()
+            client.wait()
+            client.stdout.close()
+            remove_container(name, command[0], env, check=False)
+            raise
+        client.stdout.close()
+        remove_failed(command, env)
+        if TRANSIENT_START_FAILURE not in text or attempt == START_ATTEMPTS:
+            pytest.fail(
+                f"container {name} did not start (attempt {attempt}): {text[-500:]!r}"
+            )
 
 
 def serving(path: Path) -> bool:

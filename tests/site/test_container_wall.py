@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 from autoresearch.trial import podman_env
 
+from helpers import run_container
+
 pytestmark = [
     pytest.mark.site,
     pytest.mark.skipif(shutil.which("podman-hpc") is None, reason="needs podman-hpc"),
@@ -80,7 +82,7 @@ print(json.dumps({
 
 @pytest.fixture(scope="module")
 def host(tmp_path_factory):
-    """Serve 'pong' on host TCP (all addresses) and on a Unix socket; pull the image once.
+    """Serve 'pong' on host TCP (all addresses) and on a Unix socket; pull the image if absent.
 
     Binding all addresses covers both routes a container might use: the host's loopback
     and the node's own address, which podman's default maps to 169.254.1.2.
@@ -107,9 +109,12 @@ def host(tmp_path_factory):
     # podman-hpc keeps its default image store under $SCRATCH/storage; pointing SCRATCH
     # at the lab's folder keeps it there.
     env = podman_env(scratch)
-    subprocess.run(
-        ["podman-hpc", "pull", IMAGE], env=env, check=True, capture_output=True
-    )
+    # Pulled only when absent: Docker Hub refuses an anonymous pull ("toomanyrequests") once the node's address
+    # has made too many (measured 24 Dec 2026, after about 25 test runs on one node), which errored both tests of this module.
+    if subprocess.run(["podman-hpc", "image", "exists", IMAGE], env=env).returncode:
+        subprocess.run(
+            ["podman-hpc", "pull", IMAGE], env=env, check=True, capture_output=True
+        )
     yield {"port": servers[0].getsockname()[1], "sock_dir": sock_dir, "env": env}
     for server in (
         servers
@@ -129,9 +134,7 @@ def probe(host, network, extra_env=None, extra_args=()):
     cmd = ["podman-hpc", "run", "--rm", *network_flag, *extra_args,
            "-e", f"PROBE_PORT={host['port']}", "-e", f"ANTHROPIC_V4={ANTHROPIC_V4}", "-e", f"HOST_HOME={os.environ['HOME']}",
            "-v", f"{host['sock_dir']}:/sock:ro", IMAGE, "python", "-c", PROBE]  # fmt: skip
-    out = subprocess.run(
-        cmd, env=env, check=True, capture_output=True, text=True, timeout=180
-    )
+    out = run_container(cmd, env=env, check=True, timeout=180)
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
@@ -210,10 +213,10 @@ def test_forwarder_in_one_container_is_private_to_it(host):
         f"run(('0.0.0.0', {any_port}))\n"
     )
     name = f"spfwd-{nonce[:12]}"
-    subprocess.run(
+    run_container(
         ["podman-hpc", "run", "-d", "--rm", "--name", name, "--network", AGENT_NETWORK,
          IMAGE, "python", "-c", serve],
-        env=host["env"], check=True, capture_output=True, timeout=180,
+        env=host["env"], check=True, timeout=180,
     )  # fmt: skip
     try:
         # The forwarder works from inside its own container (else the test proves nothing).
@@ -232,11 +235,11 @@ def test_forwarder_in_one_container_is_private_to_it(host):
             [sys.executable, "-c", READ_NONCE], env={"NONCE": nonce, "TARGETS": targets},
             check=True, capture_output=True, text=True, timeout=120,
         )  # fmt: skip
-        from_other = subprocess.run(
+        from_other = run_container(
             ["podman-hpc", "run", "--rm", "--network", AGENT_NETWORK,
              "-e", f"NONCE={nonce}", "-e", f"TARGETS={targets}",
              IMAGE, "python", "-c", READ_NONCE],
-            env=host["env"], check=True, capture_output=True, text=True, timeout=180,
+            env=host["env"], check=True, timeout=180,
         )  # fmt: skip
         assert not any(json.loads(from_host.stdout).values())
         assert not any(json.loads(from_other.stdout.strip().splitlines()[-1]).values())

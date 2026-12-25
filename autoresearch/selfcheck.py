@@ -35,6 +35,7 @@ from autoresearch.submission import (
 # The same smoke test as scripts/install_the_lab_api.sh: the patched executor is the one installed.
 _PATCHED = "from the_lab.executors.slurm import SlurmExecutor as S; assert hasattr(S, 'abandon_submission') and hasattr(S, 'find_job')"
 _NO_TESTS_COLLECTED = 5  # pytest's exit code when ``-m selfcheck`` selects nothing
+MAX_NAMED = 10  # failed attack tests named in the report; the rest are counted in pytest's summary line
 
 
 def models_of(annotation: object) -> tuple[type[BaseModel], ...]:
@@ -247,10 +248,24 @@ def self_check(
         str(f) for f in tests.rglob("test_*.py") if "selfcheck" in f.read_text()
     )
     attack = subprocess.run(  # noqa: S603
-        [sys.executable, "-m", "pytest", "-m", "selfcheck", "-q", "--no-header", "-p", "no:cacheprovider", *(files or [str(tests)])],
+        [sys.executable, "-m", "pytest", "-m", "selfcheck", "-q", "--no-header", "-rfE", "-p", "no:cacheprovider", *(files or [str(tests)])],
         capture_output=True, text=True, cwd=tests, env={**os.environ, "AUTORESEARCH_PRIVATE": str(private)},
     )  # fmt: skip
-    summary = (attack.stdout.strip().splitlines() or [""])[-1]
+    output = attack.stdout.strip().splitlines() or [""]
+    # Only the test ids of the ``-rfE`` lines after "short test summary info" are reported, never their " - reason": an
+    # assertion text can hold content of the private lab, and the report is pasted into public places.
+    after = output[
+        next(
+            (i for i, line in enumerate(output) if "short test summary info" in line),
+            len(output),
+        ) :
+    ]
+    named = [
+        line.split(" - ", 1)[0]
+        for line in after
+        if line.startswith(("FAILED ", "ERROR "))
+    ]
+    summary = output[-1]
     if attack.returncode == _NO_TESTS_COLLECTED:
         results.append(
             (
@@ -269,7 +284,7 @@ def self_check(
             (
                 "PASS" if ran else "FAIL",
                 "attack tests (proofs S6, S11, S18, S19)",
-                summary,
+                "\n".join([summary, *named[:MAX_NAMED]]),
             )
         )
     for status, name, detail in results:
