@@ -22,8 +22,13 @@ import sys
 import time
 from pathlib import Path
 
+from process_alive import (
+    orphaned,
+)  # written next to this program by ``conftest.write_fake``
+
 home = Path(os.environ["HOME"])
 args = sys.argv[1:]
+parent = os.getppid()
 
 
 def write_atomically(path, text):
@@ -97,5 +102,7 @@ write_atomically(
     json.dumps({"args": args, "env": dict(os.environ), "cwd": os.getcwd()}),
 )
 signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
-while True:
+while not orphaned(
+    parent
+):  # the container ended without signalling it (its ``podman run`` was killed): nothing else would end it
     time.sleep(0.1)

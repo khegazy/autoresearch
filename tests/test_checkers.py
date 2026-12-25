@@ -90,7 +90,7 @@ def make_rig(lab):
         git(project, "add", "-A"), git(project, "commit", "-qm", "feature")
         head = git(project, "rev-parse", "HEAD")
         mirror = p.root / "mirror.git"
-        git(p.root, "clone", "-q", "--bare", project, mirror)
+        git(p.root, "clone", "-q", "--config", "maintenance.auto=false", "--bare", project, mirror)  # fmt: skip  # maintenance.auto=false in the repository's own config: a local push starts receive-pack with the -c and environment settings cleared (git's local_repo_env, connect.c)
         git(
             project, "push", "-q", mirror, f"{head}:refs/heads/idea/1"
         )  # the branch of A-001, as a trial publishes it

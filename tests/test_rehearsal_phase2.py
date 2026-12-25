@@ -170,11 +170,14 @@ class Chain2(Chain):
             lab.root,
             "clone",
             "-q",
+            "--config",
+            "maintenance.auto=false",  # in the repository's own config: a local push starts receive-pack with the -c and environment settings cleared (git's local_repo_env, connect.c)
             "--bare",
             lab.root / "project",
             lab.root / "mirror.git",
         )
         git(lab.root, "init", "-q", "-b", "main", "project-hidden")
+        git(lab.root / "project-hidden", "config", "maintenance.auto", "false")
         (lab.private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
         git(lab.private, "init", "-q", "-b", "main")
         git(lab.private, "add", "lab.yaml")

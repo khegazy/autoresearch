@@ -26,6 +26,7 @@ from pathlib import Path
 
 from process_alive import (
     alive,
+    orphaned,
 )  # written next to this program by ``conftest.write_fake``
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +53,7 @@ def record(name):
 
 
 def run(args):
+    parent = os.getppid()  # the pane's wrapper, in the lab; the test, in a helper
     name = args[args.index("--name") + 1]
     (ROOT / "containers").mkdir(exist_ok=True)
     if record(name) is not None:
@@ -122,7 +124,15 @@ def run(args):
     )
     if signalled:
         child.terminate()
-    status = child.wait()
+    while True:
+        try:
+            status = child.wait(0.05)
+            break
+        except subprocess.TimeoutExpired:
+            if orphaned(
+                parent
+            ):  # the pane that ran this client ended: nobody is left to signal it, so the container ends too
+                child.kill()
     (ROOT / "containers" / f"{name}.json").unlink(missing_ok=True)  # --rm
     return status
 

@@ -158,9 +158,12 @@ def test_a_reload_cannot_change_the_agent_command(lab, reloading):  # noqa: F811
 
 @pytest.fixture
 def scripted_probe(lab, probe):  # noqa: F811
-    """The fake ``claude`` copied to a path of its own and removed from the PATH: only ``probe_command`` can reach it."""
+    """The fake ``claude`` (and the ``process_alive.py`` it imports) copied to a path of its own and removed from the PATH: only ``probe_command`` can reach it."""
     command = [str(lab.root / "scripted_probe")]
     shutil.copy(lab.bin / "claude", command[0])
+    shutil.copy(
+        lab.bin / "process_alive.py", lab.root
+    )  # the fake imports it from its own folder
     (lab.bin / "claude").unlink()
     return *probe, command
 

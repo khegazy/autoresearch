@@ -1,15 +1,27 @@
-"""The leftover-process check of ``conftest.py``: the worker adopts orphans and finds them whatever their command line, and nothing in it takes a ``Popen`` child's exit status."""
+"""The leftover-process checks of ``conftest.py``: the worker adopts orphans and finds them whatever their command line, a test that leaves one fails by name, and nothing in it takes a ``Popen`` child's exit status."""
 
 import importlib.util
+import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
 import pytest
 
-from helpers import FAKES, LINUX, descendants, gone, reap_orphan_zombies, wait_for
+from helpers import (
+    FAKES,
+    HERE,
+    LINUX,
+    descendants,
+    gone,
+    make_control,
+    processes_under,
+    reap_orphan_zombies,
+    wait_for,
+)
 
 pytestmark = pytest.mark.skipif(
     not LINUX, reason="needs Linux (child subreaper, /proc)"
@@ -74,3 +86,31 @@ def test_an_adopted_orphan_that_ended_is_reaped_but_a_popen_child_keeps_its_exit
     assert reap_orphan_zombies() >= 1
     assert pid not in descendants() and owned.pid in descendants()
     assert owned.wait(timeout=10) == 3
+
+
+def test_a_test_that_leaves_a_process_in_its_folder_fails_by_name_and_the_process_is_killed(
+    tmp_path,
+):
+    """A nested pytest run (this ``conftest.py`` loaded as a plugin) of a test that starts a ``sleep`` and never ends it."""
+    (tmp_path / "test_leak.py").write_text("import subprocess\n\n\ndef test_leak(tmp_path):\n    subprocess.Popen(['sleep', '63'], cwd=tmp_path)\n")  # fmt: skip
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "test_leak.py", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--basetemp", "inner"],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")]))},
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert done.returncode == 1 and "test_leak.py::test_leak left processes running (now killed)" in done.stdout + done.stderr  # fmt: skip
+    assert "sleep 63" in done.stdout and not [p for p, line in processes_under(tmp_path) if "sleep 63" in line]  # fmt: skip
+
+
+def test_a_fake_container_ends_with_the_pane_that_runs_it(lab):
+    """Killing the pane's wrapper (as an end of the test run would) leaves no ``podman-hpc run`` and no ``claude`` behind."""
+    make_control(lab, "postdoc")
+    wrapper = json.loads(
+        (lab.sockets / "fake_tmux" / "test-lab--postdoc.json").read_text()
+    )["pid"]
+    pids = [
+        pid for pid, _ in processes_under(lab.root) if pid != wrapper
+    ]  # the fake podman-hpc run and the fake claude
+    assert len(pids) >= 2
+    os.kill(wrapper, signal.SIGKILL)
+    wait_for(lambda: all(gone(pid) for pid in pids), "the container's processes to end")
