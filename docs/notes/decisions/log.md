@@ -3552,6 +3552,30 @@ since a wider bound would stop guarding the 15 s the spec allows; lower bounds a
 assertions, which slowness cannot break. *Not verified locally:* the edits to `tests/the_lab_api/test_slurm_patches.py`,
 which need `the_lab` and run only in CI. *Reverse if:* the pinned check misses CI failures again; then measure the GitHub
 runner's load and pin to match it.
+**D-166. The Phase 2 acceptance run on the live test lab is checked by two read-only driver stages scoped by a
+baseline (the lead, 24 Dec 2026; live acceptance tooling).** *What:* the rehearsal driver (`tests/rehearsal/run.py`)
+was rehearsal-only: `prepare` rewrites settings, its lease ends the lab after three hours, and `phase2` waits for the
+scripted students. Two stages without a lease were added. `live-prepare` checks that the live lab is ready for Phase 2
+(models and settings, the private repo, the scripted planter slot and its role file, the F3 approval split against the
+private scenario, the planter's `-done` steps) and collects every gap; it also reports as gaps leftover files of an
+earlier scripted run (by name and count only), a planter slot that already has a successor, a `serve` that still holds a live lock, and a template missing from the
+lab. When no gap remains it writes `driver/baseline.json`: the last `seq` of `events.jsonl` and of `decisions.jsonl` with a
+hash of the line at that `seq` in each, the ids of existing runs, notebook records and candidates, and the agents
+already stopped with their reason and stop time. A rerun is refused without `--force`, because it moves the baseline.
+`live-check` refuses without a baseline (exit 2) and evaluates the Phase 2 rows (one definition, `phase2_rows`, shared
+with the rehearsal), the fault checks and the go-file releases on what came after the baseline only, so Phase 1 history
+can neither satisfy nor fail a row; if the line at the baseline `seq` is missing or changed it prints FAIL ("restore or
+rotation"), because `JsonlLog` numbers new lines from the last one, so a journal cut back to an older copy reuses seqs.
+Students are matched by slot, so a successor `student1-g2` counts; the scripted planter is `student3-g1` only, since
+`agent.scenario_of` keys its scenario on that id and a successor idles, so a replaced planter is a FAIL.
+A crash prints only its exception type and exits 1, like a FAIL. The procedure is: stop `serve`, run `live-prepare`,
+raise `lab.phase` to 2, start `serve`, then run `live-check` periodically (`docs/design/test_lab.qmd`). The rehearsal
+`phase2`'s output is unchanged. *Why:* the acceptance run uses the private test lab, which already holds Phase 1 runs
+and records; a first version read the whole history and would have released the first fault at once and never passed
+OV. Reviewed adversarially four times: 2 high on the first version (that history); then 2 high, 4 medium and 7 low;
+then 2 medium, one of them a regression from following the planter by slot, and 3 low; then 2 low. All are fixed, and
+each baseline filter has a test that fails without it, except that the slot pattern covers `student1` to `student8`
+only (the test lab has three students). *Reverse if:* the lab gains a per-phase event index; then scope by it instead.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 

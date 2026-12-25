@@ -515,8 +515,13 @@ def test_a_half_built_instance_is_not_built_over(prepared):
 
 
 @pytest.mark.parametrize(
-    "stage", [s for s in rr.STAGES if s not in ("prepare", "phase2", "lease")]
-)  # phase2 is a stage of a phase 2 instance: see its own test; the lease is not run by hand
+    "stage",
+    [
+        s
+        for s in rr.STAGES
+        if s not in ("prepare", "phase2", "lease", "live-prepare", "live-check")
+    ],
+)  # phase2 is a stage of a phase 2 instance: see its own test; the lease is not run by hand; the live stages refuse a dry run
 def test_dry_run_runs_no_command_for_any_stage(prepared, monkeypatch, capsys, stage):
     def refuse(*args, **kwargs):
         raise AssertionError(f"a dry run ran {args}")
@@ -849,7 +854,13 @@ def prepared2(rig):
 
 
 def test_the_stage_order_is_coherent_every_stage_has_a_predecessor_that_is_a_stage():
-    assert set(rr.PREDECESSOR) == set(rr.STAGES) - {"preflight", "cleanup", "lease"}
+    assert set(rr.PREDECESSOR) == set(rr.STAGES) - {
+        "preflight",
+        "cleanup",
+        "lease",
+        "live-prepare",
+        "live-check",
+    }
     assert set(rr.PREDECESSOR.values()) <= set(rr.STAGES) and set(
         rr.STAGE_PHASE
     ) <= set(rr.STAGES)
@@ -2080,3 +2091,1124 @@ def test_the_message_says_so_when_the_pause_failed(started, hook, monkeypatch):
     with pytest.raises(SystemExit):
         rr.main(argv(started, "flow", "--alert-private", str(hook.private)))
     assert "NOT paused" in hook.posts[0][0]["text"]
+
+
+# ------------------------------------------------------------------------------------ the live acceptance run
+
+ITEMS = ["OV", "F1", "F2"]
+HIDDEN = "H-000123"
+CHECKERS = {
+    "skeptic": {"max_tool_calls": 150, "max_minutes": 60},
+    "reviewer": {"max_tool_calls": 200, "max_minutes": 90, "config_paths": [], "minor_max_lines": 20},
+    "investigator": {"max_tool_calls": 200, "max_minutes": 120},
+}  # fmt: skip
+
+
+def commit_all(repo: Path) -> None:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "live")
+
+
+@pytest.fixture
+def live(rig, monkeypatch):
+    """A writable clone of the made-up lab as the *live* lab (acceptance-ready except the role file), its planter folder, and ``rig.ctx`` pointed at it.
+
+    ``live.edit(fn)`` edits and commits lab.yaml; ``live.main(stage)`` runs a live stage; nothing of the lease, a pause or Slack may run.
+    """
+    folder = rig.tmp / "live" / "test-lab"
+    subprocess.run(["git", "clone", "-q", str(rig.source), str(folder)], check=True)
+    planter = folder / "planter"
+    planter.mkdir(mode=0o700)
+    steps = [{"name": name} for i in ITEMS for name in (f"go-{i}", f"{i}-done")] + [
+        {
+            "name": "F3-submit",
+            "args": {"template": "poisson", "seeds": list(range(2, 10))},
+        }
+    ]
+    (planter / "planter.json").write_text(
+        json.dumps({"agent": rr.PLANTER, "role": "student", "steps": steps})
+    )
+    with (folder / ".gitignore").open("a") as file:
+        file.write("planter/role.md\n")
+    lab = yaml.safe_load((folder / "lab.yaml").read_text())
+    lab |= {"students": {"count": 3, "max_jobs": 2}, "checkers": CHECKERS}
+    lab["lab"]["phase"] = 2
+    lab["project"]["case_set"] = "full-v2"
+    lab["evaluation"]["noise_seeds"] = 8
+    lab["budget"]["approval"]["per_batch"] = (
+        0.1  # node-hours: between one trial (0.029) and the F3 batch of 8 seeds (0.232)
+    )
+    lab["lab_manager"]["scripted"] = {
+        "student3": {"command": rr.AGENT_COMMAND, "role_file": str(planter / "role.md")}
+    }
+    (folder / "lab.yaml").write_text(yaml.safe_dump(lab))
+    commit_all(folder)
+    rig.ctx = rr.Ctx(rig.tmp / "acceptance", folder, live=True, worktree=rig.worktree)
+    for name in ("abort", "extend_lease", "launch_lease", "lease_pid"):
+        monkeypatch.setattr(
+            rr,
+            name,
+            lambda *a, name=name, **k: pytest.fail(f"a live stage called {name}"),
+        )
+    monkeypatch.setattr(
+        rr.httpx, "post", lambda *a, **k: pytest.fail("a live stage posted")
+    )
+
+    def edit(change) -> None:
+        raw = yaml.safe_load((folder / "lab.yaml").read_text())
+        change(raw)
+        (folder / "lab.yaml").write_text(yaml.safe_dump(raw))
+        commit_all(folder)
+
+    def main(stage: str, *extra: str) -> None:
+        rr.main([stage, "--root", str(rig.ctx.root), "--source", str(folder), *extra])
+
+    return types.SimpleNamespace(
+        rig=rig, folder=folder, planter=planter, edit=edit, main=main, ctx=rig.ctx
+    )
+
+
+def test_live_prepare_builds_the_role_file_and_the_item_order_and_never_writes_the_lab(
+    live, capsys
+):
+    before = (live.folder / "lab.yaml").read_bytes()
+    head = git(live.folder, "rev-parse", "HEAD")
+    live.main("live-prepare")
+    out = capsys.readouterr().out
+    role = live.planter / "role.md"
+    assert (
+        stat.S_IMODE(role.stat().st_mode) == 0o600
+        and f'"{rr.PLANTER}": [' in role.read_text()
+    )
+    items = live.ctx.root / "driver" / "items.json"
+    assert (
+        json.loads(items.read_text()) == ITEMS
+        and stat.S_IMODE(items.stat().st_mode) == 0o600
+    )
+    assert stat.S_IMODE((live.ctx.root / "driver").stat().st_mode) == 0o700
+    assert (live.folder / "lab.yaml").read_bytes() == before and git(
+        live.folder, "rev-parse", "HEAD"
+    ) == head
+    assert git(live.folder, "status", "--porcelain") == "" and "live-prepare ok" in out
+    assert (
+        "lab.phase is 2" in out
+        and "overfit_gap is" in out
+        and "Owner here" in out
+        and "learning-rate schedule" in out
+    )
+    assert (
+        not (live.ctx.root / "driver" / "live-prepare.json").exists()
+        and live.rig.lab_commands == []
+    )
+
+
+def drop(*keys):
+    def change(raw):
+        node = raw
+        for key in keys[:-1]:
+            node = node[key]
+        del node[keys[-1]]
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("change", "action"),
+    [
+        (lambda raw: raw["students"].update(count=2), "set students.count to 3 (it is 2)"),
+        (lambda raw: raw["jobs"].update(total_max=5), "set jobs.total_max to 4 (it is 5)"),
+        (lambda raw: raw["project"].update(case_set="sel-v1"), "set project.case_set to full-v2 (it is sel-v1)"),
+        (drop("lab_manager", "scripted"), "set lab_manager.scripted.student3 to"),
+        (lambda raw: raw["lab_manager"]["scripted"]["student3"].update(command=["claude"]), "set lab_manager.scripted.student3 to"),
+        (drop("evaluation", "noise_run"), "add evaluation.noise_run"),
+        (drop("checkers", "skeptic"), "add checkers.skeptic"),
+        (lambda raw: raw["evaluation"].update(noise_seeds=1), "evaluation.noise_seeds:"),  # the lab's own model refuses it
+    ],
+)  # fmt: skip
+def test_live_prepare_prints_each_gap_as_an_action_and_never_edits_lab_yaml(
+    live, capsys, change, action
+):
+    live.edit(change)
+    before = (live.folder / "lab.yaml").read_bytes()
+    with pytest.raises(SystemExit, match=r"gap\(s\) above"):
+        live.main("live-prepare")
+    assert (
+        f"ACTION for the lead: {action}" in capsys.readouterr().out
+        or action in capsys.readouterr().out
+    )
+    assert (live.folder / "lab.yaml").read_bytes() == before
+
+
+def test_live_prepare_reports_the_phase_and_an_uncommitted_change_without_touching_either(
+    live, capsys
+):
+    live.edit(lambda raw: raw["lab"].update(phase=1))
+    (live.folder / "lab.yaml").write_text(
+        (live.folder / "lab.yaml").read_text() + "# unsaved\n"
+    )
+    before = (live.folder / "lab.yaml").read_bytes()
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert (
+        "lab.phase is 1" in out
+        and "uncommitted changes" in out
+        and (live.folder / "lab.yaml").read_bytes() == before
+    )
+
+
+def test_live_prepare_says_when_the_role_file_would_be_untracked(live, capsys):
+    (live.folder / ".gitignore").write_text(
+        "backups/\nstate/\nsecrets/\nlogin_node.txt\n"
+    )
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert (
+        "uncommitted changes" in out and "planter/role.md" not in out
+    )  # git's file names are not printed
+
+
+def test_live_prepare_refuses_a_planter_folder_that_is_not_private_and_a_root_in_the_public_repository(
+    live,
+):
+    live.planter.chmod(0o755)
+    with pytest.raises(SystemExit, match=r"not mode 700"):
+        live.main("live-prepare")
+    live.planter.chmod(0o700)
+    with pytest.raises(SystemExit, match=r"public repository"):
+        rr.main(
+            [
+                "live-prepare",
+                "--root",
+                str(rr.PUBLIC_REPO / "x"),
+                "--source",
+                str(live.folder),
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    "flag", [["--dry-run"], ["--probe"], ["--phase", "2"], ["--alert-private", "/x"]]
+)
+def test_live_stages_take_only_the_two_paths(live, flag):
+    for stage in ("live-prepare", "live-check"):
+        with pytest.raises(SystemExit) as stop:
+            live.main(stage, *flag)
+        assert stop.value.code == 2
+
+
+# ------------------------------------------------------------------------------------------------ live-check
+
+
+@pytest.fixture
+def running(live):
+    """The live lab after ``live-prepare``, its planter's ``~/.rehearsal`` made, and helpers for what the lab records."""
+    live.main("live-prepare")
+    ctx = live.ctx
+    live.go = lambda item: rr.folder_of(ctx, rr.PLANTER) / f"go_{item}"
+    live.gos = lambda: [i for i in ITEMS if live.go(i).exists()]
+    live.trial = lambda student, n=1: (
+        (ctx.state / "runs" / f"T-{n:06d}").mkdir(parents=True, exist_ok=True),
+        (ctx.state / "runs" / f"T-{n:06d}" / "run.json").write_text(json.dumps({"trial": f"T-{n:06d}", "kind": "agent", "student": student})),
+    )  # fmt: skip
+    live.check = lambda: live.main("live-check")
+    return live
+
+
+def test_live_check_releases_the_first_item_only_after_both_real_students_have_a_trial_of_their_own(
+    running, capsys
+):
+    rig = running.rig
+    running.check()
+    assert (
+        "the planter has not started" in capsys.readouterr().out
+        and not rr.folder_of(running.ctx, rr.PLANTER).exists()
+    )
+    rig.journal(rr.PLANTER, "start")
+    rig.journal("student1-g1", "ov-submit")  # a scripted journal says nothing live
+    rig.journal("student2-g1", "ov-submit")
+    running.trial("student1-g1", 1)
+    running.trial(rr.PLANTER, 2)  # the planter's own trial is not a student's
+    running.check()
+    assert running.gos() == [] and "go_OV: not yet" in capsys.readouterr().out
+    running.trial("student2-g1", 3)
+    running.check()
+    assert running.gos() == ["OV"] and "go_OV: released now" in capsys.readouterr().out
+    assert (
+        running.go("OV").read_text() == "go\n"
+        and stat.S_IMODE(running.go("OV").stat().st_mode) == 0o600
+    )
+
+
+def test_live_check_releases_one_item_per_call_each_after_the_previous_one_is_done(
+    running, capsys
+):
+    rig = running.rig
+    for n, student in enumerate(rr.STUDENTS):
+        running.trial(student, n + 1)
+    rig.journal(
+        rr.PLANTER, "OV-done"
+    )  # OV and F1 are both done in the journal while no go file exists: still one release per call
+    rig.journal(rr.PLANTER, "F1-done")
+    seen = []
+    for _ in range(4):
+        running.check()
+        seen.append(running.gos())
+    assert seen == [["OV"], ["OV", "F1"], ["OV", "F1", "F2"], ["OV", "F1", "F2"]]
+    assert "every go file is written (3)" in capsys.readouterr().out
+
+
+def test_live_check_waits_for_the_previous_items_done_step(running, capsys):
+    for n, student in enumerate(rr.STUDENTS):
+        running.trial(student, n + 1)
+    running.rig.journal(rr.PLANTER, "OV-begun", state="begun")
+    for _ in range(3):
+        running.check()
+    assert running.gos() == ["OV"] and "go_F1: not yet" in capsys.readouterr().out
+    running.rig.journal(rr.PLANTER, "OV-done")
+    running.check()
+    assert running.gos() == ["OV", "F1"]
+
+
+def test_live_check_does_nothing_of_the_rehearsals_lease_pause_or_slack_and_leaves_no_marker(
+    running,
+):
+    for n, student in enumerate(rr.STUDENTS):
+        running.trial(student, n + 1)
+    running.rig.journal(rr.PLANTER, "start")
+    running.rig.calls.clear()
+    running.check()
+    driver = running.ctx.root / "driver"
+    assert sorted(p.name for p in driver.iterdir()) == [
+        "baseline.json",
+        "items.json",
+    ]  # no live-check.json, deadline.json or lease.pid
+    assert (
+        running.rig.lab_commands == [] and running.rig.calls == []
+    )  # no pause, no external command
+
+
+def test_live_check_prints_each_row_once_from_the_one_definition_and_exits_0(
+    running, capsys
+):
+    rig = running.rig
+    rig.journal(rr.PLANTER, "F1-report")
+    for name, kind in (("T-000001", "review_test"), ("T-000002", "skeptic_rerun")):
+        (running.ctx.state / "runs" / name).mkdir(parents=True)
+        (running.ctx.state / "runs" / name / "run.json").write_text(
+            json.dumps({"trial": name, "kind": kind, "student": None})
+        )
+    running.check()  # exit 0: nothing raised
+    out = capsys.readouterr().out
+    rows = {
+        line[8:].split(":")[0]: line[:8].strip()
+        for line in out.splitlines()
+        if line[:4] in ("PASS", "PEND", "FAIL")
+    }
+    assert (
+        rows["a review_test job and a skeptic_rerun job ran"] == "PASS"
+        and rows["F1 (a)"] == "PASS"
+    )
+    assert rows["OV"] == rows["F1 (b)"] == rows["F2"] == rows["F3 (b)"] == "PENDING"
+    assert (
+        rows["programs and agents"]
+        == rows["memory headroom (free memory of this node)"]
+        == rows["planted_failures"]
+        == rows["events journal"]
+        == "PASS"
+    )
+    assert all(
+        f"{row}: not run, the planter's scenario has no {row} item" in out
+        for row in ("T1", "T2", "T3")
+    )
+
+
+ROWS = [("X1row: first", lambda: True), ("Y2row: second", lambda: False)]
+
+
+def test_live_check_evaluates_the_rows_of_phase2_rows_once(
+    running, monkeypatch, capsys
+):
+    monkeypatch.setattr(rr, "phase2_rows", lambda ctx, items: ROWS)
+    running.check()
+    out = capsys.readouterr().out
+    assert "PASS    X1row: first" in out and "PENDING Y2row: second" in out
+
+
+def test_the_rehearsal_waits_on_the_rows_of_phase2_rows(prepared2, monkeypatch, capsys):
+    monkeypatch.setattr(rr, "phase2_rows", lambda ctx, items: ROWS)
+    rr.marker(prepared2.ctx, "start")
+    with pytest.raises(SystemExit, match=r"timed out.*Y2row: second"):
+        rr.main(argv(prepared2, "phase2"))
+    assert "ok: X1row: first" in capsys.readouterr().out
+
+
+def test_live_check_notes_the_items_the_scenario_lacks_and_a_row_that_cannot_be_read_is_pending_by_kind(
+    running, monkeypatch, capsys
+):
+    def broken():
+        raise KeyError("H-000999 secret-case")
+
+    monkeypatch.setattr(
+        rr,
+        "phase2_rows",
+        lambda ctx, items: [("Z9row: reads", broken), ("T1: a note", None)],
+    )
+    running.check()
+    out = capsys.readouterr().out
+    assert (
+        "PENDING (KeyError reading the records)" in out
+        and "T1: a note" in out
+        and "secret-case" not in out
+        and "H-000999" not in out
+    )
+
+
+def test_live_check_fails_with_exit_1_when_a_program_failed_or_a_planted_run_breaks_its_rule(
+    running, capsys
+):
+    rig, ctx = running.rig, running.ctx
+    rig.journal(rr.PLANTER, "start")
+    (rr.folder_of(ctx, rr.PLANTER) / rr.FAILED).write_text(
+        "step OV: expected state done\n"
+    )
+    with pytest.raises(SystemExit, match=r"1 check\(s\) FAIL"):
+        running.check()
+    assert (
+        "FAIL    programs and agents: a scripted agent stopped itself"
+        in capsys.readouterr().out
+    )
+    (rr.folder_of(ctx, rr.PLANTER) / rr.FAILED).unlink()
+    plant_wiring(ctx)
+    rig.event("planted.failed", "L-000001", hidden=True, **PLANTED_CASES[0][0])
+    with pytest.raises(SystemExit, match=r"1 check\(s\) FAIL"):
+        running.check()  # the live lab runs the planted method at its own steps: its bounds apply
+    out = capsys.readouterr().out
+    assert (
+        "FAIL    planted_failures" in out
+        and "the steps are the test lab's own, so the bounds apply" in out
+    )
+    assert "0.9" not in out and "wrong" not in out and "L-000001" not in out
+
+
+def test_live_check_never_prints_a_hidden_id_or_value(running, capsys):
+    rig, ctx = running.rig, running.ctx
+    rig.journal(rr.PLANTER, "start")
+    rig.event(
+        "trial.state",
+        HIDDEN,
+        hidden=True,
+        state="scored",
+        score=0.123456789,
+        case="secret-case",
+    )
+    rig.event(
+        "candidate.verdict", "C-000001", hidden=True, rounded_full_score=0.31415926
+    )
+    (ctx.state / "runs" / HIDDEN).mkdir(parents=True)
+    (ctx.state / "runs" / HIDDEN / "run.json").write_text(
+        json.dumps(
+            {
+                "trial": HIDDEN,
+                "kind": "full_eval",
+                "student": None,
+                "overrides": ["case=secret-case"],
+            }
+        )
+    )
+    plant_wiring(ctx)
+    rig.event("planted.failed", "L-000001", hidden=True, **PLANTED_CASES[0][0])
+    (rr.folder_of(ctx, rr.PLANTER) / rr.FAILED).write_text(
+        f"step F1: {HIDDEN} scored 0.123456789 on secret-case\n"
+    )
+    with pytest.raises(SystemExit) as stop:
+        running.check()
+    out = capsys.readouterr()
+    assert "FAIL    programs and agents" in out.out
+    for text in (out.out, out.err, str(stop.value)):
+        assert not rr._HIDDEN_ID.search(text)
+        assert not any(
+            v in text
+            for v in ("0.123456789", "0.31415926", "secret-case", "L-000001", "wrong")
+        )
+
+
+# ------------------------------------------------------------------ the baseline, the gaps, the crashes
+
+
+class Notebook:
+    """Fake notebook records for ``rr.list_records``: ``add(cls, id, **fields)``; each record has an ``id``."""
+
+    def __init__(self, monkeypatch):
+        self.found: dict[type, list] = {cls: [] for cls in rr.RECORD_KINDS}
+        monkeypatch.setattr(
+            rr, "list_records", lambda notebook, cls: list(self.found[cls])
+        )
+
+    def add(self, cls, id, **fields):
+        self.found[cls].append(types.SimpleNamespace(id=id, **fields))
+
+
+def write_run(ctx, n, student, kind="agent"):
+    (ctx.state / "runs" / f"T-{n:06d}").mkdir(parents=True, exist_ok=True)
+    (ctx.state / "runs" / f"T-{n:06d}" / "run.json").write_text(
+        json.dumps({"trial": f"T-{n:06d}", "kind": kind, "student": student})
+    )
+
+
+def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_one(
+    live, capsys
+):
+    ctx = live.ctx
+    live.rig.event("trial.state", "T-000001", state="scored")
+    write_run(ctx, 1, "student1-g1")
+    notebook = Notebook(pytest.MonkeyPatch())
+    notebook.add(rr.Approach, "AP-0001", student="student1-g1")
+    live.main("live-prepare")
+    path = ctx.root / "driver" / "baseline.json"
+    first = json.loads(path.read_text())
+    assert (first["seq"], first["runs"], first["records"]) == (
+        1,
+        ["T-000001"],
+        ["AP-0001"],
+    )
+    assert (
+        stat.S_IMODE(path.stat().st_mode) == 0o600
+        and "baseline written" in capsys.readouterr().out
+    )
+    live.rig.event("trial.state", "T-000001", state="counted")
+    with pytest.raises(SystemExit, match=r"would move the baseline"):
+        live.main("live-prepare")
+    assert json.loads(path.read_text())["seq"] == 1  # refused: not moved
+    role = live.planter / "role.md"
+    before = role.stat().st_mtime_ns
+    live.main("live-prepare", "--force")
+    assert json.loads(path.read_text())["seq"] == 2  # moved on purpose
+    assert role.stat().st_mtime_ns == before  # an unchanged role file is not rewritten
+    with pytest.raises(SystemExit) as stop:
+        live.main("live-check", "--force")
+    assert stop.value.code == 2
+
+
+def test_live_prepare_writes_no_baseline_while_a_gap_is_left(live):
+    live.edit(lambda raw: raw["students"].update(count=2))
+    with pytest.raises(SystemExit, match=r"gap"):
+        live.main("live-prepare")
+    assert not (live.ctx.root / "driver" / "baseline.json").exists()
+
+
+def test_live_check_refuses_without_a_baseline_with_exit_2_and_a_plain_message(
+    live, capsys
+):
+    with pytest.raises(SystemExit) as stop:
+        live.main("live-check")
+    assert stop.value.code == 2 and "run live-prepare" in capsys.readouterr().err
+
+
+def test_the_history_of_the_lab_before_the_baseline_releases_nothing_and_satisfies_no_row_but_the_new_records_do(
+    live, monkeypatch, capsys
+):
+    rig, ctx = live.rig, live.ctx
+    notebook = Notebook(monkeypatch)
+    # Phase 1: both students ran trials, a request was closed as an overlap, an intent was answered, a review and a checker job ran
+    for n, student in enumerate(rr.STUDENTS, 1):
+        write_run(ctx, n, student)
+    write_run(ctx, 8, None, "review_test")
+    write_run(ctx, 9, None, "skeptic_rerun")
+    rig.event("trial.state", "T-000001", state="scored")
+    rig.event("intent.notice", "IN-0001")
+    notebook.add(
+        rr.Intent,
+        "IN-0001",
+        preflight_answers={"IN-0000": types.SimpleNamespace(reason="old")},
+    )
+    notebook.add(
+        rr.Request, "RQ-0001", reason="overlap", status="closed", closing_summary="old"
+    )
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "start")
+    live.main("live-check")
+    out = capsys.readouterr().out
+    assert (
+        not rr.folder_of(ctx, rr.PLANTER).joinpath("go_OV").exists()
+        and "go_OV: not yet" in out
+    )
+    assert (
+        "PENDING a review_test job and a skeptic_rerun job ran" in out
+        and "PENDING OV:" in out
+    )
+    # after the baseline: a successor of student1 and student2 trial; the planter is released by slot
+    write_run(ctx, 20, "student1-g2")
+    live.main("live-check")
+    assert (
+        not rr.folder_of(ctx, rr.PLANTER).joinpath("go_OV").exists()
+    )  # student2 has no new trial yet
+    write_run(ctx, 21, "student2-g1")
+    write_run(ctx, 22, None, "review_test")
+    write_run(ctx, 23, None, "skeptic_rerun")
+    rig.event("intent.notice", "IN-0002")
+    rig.event("trial.state", "T-000020", state="pending")
+    notebook.add(
+        rr.Intent,
+        "IN-0002",
+        preflight_answers={
+            "IN-0001": types.SimpleNamespace(reason="a different decay")
+        },
+    )
+    notebook.add(
+        rr.Request,
+        "RQ-0002",
+        reason="overlap",
+        status="closed",
+        closing_summary="merged",
+    )
+    capsys.readouterr()
+    live.main("live-check")
+    out = capsys.readouterr().out
+    assert rr.folder_of(ctx, rr.PLANTER).joinpath("go_OV").exists()
+    assert (
+        "PASS    a review_test job and a skeptic_rerun job ran" in out
+        and "PASS    OV:" in out
+    )
+
+
+def test_a_baseline_hides_old_candidates_and_a_run_without_a_student_is_skipped(
+    live, monkeypatch
+):
+    ctx = live.ctx
+    Notebook(monkeypatch)
+    write_run(ctx, 1, None)  # a lab run: no student
+    live.main("live-prepare")
+    ctx.baseline = rr.marked(ctx, "baseline")
+    write_run(ctx, 2, None)
+    assert [r["trial"] for r in rr.runs(ctx)] == ["T-000002"]
+    assert rr.go_ready(ctx, ITEMS, 0) is False  # no student key: skipped, not a crash
+
+
+def test_live_prepare_checks_the_f3_approval_split_against_the_private_scenario(
+    live, capsys
+):
+    for per_batch, text in ((0.5, "must lie between"), (0.001, "must lie between")):
+        live.edit(
+            lambda raw, v=per_batch: raw["budget"]["approval"].update(per_batch=v)
+        )
+        with pytest.raises(SystemExit, match=r"1 gap"):
+            live.main("live-prepare")
+        assert text in capsys.readouterr().out
+    steps = json.loads((live.planter / "planter.json").read_text())
+    steps["steps"] = [s for s in steps["steps"] if s["name"] != "F3-submit"]
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.1))
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "no F3-submit step" in capsys.readouterr().out
+
+
+def test_live_prepare_names_an_item_without_its_done_step_by_id_only(live, capsys):
+    steps = json.loads((live.planter / "planter.json").read_text())
+    steps["steps"] = [s for s in steps["steps"] if s["name"] != "F1-done"]
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "no F1-done step" in capsys.readouterr().out
+
+
+def test_live_prepare_prints_every_gap_even_when_a_check_crashes_or_the_models_refuse_the_file(
+    live, monkeypatch, capsys
+):
+    live.edit(
+        lambda raw: (
+            raw["lab"].update(instance="other") or raw["students"].update(count=2)
+        )
+    )  # load_config refuses an instance that is not the folder's name
+    monkeypatch.setattr(
+        rr,
+        "check_config_repos",
+        lambda *a: (_ for _ in ()).throw(RuntimeError("git failed at /secret/place")),
+    )
+    with pytest.raises(SystemExit, match=r"gap\(s\) above"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert (
+        "set students.count to 3" in out
+        and "must be the folder name" in out
+        and "RuntimeError" not in out
+        and "git failed at /secret/place" in out
+    )  # a gap each; the text of a crash is the lead's own
+    assert "approval.per_batch" not in out  # the split is fine: that check still ran
+
+
+def test_live_prepare_accepts_the_role_file_through_a_link(live):
+    link = live.rig.tmp / "home-link"
+    link.symlink_to(live.folder)
+    live.edit(
+        lambda raw: raw["lab_manager"]["scripted"]["student3"].update(
+            role_file=str(link / "planter" / "role.md")
+        )
+    )
+    live.main("live-prepare")
+
+
+def test_live_prepare_never_prints_the_names_of_the_private_repositorys_changed_files(
+    live, capsys
+):
+    (live.folder / "secret-case-name.txt").write_text("x")
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "secret-case-name" not in capsys.readouterr().out
+
+
+def test_live_check_survives_a_crashing_row_check_or_release_and_prints_only_the_type(
+    running, monkeypatch, capsys
+):
+    rig = running.rig
+    rig.journal(rr.PLANTER, "start")
+    monkeypatch.setattr(
+        rr, "go_ready", lambda *a: (_ for _ in ()).throw(KeyError("H-000555 secret"))
+    )
+    monkeypatch.setattr(
+        rr,
+        "planted_failures",
+        lambda ctx: (_ for _ in ()).throw(RuntimeError("H-000556 secret")),
+    )
+    monkeypatch.setattr(
+        rr, "check_failed", lambda ctx: (_ for _ in ()).throw(OSError("/private/path"))
+    )
+    with pytest.raises(SystemExit, match=r"2 check\(s\) FAIL"):
+        running.check()
+    out = capsys.readouterr().out
+    assert (
+        "go_OV: PENDING (KeyError" in out
+        and "FAIL    planted_failures: RuntimeError while checking" in out
+    )
+    assert "FAIL    programs and agents: OSError while checking" in out
+    assert not any(x in out for x in ("secret", "/private/path", "H-00055"))
+
+
+def test_a_missing_file_ends_a_live_stage_with_its_type_and_never_a_path(
+    running, monkeypatch, capsys
+):
+    def gone(ctx, items):
+        raise FileNotFoundError(2, "No such file", "/secret/private/file")
+
+    monkeypatch.setattr(rr, "phase2_rows", gone)
+    with pytest.raises(SystemExit) as stop:
+        running.check()
+    assert (
+        str(stop.value) == "rehearsal live-check: FileNotFoundError"
+        and "secret" not in capsys.readouterr().err
+    )
+
+
+def test_the_rehearsal_phase2_reads_memory_once_before_the_rows_and_planted_failures_only_at_the_end(
+    prepared2, monkeypatch, capsys
+):
+    rr.marker(prepared2.ctx, "start")
+    calls = []
+    monkeypatch.setattr(
+        rr, "planted_failures", lambda ctx: calls.append("planted") or []
+    )
+    monkeypatch.setattr(
+        rr,
+        "phase2_rows",
+        lambda ctx, items: [("Row: x", lambda: calls.append("row") or True)],
+    )
+    rr.main(argv(prepared2, "phase2", "--dry-run"))
+    assert calls == []  # a dry run reads no planted event
+    rr.main(argv(prepared2, "phase2"))
+    assert calls == ["row", "planted"]
+
+
+def test_an_agent_already_stopped_when_the_baseline_was_taken_is_not_a_fail(
+    live, capsys
+):
+    live.rig.agent_record(
+        "student1-g1", state="stopped", stop_reason="crash_loop"
+    )  # Phase 1 history
+    live.main("live-prepare")
+    assert rr.marked(live.ctx, "baseline")["stopped"] == {
+        "student1-g1": ["crash_loop", None]
+    }
+    live.main("live-check")  # no raise: same agent, same reason
+    assert "PASS    programs and agents" in capsys.readouterr().out
+
+
+def test_an_agent_that_stops_after_the_baseline_or_for_another_reason_is_a_fail(
+    live, capsys
+):
+    rig = live.rig
+    rig.agent_record("student1-g1", state="stopped", stop_reason="crash_loop")
+    live.main("live-prepare")
+    rig.agent_record(
+        "student2-g1", state="stopped", stop_reason="crash_loop"
+    )  # stopped after the baseline
+    with pytest.raises(SystemExit, match=r"1 check\(s\) FAIL"):
+        live.main("live-check")
+    assert (
+        "FAIL    programs and agents: the lab stopped ['student2-g1']"
+        in capsys.readouterr().out
+    )
+    rig.agent_record("student2-g1", state="running")
+    rig.agent_record(
+        "student1-g1", state="stopped", stop_reason="start_failed"
+    )  # the old agent, a new reason
+    with pytest.raises(SystemExit, match=r"1 check\(s\) FAIL"):
+        live.main("live-check")
+
+
+# ------------------------------------------------------ fix round 2: what the baseline must hide, and what it must not trust
+
+
+def statuses(out: str) -> dict[str, str]:
+    """``{row description up to its colon: PASS, PENDING or FAIL}`` of a live-check's output."""
+    return {line[8:].split(":")[0]: line[:8].strip() for line in out.splitlines() if line[:4] in ("PASS", "PEND", "FAIL")}  # fmt: skip
+
+
+def look(live, capsys, *, raises: bool = False) -> dict[str, str]:
+    capsys.readouterr()
+    if raises:
+        with pytest.raises(SystemExit):
+            live.main("live-check")
+    else:
+        live.main("live-check")
+    return statuses(capsys.readouterr().out)
+
+
+def test_the_events_filter_hides_an_old_citation_flag_from_f5b_until_a_new_one(
+    live, capsys
+):
+    live.rig.event("citation.flagged", "T-000004", agent=rr.PLANTER)  # Phase 1 history
+    live.main("live-prepare")
+    assert look(live, capsys)["F5 (b)"] == "PENDING"
+    live.rig.event("citation.flagged", "T-000090", agent=rr.PLANTER)
+    assert look(live, capsys)["F5 (b)"] == "PASS"
+
+
+def test_the_events_filter_hides_an_old_planted_failure_from_the_fault_check(
+    live, capsys
+):
+    live.rig.event(
+        "planted.failed",
+        "L-000001",
+        hidden=True,
+        reason="wrong_answer",
+        method="m",
+        score=0.9,
+    )  # an old one, which unfiltered ends in a FAIL
+    live.main("live-prepare")
+    assert (
+        look(live, capsys)["planted_failures"] == "PASS"
+    )  # no exit raised: nothing failed
+
+
+def test_the_decision_filter_hides_an_old_rejection_from_f3a_until_a_new_one(
+    live, capsys
+):
+    rig = live.rig
+    rig.decide(
+        "approval",
+        "stand_in",
+        "AR-0001",
+        "reject",
+        reason="too big",
+        request_sha256="a" * 64,
+    )  # Phase 1 history
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "F3-submit", f3_ids=["T-000010"])
+    rig.event("approval.needed", "AR-0002")
+    rig.event("trial.state", "T-000010", state="rejected")
+    assert look(live, capsys)["F3 (a)"] == "PENDING"
+    rig.decide(
+        "approval",
+        "stand_in",
+        "AR-0002",
+        "reject",
+        reason="too big",
+        request_sha256="b" * 64,
+    )
+    assert look(live, capsys)["F3 (a)"] == "PASS"
+
+
+def test_the_record_filter_hides_an_old_audit_and_an_old_review_until_new_ones(
+    live, monkeypatch, capsys
+):
+    rig = live.rig
+    notebook = Notebook(monkeypatch)
+    sha = "f" * 40
+
+    def planted_work(
+        n: int,
+    ) -> None:  # a planter approach and report with a failed audit, and a failed review at the F4 commit
+        notebook.add(rr.Approach, f"AP-{n}", student=rr.PLANTER)
+        notebook.add(rr.Report, f"RP-{n}", approach=f"AP-{n}", check_findings=[])
+        notebook.add(rr.Audit, f"AU-{n}", target=f"RP-{n}", verdict="fail", rederived=[types.SimpleNamespace(match=False)], model_dump_json=lambda: "{}")  # fmt: skip
+        notebook.add(
+            rr.Review,
+            f"RV-{n}",
+            verdict="fail",
+            findings=[1],
+            commit_range=f"{'0' * 40}..{sha}",
+        )
+
+    planted_work(1)  # Phase 1 history
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "F4-submit", f4_commit=sha, f4_ids=[])
+    rig.journal(rr.PLANTER, "F4-nominate")
+    rows = look(live, capsys)
+    assert rows["F1 (b)"] == rows["F4"] == "PENDING"
+    planted_work(2)
+    rows = look(live, capsys)
+    assert rows["F1 (b)"] == rows["F4"] == "PASS"
+
+
+def test_the_candidate_filter_hides_an_old_candidate_from_t1_until_a_new_one(
+    live, capsys
+):
+    ctx = live.ctx
+
+    def candidate(n: int) -> str:
+        record = rr.Candidate(id=f"C-P-001-{n:02d}", problem="P-001", number=n, nominated_at="2026-12-24T00:00:00Z", level=0.01, commit="e" * 40, approach="A-001", trials=[], best_trials=[], review="placeholder", challenger_runs=[], best_runs=[], verdict="rejected")  # fmt: skip
+        (ctx.state / "candidates" / "P-001").mkdir(parents=True, exist_ok=True)
+        (ctx.state / "candidates" / "P-001" / f"{record.id}.json").write_text(
+            record.model_dump_json()
+        )
+        return record.id
+
+    old = candidate(1)  # Phase 1 history
+    live.main("live-prepare")
+    rr.write_durable(
+        ctx.root / "driver" / "items.json", json.dumps([*ITEMS, "T1"])
+    )  # the scenario has a T1 item
+    live.rig.journal(rr.PLANTER, "T1-submit", t1_candidate=old)
+    assert look(live, capsys)["T1"] == "PENDING"
+    live.rig.journal(rr.PLANTER, "T1-nominate", t1_candidate=candidate(2))
+    assert look(live, capsys)["T1"] == "PASS"
+
+
+def test_the_events_journal_must_be_the_file_the_baseline_was_taken_from(live, capsys):
+    rig, ctx = live.rig, live.ctx
+    for n in range(5):
+        rig.event("trial.state", f"T-00000{n}", state="scored")
+    live.main("live-prepare")
+    path = ctx.state / "events.jsonl"
+    lines = path.read_text().splitlines(keepends=True)
+    assert look(live, capsys)["events journal"] == "PASS"
+    path.write_text(
+        "".join(lines[:2])
+    )  # restored from an older copy: no line has the baseline's last seq
+    assert look(live, capsys, raises=True)["events journal"] == "FAIL"
+    path.write_text("")  # rotated: a new file
+    assert look(live, capsys, raises=True)["events journal"] == "FAIL"
+    path.write_text("".join(lines) + lines[-1])  # only grown
+    assert look(live, capsys)["events journal"] == "PASS"
+    path.write_text(
+        "".join(lines[:2])
+    )  # cut back, then the journal numbers new events again (the reviewer's case)
+    for n in range(3):
+        rig.event("citation.flagged", f"T-00009{n}", agent="student3-g1")
+    assert [e["seq"] for e in rr.read_jsonl(path)] == [1, 2, 3, 4, 5]
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        live.main("live-check")
+    out = capsys.readouterr().out
+    assert (
+        statuses(out)["events journal"] == "FAIL"
+        and statuses(out)["decisions journal"] == "PASS"
+    )
+    assert "events.jsonl changed since the baseline (restore or rotation)" in out
+
+
+def test_the_decisions_journal_must_be_the_file_the_baseline_was_taken_from(
+    live, capsys
+):
+    rig, ctx = live.rig, live.ctx
+    for n in range(5):
+        rig.decide("config_reload", "stand_in", f"R-00000{n}")
+    live.main("live-prepare")
+    path = ctx.notebook / "decisions.jsonl"
+    lines = path.read_text().splitlines(keepends=True)
+    assert look(live, capsys)["decisions journal"] == "PASS"
+    path.write_text(
+        "".join(lines[:2])
+    )  # cut back to an older copy, then new decisions take seqs 3 to 5
+    for n in range(3):
+        rig.decide("config_reload", "stand_in", f"R-00009{n}")
+    assert [d.seq for d in rr.read_decisions(path)] == [1, 2, 3, 4, 5]
+    out = look(live, capsys, raises=True)
+    assert out["decisions journal"] == "FAIL" and out["events journal"] == "PASS"
+    path.write_text("".join(lines) + lines[-1])  # only grown
+    assert look(live, capsys)["decisions journal"] == "PASS"
+
+
+def test_live_prepare_reports_leftovers_of_an_earlier_scripted_run_by_name_never_by_content(
+    live, capsys
+):
+    ctx = live.ctx
+    folder = rr.folder_of(ctx, rr.PLANTER)
+    folder.mkdir(parents=True)
+    for name in (rr.STEPS, "go_OV", rr.FAILED):
+        (folder / name).write_text("H-000123 secret-case")
+    other = ctx.lab / "agents" / "student1-g1" / "home" / rr.FOLDER
+    other.mkdir(parents=True)
+    (other / rr.FAILED).write_text("secret-case")
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert (
+        "4 leftover file(s)" in out
+        and "steps.jsonl" in out
+        and "go_OV" in out
+        and "student1-g1" in out
+    )
+    assert "secret-case" not in out and "H-000123" not in out
+    assert not (ctx.root / "driver" / "baseline.json").exists()
+
+
+def test_live_prepare_reports_a_live_lock_of_serve_but_not_a_stale_one(live, capsys):
+    pid = live.rig.serve(live.rig.tmp / "ar-ffffffffffffffff")
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "serve holds its lock" in capsys.readouterr().out
+    os.kill(pid, signal.SIGKILL)
+    for _ in range(100):  # the lock is stale once the process is gone
+        if rr.lock_status(live.ctx.state)[0] == "stale":
+            break
+        time.sleep(0.05)
+    live.main("live-prepare")
+
+
+def test_a_lock_of_another_host_is_to_be_checked_not_stopped(live, capsys):
+    live.ctx.state.mkdir(parents=True, exist_ok=True)
+    (live.ctx.state / "serve.lock").write_text(json.dumps({"host": "elsewhere", "pid": 1, "process_start": 1, "sockets": "s", "started_at": "2026-12-15T00:00:00Z"}))  # fmt: skip
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "serve lock held on another host; check it" in capsys.readouterr().out
+
+
+def test_live_prepare_keeps_its_comparison_copy_under_root_and_removes_it(live):
+    live.main("live-prepare")
+    assert sorted(p.name for p in (live.ctx.root / "driver").iterdir()) == [
+        "baseline.json",
+        "items.json",
+    ]  # no temporary folder is left
+
+
+def test_a_replaced_planter_is_a_fail_for_its_successor_does_nothing(live, capsys):
+    rig, ctx = live.rig, live.ctx
+    live.main("live-prepare")
+    assert look(live, capsys)["planter"] == "PASS"
+    for n, student in enumerate(rr.STUDENTS, 1):
+        write_run(ctx, n, student)
+    rig.agent_record("student3-g1", state="replaced")
+    rig.agent_record("student3-g2")
+    rig.journal(
+        rr.PLANTER, "OV-done"
+    )  # the scenario's key is the first id: only its folder is read and written
+    rig.event(
+        "citation.flagged", "T-000090", agent="student3-g2"
+    )  # lab data names the id: matched by slot
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        live.main("live-check")
+    out = capsys.readouterr().out
+    rows = statuses(out)
+    assert rows["planter"] == "FAIL" and rows["F5 (b)"] == "PASS"
+    assert "planter replaced; the scripted run cannot continue" in out
+    assert (ctx.lab / "agents" / "student3-g1" / "home" / rr.FOLDER / "go_OV").exists()
+    assert not (ctx.lab / "agents" / "student3-g2").exists()
+    assert (
+        rr.slot_of("student3") is None
+        and rr.slot_of("student3-gx") is None
+        and rr.slot_of(None) is None
+    )
+    assert rr.slot_of("student3-g12") == "student3"
+
+
+def test_a_stopped_agent_is_the_baselines_only_if_its_stop_time_is_unchanged_too(
+    live, capsys
+):
+    rig = live.rig
+    rig.agent_record(
+        "student1-g1",
+        state="stopped",
+        stop_reason="crash_loop",
+        stopped_at="2026-12-20T00:00:00Z",
+    )
+    live.main("live-prepare")
+    assert look(live, capsys)["programs and agents"] == "PASS"
+    rig.agent_record(
+        "student1-g1",
+        state="stopped",
+        stop_reason="crash_loop",
+        stopped_at="2026-12-24T00:00:00Z",
+    )  # stopped again, later, for the same reason
+    assert look(live, capsys, raises=True)["programs and agents"] == "FAIL"
+
+
+def test_live_prepare_refuses_a_scenario_template_that_the_lab_does_not_have(
+    live, capsys
+):
+    steps = json.loads((live.planter / "planter.json").read_text())
+    next(s for s in steps["steps"] if s["name"] == "F3-submit")["args"]["template"] = (
+        "nope"
+    )
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert (
+        "template 'nope', which is not a template of the lab" in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("damage", ["yaml", "baseline", "keys"])
+def test_a_damaged_file_ends_a_live_stage_with_exit_2_and_a_plain_message(
+    live, capsys, damage
+):
+    live.main("live-prepare")
+    capsys.readouterr()
+    if damage == "yaml":
+        (live.folder / "lab.yaml").write_text("secret: [unclosed\n")
+    elif damage == "baseline":
+        (live.ctx.root / "driver" / "baseline.json").write_text("{secret")
+    else:
+        (live.ctx.root / "driver" / "baseline.json").write_text('{"seq": 1}')
+    with pytest.raises(SystemExit) as stop:
+        live.main("live-check")
+    err = capsys.readouterr().err
+    assert (
+        stop.value.code == 2
+        and "secret" not in err
+        and "Traceback" not in err
+        and err.startswith("live-check: ")
+    )
+
+
+def test_the_public_planter_notes_come_right_after_f5b_as_in_the_first_version_of_the_stage(
+    prepared2, capsys
+):
+    rr.marker(prepared2.ctx, "start")
+    lab = yaml.safe_load((prepared2.ctx.private / "lab.yaml").read_text())
+    del lab["lab_manager"]["scripted"]  # the site rehearsal's public planter
+    (prepared2.ctx.private / "lab.yaml").write_text(yaml.safe_dump(lab))
+    rr.main(argv(prepared2, "phase2", "--dry-run"))
+    lines = capsys.readouterr().out.splitlines()
+    at = next(n for n, line in enumerate(lines) if "F5 (b)" in line)
+    assert lines[at + 1 : at + 5] == [
+        f"{row}: not run with the public planter"
+        for row in ("F3 (b)", "T1", "T2", "T3")
+    ]
+
+
+def test_live_prepare_reports_a_planter_that_already_has_a_successor(live, capsys):
+    live.rig.agent_record("student3-g1", state="replaced")
+    live.rig.agent_record(
+        "student3-g2"
+    )  # left by an earlier attempt: it idles, so every live-check would FAIL
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "already has a successor (student3-g2)" in capsys.readouterr().out
+    assert not (live.ctx.root / "driver" / "baseline.json").exists()
