@@ -83,7 +83,7 @@ def test_a_merge_with_a_hand_edit_is_not_covered(rv):  # noqa: F811
 def test_a_merge_with_a_conflict_is_not_covered(rv):  # noqa: F811
     cover(rv, rv.head)
     on_main(rv, "feature.py", "owner's\n")
-    cover(rv, commit_file(rv, "feature.py", "student's\n", "student edit"))
+    cover(rv, rv.commit("feature.py", "student's\n"))
     assert status(rv, merge_main(rv, {"feature.py": "resolved\n"})) == "uncovered"
 
 
@@ -154,7 +154,7 @@ def test_a_merge_that_conflicts_has_no_diff_base_and_the_assignment_names_the_ma
 ):
     cover(rv, rv.head)
     m1 = on_main(rv, "feature.py", "owner's\n")
-    cover(rv, commit_file(rv, "feature.py", "student's\n", "student edit"))
+    cover(rv, rv.commit("feature.py", "student's\n"))
     base = git(rv.project, "rev-parse", "HEAD")
     merged = merge_main(rv, {"feature.py": "resolved\n"})
     assert status(rv, merged, {**START, "base": base}) == "started"
@@ -172,7 +172,7 @@ def test_no_diff_base_when_the_head_brings_nothing_from_main(rv):  # noqa: F811
     on_main(
         rv, "owner.py", "x = 1\n"
     )  # main moved, the student's code did not take it in
-    sha = commit_file(rv, "own.py", "y = 1\n", "own")
+    sha = rv.commit("own.py", "y = 1\n")
     rv.checkers.review_of(approach(rv), [sha], START)
     detail = rv.assignment("reviewer-RV-001").detail
     assert "diff_base" not in detail and "main_commit" not in detail
