@@ -360,6 +360,12 @@ class LabManagerConfig(BaseModel):
             )
         return scripted
 
+    def script_of(self, agent_id: str) -> ScriptedAgent | None:
+        """Return the ``scripted`` entry of ``agent_id`` (the slot's, else the role's), or ``None`` if it runs ``claude``."""
+        return self.scripted.get(agent_id.split("-")[0]) or self.scripted.get(
+            role_of(agent_id)
+        )
+
 
 class ModelEffort(BaseModel):
     """A model id and an effort level (``lab.yaml``: ``agents.profiles.<name>.<role>``)."""
@@ -1036,9 +1042,7 @@ class Sessions:
             model, name = self.agents.model_for(agent_id), self.session_name(agent_id)
             work, standin = self.work_dir(agent_id), role_of(agent_id) == "standin"
             env_file = self.sockets / "env" / f"{agent_id}.env"
-            script = self.config.scripted.get(
-                agent_id.split("-")[0]
-            ) or self.config.scripted.get(role_of(agent_id))  # the slot, else the role
+            script = self.config.script_of(agent_id)
             command = script.command if script else self.config.agent_command
             role_file, refused = self.role_dir / f"{role_of(agent_id)}.md", None
             if script:
