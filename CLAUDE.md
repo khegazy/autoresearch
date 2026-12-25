@@ -52,7 +52,9 @@ the reason is in `docs/notes/decisions/`.
 - `uv run pytest -n auto --dist loadfile` runs the tests in parallel (pytest-xdist; `-n 16` at
   most on a shared login node); `uv run pre-commit run --all-files` runs ruff and the
   hygiene hooks (they also run at every commit and in CI). Tests that need a real site are
-  marked `site` and skipped in CI.
+  marked `site` and skipped in CI. The tests in `tests/the_lab_api` run, as in CI, with
+  `$AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest --confcutdir tests/the_lab_api
+  tests/the_lab_api`; that Python cannot import `autoresearch` or `tests/helpers.py`.
 - A wall-clock bound in a test must sit well above the normal time on a slow, shared runner
   and below the time the bug it guards would take, with a comment giving both; wait for a
   condition with `wait_for` instead of sleeping. Before a pull request that adds or changes
