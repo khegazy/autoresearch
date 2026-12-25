@@ -184,7 +184,9 @@ def test_an_amended_branch_replaces_the_old_one(fx):
 )
 def test_a_changed_protected_file_is_refused_and_nothing_is_published(fx, change):
     fx.commit(**change)
-    with pytest.raises(FetchRefused, match="protected") as caught:
+    with pytest.raises(
+        FetchRefused, match=r"protected.*merge main into your branch"
+    ) as caught:
         fx.fetch()
     assert caught.value.attack is False
     assert "refs/heads/idea/1" not in refs(

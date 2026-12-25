@@ -83,7 +83,7 @@ TRIAL_NEWS = (
     "rejected",
 )  # an own trial's states an agent is told of
 BROADCAST = frozenset({
-    "alert.raised", "alert.cleared", "key_finding.posted", "key_finding.released", "key_finding.finalized", "finding.retracted",
+    "alert.raised", "alert.cleared", "key_finding.posted", "key_finding.released", "key_finding.finalized", "finding.retracted", "main.moved",
 })  # fmt: skip
 ADDRESSED = frozenset(
     {

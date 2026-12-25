@@ -3109,13 +3109,22 @@ class Submission:
         the spec does not bound). A ``lab_io`` failure of a read (no ``exit`` was seen, so ``finished_at`` is unset) is
         retried only once its batch's job has ended: the trial may still run in it (its files could not be
         read, its process was not stopped), and a retry at once would compute the same run twice. (A ``lab_io`` of the scorer concerns a
-        finished trial and is retried at once.) Trials of one batch with the same inputs retry as one batch. Hidden kinds
+        finished trial and is retried at once.) Trials of one batch with the same inputs retry as one batch. A failed trial is
+        not retried while another trial of its batch is in flight (:data:`IN_FLIGHT`, from ``pending`` to ``finished``), so the
+        failures of one batch, which can arrive passes apart (the scorer takes one child at a time), are retried together (D-176);
+        trials packed into one job from calls with different inputs still retry as separate batches. The wait is bounded: the
+        trials of a batch move through submission together, a trial ends with its job (the supervisor's limits and Slurm's), and a
+        ``finished`` one is scored in its turn in the lab's one scorer queue; ``cancelled``, ``rejected`` and ``invalid`` trials are
+        not in flight. Hidden kinds
         are left to the candidate's own rerun rule (EXTENSION).
         """
         done = {r.retry_of for r in self.runs.values() if r.retry_of}
+        flying = {
+            r.batch for t, r in self.runs.items() if self.last[t]["state"] in IN_FLIGHT
+        }  # batches with a trial still in flight (D-176)
         groups: dict[tuple, list[str]] = defaultdict(list)
         for trial, run in sorted(self.runs.items()):
-            if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX and (self.last[trial]["failure"] != "lab_io" or getattr(self.results.get(trial), "finished_at", True) or self.experiment.get(run.batch, {}).get("ended", True)):  # fmt: skip
+            if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX and run.batch not in flying and (self.last[trial]["failure"] != "lab_io" or getattr(self.results.get(trial), "finished_at", True) or self.experiment.get(run.batch, {}).get("ended", True)):  # fmt: skip
                 groups[(run.kind, run.template, tuple(run.overrides), run.steps, run.commit, run.branch, run.problem, run.approach, run.student, run.comparison and (run.comparison.round, run.comparison.arm))].append(trial)  # fmt: skip
         for (kind, template, overrides, steps, commit, branch, problem, approach, student, comparison), trials in groups.items():  # fmt: skip
             if student is not None and self.agent_state(student) in (

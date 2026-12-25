@@ -30,6 +30,7 @@ import re
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -37,6 +38,7 @@ from pydantic import Field
 
 from autoresearch.agent import check_private
 from autoresearch.checkers import rev_range
+from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
@@ -142,6 +144,56 @@ def fenced(text: str) -> str:
         3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1
     )
     return f"{fence}text\n{text}\n{fence}"
+
+
+def adopt_main(root: Path, main_branch: str, new: str, events: JsonlLog) -> bool:
+    """Move the lab's ``main_branch`` to commit ``new``, publish it and tell every agent (``main.moved``), unless the lab's own is not an ancestor of ``new`` (the lab never goes back).
+
+    Both ways to bring the owner's ``main`` in call this: :meth:`Pulls.fetch_main` (a merged pull request) and
+    :func:`~autoresearch.lab_manager.follow_main` (``serve``'s start, a lab with no ``github`` settings). The lab's ``main`` is the
+    ``refs/heads/<main_branch>`` of ``<root>/project``; it is pushed to ``<root>/mirror.git`` (where agents clone from) as ``main`` and to
+    ``<root>/project-hidden`` as ``refs/lab/main`` (that clone has ``main`` checked out). The pushes come first and the lab's own ``main``
+    moves last, so a push that fails (a stale lock, a full disk) leaves the lab's ``main`` where it was and the next call does it all again.
+    Where ``main`` is checked out (the clone is made that way) it moves with ``merge --ff-only``, which moves its files too: a moved ref over
+    old files looks like uncommitted changes, and the_lab.api's "pre-slurm submit" commit then put the old tree back on ``main`` (25 Dec 2026).
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The lab's scratch folder.
+    main_branch : str
+        ``project.main_branch``.
+    new : str
+        A commit of ``<root>/project``.
+    events : autoresearch.durable.JsonlLog
+        ``state/events.jsonl``; ``main.moved`` is written to it if the lab's ``main`` changed.
+
+    Returns
+    -------
+    bool
+        ``True`` if the lab's ``main`` is ``new`` now; ``False`` (nothing changed) if it was not an ancestor of ``new``.
+    """
+    project, ref = root / "project", f"refs/heads/{main_branch}"
+    try:
+        lab_git(project, "merge-base", "--is-ancestor", ref, new)
+    except RuntimeError as error:
+        if (
+            getattr(error, "returncode", None) == 1
+        ):  # a missing object (any other code) raises
+            return False
+        raise
+    old = lab_git(project, "rev-parse", "--verify", ref)
+    lab_git(project, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
+    lab_git(project, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
+    if (
+        lab_git(project, "rev-parse", "--symbolic-full-name", "HEAD") == ref
+    ):  # checked out: its files move too
+        lab_git(project, "merge", "--ff-only", "--quiet", new)
+    else:
+        lab_git(project, "update-ref", ref, new)
+    if old != new:
+        emit(events, "main.moved", main_branch, f"{main_branch} moved from {old} to {new}: merge {main_branch} into your branch before your next trial")  # fmt: skip
+    return True
 
 
 class Pulls:
@@ -616,27 +668,10 @@ class Pulls:
         name = self.sub.lab.project.main_branch
         self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.main}:refs/lab/github-main")  # fmt: skip
         new = lab_git(self.project, "rev-parse", "--verify", "refs/lab/github-main")
-        if not self.sub.checkers.ancestor(
-            lab_git(self.project, "rev-parse", "--verify", self.main), new
-        ):
+        if not adopt_main(self.sub.root, name, new, self.sub.events):
             raise GitHubError(
                 f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
             )
-        lab_git(self.project, "update-ref", self.main, new)
-        lab_git(
-            self.project,
-            "push",
-            "--quiet",
-            str(self.sub.root / "mirror.git"),
-            f"+{new}:{self.main}",
-        )
-        lab_git(
-            self.project,
-            "push",
-            "--quiet",
-            str(self.sub.root / "project-hidden"),
-            f"+{new}:refs/lab/main",
-        )  # the hidden clone has ``main`` checked out
 
     def rebuild(self, ready: list[PullRequest]) -> None:
         """Make the pending branch from the :meth:`usable`, non-conflicting open pull requests ``ready`` (:meth:`step`, item 4), publish it to the mirror, and mark conflicts."""
