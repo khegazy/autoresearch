@@ -473,7 +473,11 @@ class Lab:
         server = _load_fake_server()
 
         def handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content or b"{}")
+            body = (
+                json.loads(request.content)
+                if request.content
+                else dict(request.url.params)
+            )  # a request without a body shows its query
             self.requests.append((request.method, request.url.path, body))
             status, result = server.route(
                 self.registry, request.method, request.url.path, body, self.max_agents

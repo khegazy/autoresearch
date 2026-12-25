@@ -83,7 +83,7 @@ def main():
             if self.headers.get("Authorization") != f"Basic {login}":
                 status, result = 401, {"detail": "unauthorized"}
             else:
-                status, result = route(registry, self.command, self.path, body, int(os.environ.get("THE_LAB_MAX_AGENTS") or 64))  # fmt: skip
+                status, result = route(registry, self.command, self.path.split("?")[0], body, int(os.environ.get("THE_LAB_MAX_AGENTS") or 64))  # fmt: skip  # the query is in the log, not in the route
                 temporary = file.with_name(
                     f".registry.{os.getpid()}.{threading.get_ident()}.tmp"
                 )

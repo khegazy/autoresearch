@@ -68,7 +68,6 @@ from autoresearch.pings import SECRET_URL, emit
 from autoresearch.proxy import Agent, serve_unix
 from autoresearch.records import RunRecord, Time, read_record
 from autoresearch.sessions import (
-    CHECKER_DONE,
     CHECKER_ROLES,
     CHECKER_WAITING,
     FUTURE_SKEW_S,
@@ -77,6 +76,7 @@ from autoresearch.sessions import (
     Sessions,
     admission_order,
     free_memory_gib,
+    is_over,
     pane_dead,
     role_of,
     run_tmux,
@@ -974,11 +974,7 @@ class Control:
                 raise ValueError(f"{agent} was replaced and cannot be resumed")
             if records[agent].state == "running":
                 raise ValueError(f"{agent} is running")
-            if (
-                role_of(agent) in CHECKER_ROLES
-                and records[agent].state == "stopped"
-                and records[agent].stop_reason in CHECKER_DONE
-            ):
+            if role_of(agent) in CHECKER_ROLES and is_over(records[agent]):
                 raise ValueError(
                     f"{agent} is a checker whose assignment is over ({records[agent].stop_reason}); it cannot be resumed"
                 )
@@ -989,8 +985,10 @@ class Control:
             a
             for a, r in records.items()
             if role_of(a) in CHECKER_ROLES
-            and r.state == "stopped"
-            and r.stop_reason in (*CHECKER_WAITING, *CHECKER_DONE)
+            and (
+                is_over(r)
+                or (r.state == "stopped" and r.stop_reason in CHECKER_WAITING)
+            )
         }
         wanted = (
             [agent]

@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import autoresearch.digest as digest_module
@@ -175,9 +176,11 @@ def pinned_lab(lab, tmp_path: Path, commit: str) -> Path:
     return source
 
 
-def serve_to_step_5(lab) -> None:
-    def after(step: int) -> None:
-        if step == 5:
+def serve_to_step(lab, step: int = 5) -> None:
+    """Run ``serve`` until the end of ``step`` (the check of the scoring commits, by default)."""
+
+    def after(done: int) -> None:
+        if done == step:
             raise Stop
 
     sockets, _ = choose_sockets(None, lab.holder)
@@ -191,15 +194,6 @@ def test_a_restart_registers_only_the_agents_that_will_run_and_deregisters_the_f
     """D-192: a replaced student and a finished checker held a place of the server's 64 for ever; a restart gave a replaced student a new one."""
     an_empty_lab(lab, tmp_path)
 
-    def serve_to(step: int) -> None:
-        def after(done: int) -> None:
-            if done == step:
-                raise Stop
-
-        sockets, _ = choose_sockets(None, lab.holder)
-        with pytest.raises(Stop):
-            asyncio.run(lab_manager.serve(lab.private, sockets, after_step=after))
-
     folder = lab.scratch / "servers" / "thelab"
 
     def registry() -> dict:
@@ -208,7 +202,7 @@ def test_a_restart_registers_only_the_agents_that_will_run_and_deregisters_the_f
     def registers() -> int:
         return sum(r["path"].endswith("/agents/register") for r in read_jsonl(folder / "requests.jsonl"))  # fmt: skip
 
-    serve_to(9)
+    serve_to_step(lab, 9)
     kept, backlog, lost = (records(lab)[a]["lab_api_agent_id"] for a in ("postdoc", "student1-g1", "student2-g1"))  # fmt: skip
     for agent, reason in (("student1-g1", "replaced"), ("student2-g1", "replaced")):
         file = lab.state / "agents" / agent / "resume.json"
@@ -221,13 +215,49 @@ def test_a_restart_registers_only_the_agents_that_will_run_and_deregisters_the_f
     }  # ``replace`` had deleted this one's registration
     (folder / "registry.json").write_text(json.dumps(server_has | {"agent-finished": {"role": "skeptic", "pid": None, "host": None}}))  # fmt: skip
     before = registers()
-    serve_to(9)
+    serve_to_step(lab, 9)
     assert kept in registry() and not {backlog, lost, "agent-finished"} & set(
         registry()
     )
     assert (
         registers() == before
     )  # nothing was registered again: no replaced student, no finished checker
+    deletes = [r["path"] for r in read_jsonl(folder / "requests.jsonl") if r["method"] == "DELETE"]  # fmt: skip
+    assert deletes and all(
+        "keep_worktree=false" in path for path in deletes
+    )  # the server's unused worktrees go too
+
+
+def test_a_restart_keeps_the_registration_of_a_final_agent_whose_wind_down_is_pending(
+    lab, tmp_path
+):
+    """D-192: the agent still needs it to answer the wind-down; its last stop deregisters it."""
+    an_empty_lab(lab, tmp_path)
+    serve_to_step(lab, 9)
+    pending = records(lab)["student1-g1"]["lab_api_agent_id"]
+    file = lab.state / "agents" / "student1-g1" / "resume.json"
+    file.write_text(json.dumps(json.loads(file.read_text()) | {"state": "replaced", "stop_reason": "replaced"}))  # fmt: skip
+    (lab.state / "agents" / "student1-g1" / "wind_down").write_text(str(time.time() + 600))  # fmt: skip
+    serve_to_step(lab, 9)
+    registry = json.loads((lab.scratch / "servers" / "thelab" / "registry.json").read_text())  # fmt: skip
+    assert pending in registry
+
+
+def test_a_restart_frees_the_places_of_final_agents_before_it_creates_or_registers_anything(
+    lab, tmp_path, monkeypatch
+):
+    """D-192: with a full registry, the new student of a larger cast and the lab_manager identity would be refused (429) if the final agents were deregistered later."""
+    an_empty_lab(lab, tmp_path)
+    serve_to_step(lab, 9)  # lab_manager, postdoc, student1-g1, student2-g1
+    for agent in ("student1-g1", "student2-g1"):
+        file = lab.state / "agents" / agent / "resume.json"
+        file.write_text(json.dumps(json.loads(file.read_text()) | {"state": "replaced", "stop_reason": "replaced"}))  # fmt: skip
+    (lab.state / "lab_manager_api_id").unlink()  # the identity is registered again
+    edit(lab.private / "lab.yaml", lambda d: d["students"].update(count=3))
+    commit_config(lab)
+    monkeypatch.setenv("THE_LAB_MAX_AGENTS", "4")  # the registry is full
+    serve_to_step(lab, 9)
+    assert "student3-g1" in records(lab)
 
 
 def test_a_start_fetches_a_pinned_commit_that_the_clone_lacks_and_origin_has(
@@ -237,7 +267,7 @@ def test_a_start_fetches_a_pinned_commit_that_the_clone_lacks_and_origin_has(
     newer = git(source, "rev-parse", "HEAD")
     with pytest.raises(subprocess.CalledProcessError):
         git(lab.scratch / "project", "cat-file", "-e", f"{newer}^{{commit}}")
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     git(lab.scratch / "project", "cat-file", "-e", f"{newer}^{{commit}}")
     assert not (
         lab.state / "serve.lock"
@@ -270,7 +300,7 @@ def main_follow_lab(lab, tmp_path: Path, how: str) -> tuple[Path, str]:
 def test_a_start_adopts_a_newer_main_of_origin_and_tells_everyone(lab, tmp_path):
     source, before = main_follow_lab(lab, tmp_path, "ahead")
     newer = git(source, "rev-parse", "main")
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     assert newer != before
     assert git(lab.scratch / "project", "rev-parse", "main") == git(lab.scratch / "mirror.git", "rev-parse", "main") == git(lab.scratch / "project-hidden", "rev-parse", "refs/lab/main") == newer  # fmt: skip
     # the checked-out files moved too: a moved ref over old files looked like uncommitted changes, which the_lab.api committed back (25 Dec 2026)
@@ -287,7 +317,7 @@ def test_a_start_adopts_a_newer_main_of_origin_and_tells_everyone(lab, tmp_path)
 def test_a_start_moves_nothing_unless_origins_main_contains_the_labs(lab, tmp_path, how, caplog):  # fmt: skip
     _, before = main_follow_lab(lab, tmp_path, how)
     mirror, hidden = (git(lab.scratch / "mirror.git", "rev-parse", "main"), git(lab.scratch / "project-hidden", "rev-parse", "HEAD"))  # fmt: skip
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     assert git(lab.scratch / "project", "rev-parse", "main") == before
     assert git(lab.scratch / "mirror.git", "rev-parse", "main") == mirror and git(lab.scratch / "project-hidden", "rev-parse", "HEAD") == hidden  # fmt: skip
     assert not [e for e in read_jsonl(lab.state / "events.jsonl") if e["event"] == "main.moved"]  # fmt: skip
@@ -342,7 +372,7 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
         git(clone, "push", "-qf", str(mirror), f"{other}:refs/heads/idea/1")
         assert work not in git(mirror, "rev-list", "--branches").split()
     newer = git(source, "rev-parse", "main")
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     if "then" in merge:
         assert git(clone, "rev-parse", f"refs/lab/student/{work}") == work and "e" * 40 not in git(clone, "for-each-ref") and f"refs/lab/student/{before}" not in git(clone, "for-each-ref")  # fmt: skip
     if merge == "no-ff":
@@ -371,7 +401,7 @@ def test_the_backfill_of_student_refs_has_no_skip_once_and_the_skip_after_a_recl
         (lab.state / "runs" / name / "run.json").write_text(
             json.dumps({"commit": commit, "kind": "agent"})
         )
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     refs = git(clone, "for-each-ref")
     assert f"refs/lab/student/{work}" in refs and (f"refs/lab/student/{before}" in refs) == (not marked)  # fmt: skip
     assert (lab.state / "student_backfill").exists()
@@ -381,13 +411,13 @@ def test_a_fresh_lab_gets_the_backfill_file_at_its_first_start(lab, tmp_path):
     """No runs, so nothing to record; the file is written all the same, and a student's later submit at ``main``'s tip is not recorded by a restart."""
     _, before = main_follow_lab(lab, tmp_path, "ahead")
     clone = lab.scratch / "project"
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     assert (lab.state / "student_backfill").exists() and "refs/lab/student/" not in git(clone, "for-each-ref")  # fmt: skip
     (lab.state / "runs" / "T-001").mkdir(parents=True)
     (lab.state / "runs" / "T-001" / "run.json").write_text(
         json.dumps({"commit": before, "kind": "agent"})
     )
-    serve_to_step_5(lab)  # the restart
+    serve_to_step(lab)  # the restart
     assert "refs/lab/student/" not in git(clone, "for-each-ref")
 
 
@@ -407,7 +437,7 @@ def test_a_push_that_fails_leaves_the_labs_main_where_it_was_and_the_next_start_
     finally:
         objects.chmod(0o700)
     assert git(lab.scratch / "project", "rev-parse", "main") == before and not main_events(lab, "main.moved")  # fmt: skip
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     assert git(lab.scratch / "project", "rev-parse", "main") == git(lab.scratch / "mirror.git", "rev-parse", "main") == git(lab.scratch / "project-hidden", "rev-parse", "refs/lab/main") == newer  # fmt: skip
     assert len(main_events(lab, "main.moved")) == 1
 
@@ -431,7 +461,7 @@ def test_an_origin_main_that_is_not_a_commit_does_not_stop_the_start(lab, tmp_pa
     (source / ".git" / "refs" / "heads" / "main").write_text(
         made + "\n"
     )  # git update-ref refuses a branch that is not a commit
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     project = git(lab.scratch / "project", "rev-parse", "main")
     if (
         kind == "annotated tag"
@@ -462,7 +492,7 @@ def test_a_start_goes_on_when_origin_cannot_be_reached_for_main(lab, tmp_path, c
     edit(lab.private / "lab.yaml", lambda d: d["project"]["working_evaluator"].update(commit=pin))  # fmt: skip
     commit_config(lab)
     git(lab.scratch / "project", "remote", "set-url", "origin", "https://user:secret@no-such-host.invalid/x.git")  # fmt: skip
-    serve_to_step_5(lab)
+    serve_to_step(lab)
     assert git(lab.scratch / "project", "rev-parse", "main") == before
     assert "was not compared with the origin's" in caplog.text and "secret" not in caplog.text  # fmt: skip
     assert not [e for e in read_jsonl(lab.state / "events.jsonl") if e["event"].startswith("main.")]  # fmt: skip

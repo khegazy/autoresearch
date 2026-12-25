@@ -984,6 +984,12 @@ async def serve(
         )  # fmt: skip
         records, found = sessions.load()
         problems: dict[str, Exception] = dict(found)  # agents that will not be resumed
+        # Step 9: an agent that is final (a replaced student, a finished checker; D-192) is deregistered, which clears the backlog of an older lab.
+        # That goes before anything is registered (the lab_manager identity, the cast, the agents the server lost), so their places are free.
+        # One whose wind-down a crash interrupted still needs its registration for the question (``finish_wind_downs``); its last stop deregisters it.
+        final = [a for a, r in records.items() if is_over(r) and not sessions.wind_down_file(a).exists()]  # fmt: skip
+        for agent_id in final:
+            sessions.deregister(records[agent_id].lab_api_agent_id, best_effort=True)
         sessions.lab_manager_api_id()
         if lab.students is None:
             logger.warning(
@@ -1008,12 +1014,7 @@ async def serve(
                     if not (home / item.name).exists():
                         item.rename(home / item.name)
                 staged.rmdir()
-        # Step 9: an agent that will run and that the server lost is registered again; one that is final (a replaced student, a finished checker; D-192)
-        # is deregistered instead, which clears the backlog of an older lab. Those go first, so their places are free for the registrations.
-        # One whose wind-down a crash interrupted still needs its registration for the question (``finish_wind_downs``); its last stop deregisters it.
-        final = [a for a, r in records.items() if is_over(r) and not sessions.wind_down_file(a).exists()]  # fmt: skip
-        for agent_id in final:
-            sessions.deregister(records[agent_id].lab_api_agent_id, best_effort=True)
+        # An agent that will run and that the server lost is registered again.
         for agent_id in [a for a in records if a not in final]:
             try:
                 sessions.ensure_registered(agent_id)
