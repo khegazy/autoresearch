@@ -65,6 +65,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 from autoresearch.scorer import open_regular
@@ -89,8 +90,8 @@ _NAME = re.compile(
 
 
 def lab_git(
-    repo: Path, *args: str, raw: bool = False, env: dict[str, str] | None = None
-) -> str | bytes:
+    repo: Path, *args: str, raw: bool = False, env: dict[str, str] | None = None, stdin: str | None = None
+) -> str | bytes:  # fmt: skip
     """Run git in the lab's repository with the hardened configuration; return stdout.
 
     Parameters
@@ -104,6 +105,8 @@ def lab_git(
     env : dict of str to str, optional
         Variables added to the fresh environment this function builds (it never inherits one): a push to GitHub gives its credential helper the token
         here (spec Sec. 5.5.6), never in an argument. A variable of the fresh environment is replaced if named here.
+    stdin : str, optional
+        Text for git's standard input (``update-ref --stdin``, ``cat-file --batch-check``); not with ``raw``.
 
     Returns
     -------
@@ -138,6 +141,7 @@ def lab_git(
         if raw
         else "replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
         env=fresh,
+        input=stdin,
         check=False,
         timeout=600,
     )
@@ -403,6 +407,27 @@ def check_tree(
             )
 
 
+STUDENT_REF = "refs/lab/student/{}"  # per commit the lab took from a student, in the lab's clone; never deleted (:func:`record_student_commits`)
+
+
+def record_student_commits(lab_repo: Path, commits: Iterable[str]) -> None:
+    """Write :data:`STUDENT_REF` for every commit of ``commits`` that ``lab_repo`` has (idempotent; two git calls however many).
+
+    The record is what :func:`autoresearch.pulls.adopt_main` reads to tell student work from the owner's (D-179): the branch that held a commit may be
+    replaced by the student's next submit, and ``refs/lab/incoming/<agent>`` always is. :func:`fetch_commit` records each commit it takes; ``serve`` records
+    those of the run records at its start (a lab from before D-179 has none). A commit the clone lacks (pruned) is skipped.
+    """
+    if not (wanted := sorted(set(commits))):
+        return
+    seen = lab_git(
+        lab_repo, "cat-file", "--batch-check", stdin="".join(f"{c}\n" for c in wanted)
+    )  # "<id> commit <size>", or "<id> missing"
+    if have := [
+        line.split()[0] for line in seen.splitlines() if line.split()[1:2] == ["commit"]
+    ]:
+        lab_git(lab_repo, "update-ref", "--stdin", stdin="".join(f"update {STUDENT_REF.format(c)} {c}\n" for c in have))  # fmt: skip
+
+
 def fetch_commit(
     *, lab_repo: Path, mirror: Path, hidden: Path, fetch_root: Path, agent_id: str, branch: str,
     protected: list[str], main_branch: str, bundle: Path,
@@ -410,12 +435,12 @@ def fetch_commit(
     """Gate 3.3 to 3.5 of ``submit_trial`` (spec Sec. 5.3): bring a bundled branch into the lab's repositories, or refuse.
 
     1. **Import on the host** with :func:`fetch_agent_branch` (R-READ, ``bundle verify``, hardened
-       ``lab_git``): the commit lands in ``refs/lab/incoming/<agent id>``.
+       ``lab_git``): the commit lands in ``refs/lab/incoming/<agent id>`` and is recorded for good (:func:`record_student_commits`).
     2. **Tree check** of the whole fetched tree: every file of ``protected`` (globs) is identical
        to ``main_branch``'s, no path shadows a protected Python module (``<name>/__init__.py`` beside a
        protected ``<name>.py``, or ``<name>.py`` beside a protected ``<name>/__init__.py``), and nothing is named as in :data:`FORBIDDEN_NAMES`. A refusal deletes the
        incoming ref, so nothing reaches the mirror.
-    3. **Record and publish exact refs:** ``refs/lab/student/<commit>`` in ``lab_repo`` (kept for good), then ``+refs/lab/incoming/<agent>:refs/heads/<branch>`` to ``mirror`` and
+    3. **Publish exact refs:** ``+refs/lab/incoming/<agent>:refs/heads/<branch>`` to ``mirror`` and
        ``+refs/lab/incoming/<agent>`` to ``hidden``, so the_lab.api's own branches never reach the mirror.
 
     The bundle is deleted whatever happens. This part writes lab files, so it runs under the lab's lock.
@@ -462,8 +487,10 @@ def fetch_commit(
             raise FetchRefused(
                 f"git refused the bundle of {branch}: {error}"
             ) from error
+        record_student_commits(
+            lab_repo, [commit]
+        )  # before the check: a refused commit is a student's too
         check_tree(lab_repo, commit, protected, main_branch)
-        lab_git(lab_repo, "update-ref", f"refs/lab/student/{commit}", commit)  # never deleted: the record of every student commit the lab took, which a later submit does not erase (D-179, ``adopt_main``)  # fmt: skip
         lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")
         lab_git(lab_repo, "push", "--quiet", str(hidden), f"+{ref}:{ref}")
         return commit

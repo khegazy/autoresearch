@@ -174,8 +174,8 @@ class Coverage(NamedTuple):
         str, tuple[str, str | None]
     ]  # failed review of this approach -> (its recheck, that recheck's verdict; None while it is pending)
     unresolved: dict[
-        str, tuple[str, str, bool]
-    ]  # failed review of the problem that this approach has not rechecked successfully -> (its approach, its failed head, whether nothing can cover a commit above that head)
+        str, tuple[str, str, bool, bool]
+    ]  # failed review of the problem that this approach has not rechecked successfully -> (its approach, its failed head, whether nothing can cover a commit above that head, whether its own base is sound: a recheck of it may start at its head)
     chain: dict[
         str, set[str]
     ]  # review of the problem -> the failed reviews that it (if it passed) and the passes and rechecks it builds on have rechecked
@@ -754,7 +754,8 @@ class Checkers:
         overlap = {f: sorted(p for p in passes if order[p] < order.get(f, -1) and not span[p].keys().isdisjoint(span[f])) for f in fails}  # fmt: skip
         rechecks = {f: (rid, r.verdict) for rid, r in by.items() if x_of[rid] == approach.id and rid in bases for f in r.recheck_of}  # fmt: skip
         # dead: nothing can cover a commit above the failed head (the failure is a recheck itself, or this approach's one recheck of it failed)
-        unresolved = {f: (x_of[f], head[f], any(x in fails for x in by[f].recheck_of) or rechecks.get(f, (None, None))[1] == "fail") for f in fails if rechecks.get(f, (None, None))[1] != "pass"}  # fmt: skip
+        # based: the failure's own base is sound (:func:`sound`), so a pass that starts at its failed head builds on judged code; if its original was voided (D-180), nothing judged ``base..head`` and the recheck starts where a first review does
+        unresolved = {f: (x_of[f], head[f], any(x in fails for x in by[f].recheck_of) or rechecks.get(f, (None, None))[1] == "fail", sound(*bases[f])) for f in fails if rechecks.get(f, (None, None))[1] != "pass"}  # fmt: skip
         pending: dict[str, str] = {}
         for rid, a in assigned.items():
             if a is not None and a.detail.get("approach") == approach.id and self.written(f"reviewer-{rid}") is None:  # fmt: skip
@@ -793,7 +794,7 @@ class Checkers:
         trigger whose commit is pending starts nothing, so a retried nomination does not start a second review.
 
         While the approach has an unresolved failed review (no passed recheck by this approach) or the commit descends from the failed head of
-        another approach's, a new review must be that review's recheck (D-135): the commit has to descend from the failed head, and the range then starts there with ``recheck_of`` set. Otherwise, or if that review is itself a
+        another approach's, a new review must be that review's recheck (D-135): the commit has to descend from the failed head, and the range then starts there with ``recheck_of`` set (where a first review would start, if the failure's own base is not sound: its original was voided, D-180). Otherwise, or if that review is itself a
         recheck or its one recheck has failed, the call is refused with ``review_failed`` (a report gets the failed review as its answer instead,
         or the pending recheck). A recheck that is still pending, or a ``recheck_of`` the caller gave that is not the review awaiting its
         recheck, or a base that is not a proper ancestor of the commit, is refused with ``invalid``.
@@ -824,7 +825,7 @@ class Checkers:
             if (
                 status == "uncovered"
             ):  # above the failed head of a failure that nothing can recheck: no pass covers it, under any approach
-                blocking = [rid for rid, (_, fh, dead) in cov.unresolved.items() if dead and self.ancestor(fh, head)]  # fmt: skip
+                blocking = [rid for rid, (_, fh, dead, _) in cov.unresolved.items() if dead and self.ancestor(fh, head)]  # fmt: skip
                 review, status = (blocking[-1], "failed") if blocking else (None, status)  # fmt: skip
             if status != "covered":
                 break
@@ -854,8 +855,8 @@ class Checkers:
         owner = cov.covered.get(
             base
         )  # the review whose chain the new review builds on (``None``: the baseline commit)
-        owed = {rid: (fh, dead) for rid, (x, fh, dead) in cov.unresolved.items() if self.ancestor(fh, head) or (x == approach.id and dead)}  # fmt: skip
-        abandoned = [rid for rid, (x, fh, _) in cov.unresolved.items() if x == approach.id and not self.ancestor(fh, head)]  # failed code of this approach that the commit does not build on  # fmt: skip
+        owed = {rid: (fh, dead) for rid, (x, fh, dead, _) in cov.unresolved.items() if self.ancestor(fh, head) or (x == approach.id and dead)}  # fmt: skip
+        abandoned = [rid for rid, (x, fh, *_) in cov.unresolved.items() if x == approach.id and not self.ancestor(fh, head)]  # failed code of this approach that the commit does not build on  # fmt: skip
         if len(abandoned) >= 2 and start["kind"] != "report":
             raise Refusal("review_failed", f"{abandoned[-2]} and {abandoned[-1]}, two reviews of {approach.id}, failed and the code was abandoned each time: after two failed reviews the approach has ended")  # fmt: skip
         want = start.get("recheck_of")
@@ -885,7 +886,12 @@ class Checkers:
             if want not in (None, *owed):
                 raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck ({', '.join(owed)})")  # fmt: skip
             owner = want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))  # fmt: skip
-            base = owed[owner][0]
+            if cov.unresolved[
+                owner
+            ][
+                3
+            ]:  # a failure whose own base is not sound (its original was voided) is rechecked from where a first review starts, in ``base`` already
+                base = owed[owner][0]
         elif want:
             raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck")  # fmt: skip
         rechecked = list(owed)  # S1: every unresolved failure below the commit
@@ -1062,11 +1068,9 @@ class Checkers:
             raise Refusal(
                 "invalid", "base must be an ancestor of head, and not head itself"
             )
-        if failed is not None:
-            if failed.id not in cov.overlap:
-                raise Refusal(
-                    "invalid", f"{failed.id} is not a failed review that found a fault"
-                )
+        if failed is not None and failed.id not in cov.overlap:
+            raise Refusal("invalid", f"{failed.id} is not a failed review that found a fault")  # fmt: skip
+        if failed is not None and cov.unresolved.get(failed.id, (None, None, None, True))[3]:  # a failure whose own base is not sound (its original was voided, D-180) is rechecked from where a first review starts  # fmt: skip
             if base != failed.commit_range.split("..")[1]:
                 raise Refusal("invalid", f"a recheck of {failed.id} starts at its head, {failed.commit_range.split('..')[1]}")  # fmt: skip
         elif (

@@ -19,7 +19,13 @@ from autoresearch.checkers import FIXED, merge_commit
 from autoresearch.console import Console, Refused
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import CODES, Refusal
-from autoresearch.pulls import GitHubError, OpenPullRequest, Pulls, fenced
+from autoresearch.pulls import (
+    FAILURES_BEFORE_PING,
+    GitHubError,
+    OpenPullRequest,
+    Pulls,
+    fenced,
+)
 from autoresearch.records import (
     Approach,
     Finding,
@@ -1303,6 +1309,26 @@ def test_a_report_names_the_pull_requests_its_trials_ran_on(gh):
         __import__("autoresearch.records", fromlist=["Report"]).Report, result["report"]
     )[0]
     assert report.pending_capabilities == ["PR-7"]
+
+
+def test_a_main_that_fast_forwards_student_work_is_told_once_and_is_no_github_failure(
+    gh,
+):
+    """The owner's merge fast-forwarded GitHub's ``main`` to the pull request's head (D-179): the lab keeps its ``main``, tells the owner once, and a later poll neither repeats it nor calls it a GitHub failure."""
+    sha, _ = gh.opened()
+    git(
+        gh.project, "update-ref", f"refs/lab/student/{sha}", sha
+    )  # what ``fetch_commit`` recorded when it took the commit
+    before = gh.main()
+    git(gh.bare, "update-ref", "refs/heads/main", sha)
+    gh.fake.pulls[7].update(state="closed", merged=True)
+    for _ in range(FAILURES_BEFORE_PING + 2):
+        gh.pulls.next_poll = EPOCH
+        gh.pulls.step()
+    assert gh.main() == before and gh.pulls.records()[0].state == "open"
+    (told,) = gh.events("main.diverged")
+    assert sha[:12] in told["summary"] and "fast-forwards student work" in told["summary"] and "reset" in told["summary"]  # fmt: skip
+    assert not gh.events("github.failed")
 
 
 def test_a_rejected_pull_request_that_main_later_holds_is_lifted_once_and_the_owner_is_told(gh):  # fmt: skip

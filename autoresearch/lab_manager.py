@@ -75,7 +75,12 @@ from autoresearch.control import (
 from autoresearch.digest import run_digests
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
-from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
+from autoresearch.git_fetch import (
+    bundle_branch,
+    fetch_commit,
+    lab_git,
+    record_student_commits,
+)
 from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
@@ -909,6 +914,7 @@ async def serve(
             check_scoring_commits(
                 root / "project", settings, fetch=True
             )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
+            record_student_commits(root / "project", (json.loads(p.read_bytes())["commit"] for p in (private / "state" / "runs").glob("*/run.json")))  # a lab from before D-179 has no record of the commits it took; ``adopt_main`` needs it  # fmt: skip
             follow_main(root, settings, events)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)

@@ -18,6 +18,7 @@ from autoresearch.records import Approach, Review, find_record, read_decisions
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
 from test_review import rv  # noqa: F401  (``rv`` is a fixture)
 from test_review_early import batch, refused
+from test_review_main import START, changed, commit_file, merge_main, on_main, status
 
 REASON = "the lab's copy of the project lacked the review-test runner"
 
@@ -136,8 +137,8 @@ def test_a_recheck_that_failed_on_its_merits_after_its_original_was_voided_is_a_
     again = rv.assignment("reviewer-RV-003")
     assert (
         again.detail["recheck_of"] == ["RV-002"]
-        and again.target == f"{first}..{second}"
-    )
+        and again.target == f"{rv.base}..{second}"
+    )  # not at RV-002's failed head: nothing valid read base..first (D-180, addendum)
 
 
 def test_a_void_that_crashed_after_the_record_is_finished_by_a_retry_and_a_finished_one_is_refused(
@@ -250,6 +251,75 @@ def test_a_voided_failure_does_not_count_toward_two_failed_reviews_that_end_the_
         and "RV-002" in error.reason
         and "RV-003" in error.reason
     ), error  # two that count end it
+
+
+def test_a_recheck_of_a_failure_whose_original_was_voided_covers_nothing_if_it_starts_at_the_failed_head_and_a_later_one_starts_at_the_baseline(
+    rv, void
+):
+    """RV-001 fails on base..first, its recheck RV-002 fails on first..second, the owner voids RV-001: no valid review read base..first (D-180, addendum)."""
+    first = rv.head
+    rv.nominate(first)
+    rv.review("fail")  # RV-001
+    second = rv.commit("fix")
+    rv.nominate(second)
+    rv.review("fail")  # RV-002
+    assert void("RV-001")["ok"]
+    assert (
+        coverage(rv).unresolved["RV-002"][3] is False
+    )  # its base, ``first``, is not sound
+    third = rv.commit("fix thrice")
+    rv.checkers.assign(  # a recheck as an earlier lab started it, at the failed head
+        "reviewer", target=f"{second}..{third}", kind="request", inputs=[], problem="P-001",
+        detail={"author": "student1-g1", "approach": "A-001", "purpose": "p", "requested_by": "lab_manager", "recheck_of": ["RV-002"], "commits": [third]},
+    )  # fmt: skip
+    rv.review("pass")  # RV-003 passes on second..third
+    assert third not in coverage(rv).covered and first not in coverage(rv).covered
+
+
+def test_a_recheck_started_after_the_void_starts_where_a_first_review_does_and_its_pass_covers(
+    rv, void
+):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001, base..first
+    second = rv.commit("fix")
+    rv.nominate(second)
+    rv.review("fail")  # RV-002, first..second
+    assert void("RV-001")["ok"]
+    third = rv.commit("fix thrice")
+    assert rv.nominate(third)["code"] == "unreviewed"
+    again = rv.assignment("reviewer-RV-003")
+    assert again.detail["recheck_of"] == ["RV-002"] and again.target == f"{rv.base}..{third}"  # fmt: skip
+    rv.review("pass")
+    cov = coverage(rv)
+    assert third in cov.covered and not cov.unresolved
+
+
+def test_the_live_shape_a_failure_on_a_merge_of_main_voided_then_its_recheck_starts_at_the_baseline_and_shows_the_reviewer_only_the_authors_change(
+    rv, void
+):
+    """RV-001 fails on baseline..M (M the student's merge of ``main``), its recheck RV-002 fails on M..U, the owner voids RV-001, and the next recheck starts at the baseline."""
+    m1 = on_main(rv, "owner.py", "x = 1\n")
+    commit_file(rv, "s1.py", "y = 1\n", "the author's change")
+    merged = merge_main(rv)
+    rv.scored(merged)
+    assert status(rv, merged, START) == "started"
+    rv.review("fail")  # RV-001
+    u = rv.commit("u.py", "u = 1\n")
+    rv.scored(u)
+    assert status(rv, u, START) == "started"
+    assert rv.assignment("reviewer-RV-002").target == f"{merged}..{u}"
+    rv.review("fail")  # RV-002
+    assert void("RV-001")["ok"]
+    v = rv.commit("v.py", "v = 1\n")
+    rv.scored(v)
+    assert status(rv, v, START) == "started"
+    again = rv.assignment("reviewer-RV-003")
+    assert again.detail["recheck_of"] == ["RV-002"] and again.target == f"{m1}..{v}"  # fmt: skip  # from the newest covered commit, the owner's own, as a first review starts
+    assert (
+        "owner.py" not in changed(rv, m1, v) and again.detail["main_commit"] is None
+    )  # the reviewer's diff holds none of main's commits
+    rv.review("pass")
+    assert v in coverage(rv).covered
 
 
 def test_a_voided_failed_recheck_leaves_its_failure_open_for_a_new_recheck(rv, void):

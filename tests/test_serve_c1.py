@@ -279,8 +279,15 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
     )  # the student's branch, as agents push it
     if (
         "then" in merge
-    ):  # the lab recorded the commit when it took it (``fetch_commit``); a later submit moves the branch off it before ``serve`` adopts
-        git(clone, "update-ref", f"refs/lab/student/{work}", work)
+    ):  # a run of the student's is at the commit (a lab from before D-179 has no ref for it: ``serve`` writes it at the start); a later submit moved the branch off it
+        for name, commit in (
+            ("T-001", work),
+            ("T-002", "e" * 40),
+        ):  # a commit the clone lacks is skipped
+            (lab.state / "runs" / name).mkdir(parents=True)
+            (lab.state / "runs" / name / "run.json").write_text(
+                json.dumps({"commit": commit})
+            )
         other = git(
             clone,
             "commit-tree",
@@ -294,6 +301,8 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
         assert work not in git(mirror, "rev-list", "--branches").split()
     newer = git(source, "rev-parse", "main")
     serve_to_step_5(lab)
+    if "then" in merge:
+        assert git(clone, "rev-parse", f"refs/lab/student/{work}") == work and "e" * 40 not in git(clone, "for-each-ref")  # fmt: skip
     if merge == "no-ff":
         assert git(clone, "rev-parse", "main") == git(mirror, "rev-parse", "main") == newer and len(main_events(lab, "main.moved")) == 1  # fmt: skip
         assert not main_events(lab, "main.diverged")

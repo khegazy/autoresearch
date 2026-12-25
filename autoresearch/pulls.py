@@ -39,7 +39,7 @@ from pydantic import Field
 from autoresearch.agent import check_private
 from autoresearch.checkers import merge_commit, rev_range
 from autoresearch.durable import JsonlLog
-from autoresearch.git_fetch import lab_git
+from autoresearch.git_fetch import STUDENT_REF, lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
 from autoresearch.pings import HIDDEN_ID, emit
@@ -101,7 +101,7 @@ class GitHubError(RuntimeError):
         self.status = status
 
 
-class StudentWorkError(GitHubError):
+class StudentWorkError(RuntimeError):
     """The ``main`` to adopt holds a fast-forward of a student's branch (:func:`adopt_main`); nothing moved."""
 
 
@@ -158,8 +158,8 @@ def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> 
     A ``new`` whose first-parent history holds a commit of a student is refused before anything moves (:class:`StudentWorkError`, D-179): the owner
     fast-forwarded ``main`` to student work, and the lab takes the first-parent history of ``main`` for the owner's own code. An owner's commit is on no student branch before
     the lab adopts it (students see only the lab's ``main``), so a normal ``main`` has no such commit. A student's commits are those the lab took (``refs/lab/student/<commit>`` of
-    the clone, written by :func:`~autoresearch.git_fetch.fetch_commit` and never deleted, so a later submit that moves the student's branch does not hide them) and those on
-    a branch of the mirror now. A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
+    the clone, written by :func:`~autoresearch.git_fetch.record_student_commits` and never deleted, so a later submit that moves the student's branch does not hide them), those of the
+    pull requests (``refs/lab/pulls``) and those on a branch of the mirror now; only what the lab's ``main`` lacks is read. A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
     merges with a merge commit or a squash.
 
     Parameters
@@ -192,11 +192,11 @@ def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> 
         ):  # a missing object (any other code) raises
             return False
         raise
-    mine = set(lab_git(repo, "rev-list", "--first-parent", f"{ref}..{new}").split())
-    students = set(lab_git(repo, "rev-list", "--glob=refs/lab/student/*", f"^{ref}").split()) | set(lab_git(root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches").split())  # fmt: skip
-    if taken := mine & students:
-        raise StudentWorkError(f"{main_branch} {new[:12]} fast-forwards student work ({len(taken)} commit(s) of a student's branch, for example {sorted(taken)[0][:12]}), so the lab did not adopt it: merge that branch with `git merge --no-ff` (or squash it) and the lab adopts the merge")  # fmt: skip
     old = lab_git(repo, "rev-parse", "--verify", ref)
+    mine = set(lab_git(repo, "rev-list", "--first-parent", f"{ref}..{new}").split())
+    students = set(lab_git(repo, "rev-list", f"--glob={STUDENT_REF.format('*')}", "--glob=refs/lab/pulls/*", "--not", ref).split()) | set(lab_git(root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches", "--not", ref).split())  # fmt: skip
+    if mine & students:
+        raise StudentWorkError(f"{main_branch} {new[:12]} fast-forwards student work, so it was not adopted: reset the origin's {main_branch} to {old[:12]}, then merge the branch with `git merge --no-ff` or squash it")  # fmt: skip  # one line of at most 200 characters with the news prefix: it is the owner's ping
     lab_git(repo, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
     lab_git(repo, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
     if (
@@ -256,6 +256,9 @@ class Pulls:
         )
         self.dirty = True  # the pending branch is rebuilt at the first step, and whenever a pull request opens, changes, merges or closes
         self.next_poll, self.failures = datetime.min.replace(tzinfo=UTC), 0
+        self.refused: str | None = (
+            None  # the last ``main`` that ``adopt_main`` refused as student work, told to the owner once (memory)
+        )
         self.included: set[str] = (
             set()
         )  # the open pull requests in the pending branch as built (memory; rebuilt at the start)
@@ -593,7 +596,18 @@ class Pulls:
                     ):  # what GitHub has now is the head; one the record lacks joins ``heads``. ``save`` validates it
                         pr = self.save(pr, head=sha, heads=pr.heads if sha in pr.heads else [*pr.heads, sha])  # fmt: skip
                     if seen.get("merged") is True:
-                        self.fetch_main()
+                        try:
+                            self.fetch_main()
+                        except StudentWorkError as refusal:  # not a failure of GitHub: told once per refused ``main``, the pull request is looked at again at the next poll
+                            if self.refused != str(refusal):
+                                self.refused = str(refusal)
+                                emit(
+                                    sub.events,
+                                    "main.diverged",
+                                    pr.id,
+                                    f"GitHub's {refusal}",
+                                )
+                            continue
                         self.save(pr, state="merged")
                         emit(sub.events, "pr.merged", pr.id, f"{pr.id} was merged into main")  # fmt: skip
                     elif seen.get("state") == "closed":
@@ -643,7 +657,7 @@ class Pulls:
     def fetch_main(self) -> None:
         """Bring GitHub's ``main`` into the lab (spec Sec. 5.5.6, item 4): fetch it, move the lab's ``main`` to it, and publish it to the mirror and the hidden clone.
 
-        Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's (the lab never goes back), and when GitHub's ``main`` fast-forwards student work (:func:`adopt_main`).
+        Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's (the lab never goes back); ``StudentWorkError`` when GitHub's ``main`` fast-forwards student work (:func:`adopt_main`).
         """
         name = self.sub.lab.project.main_branch
         self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:refs/lab/github-main")  # fmt: skip
