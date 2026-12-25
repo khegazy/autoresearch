@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from pydantic import Field
 
@@ -132,6 +132,9 @@ class WriteAudit(tool_input(Audit, "A")):  # type: ignore[misc]
 class SubmitReview(tool_input(Review, "A")):  # type: ignore[misc]
     """The A fields of a review and its body. The lab counts ``tests_run`` from your own ``review_test`` runs."""
 
+    verdict: Literal[
+        "pass", "fail"
+    ]  # not ``not_finished``: only the lab writes that (D-186)
     body: str = Field("", max_length=BODY_MAX_CHARS)
 
 
@@ -614,7 +617,7 @@ class Checkers:
         was requested, except a commit that it itself failed. A commit of the failed range, or a commit with the tree of one (unless that
         tree is the tree of a commit covered at the request: reverting to approved content is harmless), fails under every approach of the
         problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, a commit of its range with the head's tree, a commit it vouched for, or an exempt change, one parent on, of a commit in its cover), or c is an exempt change of the baseline commit (one parent on, repeatedly); and (2) no failed commit or failed tree (outside the C3 exception: a tree approved before the request, or the baseline commit's tree) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does; a pass builds on every kept valid pass that covers its base); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered commit, or the failed head of a failure that it rechecks and that is itself sound (the greatest fixed point: start with every pass kept, and drop a pass that is not sound or not valid given the passes still kept, where a commit is covered if any kept valid pass covers it, until nothing changes). The failure wins when two reviews disagree on a change (C2). A
-        review the lab wrote at a checker's limit (originator ``lab_manager``, one finding "not finished") has no failed range and uses no
+        review the lab wrote at a checker's limit or a stale head (originator ``lab_manager``, verdict ``not_finished``, D-186) has no failed range and uses no
         recheck. ``covered`` (passed and in no failed range; the problem's baseline commit is covered as the owner's own code), ``failed``,
         ``failed_trees``, ``heads`` and ``overlap`` are the problem's, so a review never judges again what any approach has covered (C1);
         ``overlap`` names, for each failed review, the passed reviews written before it whose range shares a commit with its range (its fault
@@ -642,7 +645,7 @@ class Checkers:
         asked = {r.id: a.detail.get("requested_at", -1) if r.id in order else -1 for r, a in rows}  # fail closed: no request or no journal position of the review, nothing was covered at the request  # fmt: skip
         span = {rid: rev_range(repo, r.commit_range) for rid, r in by.items()}
         head = {rid: r.commit_range.split("..")[1] for rid, r in by.items()}
-        fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
+        fails = [rid for rid, r in by.items() if r.verdict == "fail"]
         passes = [rid for rid, r in by.items() if r.verdict == "pass" and rid in order and head[rid] in span[rid]]  # fmt: skip  # a pass with no position, or of an empty range, covers nothing
         # The owner's own code (D-179): the first-parent chain of ``main`` above the baseline commit (``chain``: commit -> first parent, newest first). Not every chain
         # commit is the owner's: a fast-forward of a student's branch puts the student's commits on it (the lab refuses that, ``adopt_main``, but a ``main`` adopted
@@ -1488,20 +1491,21 @@ class Checkers:
                 "postdoc",
             ]
         )
-        seqs, minor = (
-            [],
-            sum(f.severity == "minor" for f in getattr(record, "findings", [])),
-        )
+        minor = sum(f.severity == "minor" for f in getattr(record, "findings", []))
         note = (
             f"; {minor} minor finding{'s' * (minor != 1)} for you to read in {record.id}"
             if minor
             else ""
         )  # a pass may carry minor findings: they reach the author as news
-        for agent in dict.fromkeys(w for w in who if w and w != "lab_manager"):
-            seqs.append(emit(self.sub.events, f"{record.KIND}.submitted", record.id, f"{record.KIND} {record.id} of {assignment.target} was submitted ({record.verdict}{note})", data={"agent": agent, "target": assignment.target}))  # fmt: skip
-        if record.KIND == "review" and seqs and self.order is not None:
+        said = (
+            f"did not finish and does not count as a failed review ({record.findings[0].description})"
+            if record.KIND == "review" and record.verdict == "not_finished"
+            else f"was submitted ({record.verdict}{note})"
+        )  # D-186: a review the lab ended at a limit or a stale head must not read as a failed one
+        seq = emit(self.sub.events, f"{record.KIND}.submitted", record.id, f"{record.KIND} {record.id} of {assignment.target} {said}", data={"agent": list(dict.fromkeys(w for w in who if w and w != "lab_manager")), "target": assignment.target})  # fmt: skip  # one event, addressed to each of them (``LabView.items``)
+        if record.KIND == "review" and self.order is not None:
             self.order.setdefault(
-                record.id, seqs[0]
+                record.id, seq
             )  # else the next read of the journal finds it
         if (
             record.KIND == "review" and detail.get("approach")
@@ -1540,7 +1544,7 @@ class Checkers:
         except FileNotFoundError:
             raise ValueError(f"{review_id} has not been submitted yet: only a submitted review can be voided") from None  # fmt: skip
         if record.verdict != "fail":
-            raise ValueError(f"{review_id} passed: only a failed review can be voided")
+            raise ValueError(f"{review_id} did not fail (its verdict is {record.verdict}): only a failed review can be voided; a not_finished one counts for nothing already")  # fmt: skip
         # what an earlier call that crashed after the record was written has done already
         marks = {
             d.kind for d in read_decisions(sub.decisions.path) if d.target == review_id
@@ -1794,7 +1798,7 @@ class Checkers:
 
         ``why`` replaces the limit as the reason, for a record the lab writes for another cause (a review whose head the tree check refuses against ``main``, D-184).
 
-        An audit says ``concerns`` and "not finished: <limit> reached" in ``method_vs_code``; a review fails with one finding "not finished";
+        An audit says ``concerns`` and "not finished: <limit> reached" in ``method_vs_code``; a review is ``not_finished`` with one finding "not finished" (it fails nothing, D-186);
         an investigation is ``not_finished`` with ``not_checked`` "the study did not finish".
         """
         calls, minutes = self.limits(agent_id)
@@ -1822,14 +1826,14 @@ class Checkers:
                 test="",
             )
             record = self.make(
-                Review, agent_id, originator="lab_manager", verdict="fail", findings=[finding], tests_run=self.own_test_runs(agent_id)[0],
+                Review, agent_id, originator="lab_manager", verdict="not_finished", findings=[finding], tests_run=self.own_test_runs(agent_id)[0],
                 commit_range=assignment.target, purpose=detail["purpose"], requested_by=detail["requested_by"], reviewer=agent_id, recheck_of=detail["recheck_of"],
             )  # fmt: skip
         else:
             record = self.make(Investigation, agent_id, originator="lab_manager", answers={}, verdict="not_finished", not_checked="the study did not finish", proposal=detail["proposal"], fault=assignment.target)  # fmt: skip
         self.store(
             record,
-            f"## {record.KIND.capitalize()}\n\nThe lab wrote this record: {why or f'the checker reached its {limit}'}.\n",
+            f"## {record.KIND.capitalize()}\n\nThe lab wrote this record: {why or f'the checker reached its {limit}'}.{' It is not a failed review: it counts for nothing.' * (role == 'reviewer')}\n",
             assignment,
         )
 

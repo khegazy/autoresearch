@@ -579,7 +579,9 @@ class Review(Record):
     """Review record (Plan L944-949)."""
 
     KIND, PREFIX, PATH = "review", "RV", "reviews/{id}.md"
-    verdict: Literal["pass", "fail"] = own("A")
+    verdict: Literal["pass", "fail", "not_finished"] = own(
+        "A"
+    )  # ``not_finished``: only the lab writes it, at a limit or a stale head (Sec. 5.5.1); it fails nothing and :class:`~autoresearch.checkers.SubmitReview` refuses it
     findings: list[ReviewFinding] = own("A", [])
     tests_added: list[str] = own("A", [])
     vouched: list[Commit] = own(
@@ -600,6 +602,14 @@ class Review(Record):
     voided: Voided | None = own(
         "L", None
     )  # set by the owner's ``void-review`` (D-180): the review stays as written but counts for nothing (:meth:`Checkers.coverage`)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_not_finished(cls, data: object) -> object:
+        """Read a review the lab wrote before D-186 (verdict ``fail``, one finding "not finished") as ``not_finished``."""
+        if isinstance(data, dict) and data.get("verdict") == "fail" and data.get("originator") == "lab_manager" and (found := data.get("findings")) and isinstance(found[0], dict) and str(found[0].get("description")).startswith(NOT_FINISHED):  # fmt: skip
+            data = {**data, "verdict": "not_finished"}
+        return data
 
 
 class Investigation(Record):
@@ -1727,7 +1737,7 @@ class WhatIfJob(Strict):
 # resumes the checker once ``budget.review`` has room (``Checkers.step``, spec Sec. 5.5.1, item 3).
 BUDGET_NEEDED = "budget_needed"
 # The words of a record the lab wrote when a checker reached its limit (spec Sec. 5.5.1, item 3): an audit's ``method_vs_code`` and a review's
-# one finding start with them, which is how the coverage rule tells an unfinished review from a failed one (Sec. 5.5.3, item 2).
+# one finding start with them (a review's verdict is ``not_finished``; one the lab wrote before D-186 is read as such, ``Review._legacy_not_finished``).
 NOT_FINISHED = "not finished"
 
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of

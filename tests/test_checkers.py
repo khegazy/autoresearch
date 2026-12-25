@@ -616,7 +616,7 @@ def test_at_a_limit_the_lab_stops_the_session_and_writes_the_record_itself(make_
     (review,) = list_records(rig.p.notebook, Review)
     assert (review.originator, review.verdict, review.requested_by, review.id) == (
         "lab_manager",
-        "fail",
+        "not_finished",
         "lab_manager",
         "RV-001",
     )
@@ -630,12 +630,16 @@ def test_at_a_limit_the_lab_stops_the_session_and_writes_the_record_itself(make_
         "R-0001",
         "loosen delta",
     )
-    assert {e["data"]["agent"] for e in rig.events("audit.submitted")} == {
-        "student1-g1",
-        "postdoc",
-    }
+    (told,) = rig.events(
+        "audit.submitted"
+    )  # one event, addressed to the author and the postdoc (D-186)
+    assert told["data"]["agent"] == ["student1-g1", "postdoc"]
+    (told,) = rig.events(
+        "review.submitted"
+    )  # the lab's review says plainly that it is not a failed one (D-186)
+    assert "does not count as a failed review" in told["summary"] and "fail" not in told["summary"].replace("failed review", "")  # fmt: skip
     assert [e["data"]["agent"] for e in rig.events("investigation.submitted")] == [
-        "postdoc"
+        ["postdoc"]
     ]
 
 
@@ -921,7 +925,7 @@ def test_write_audit_stores_the_record_ends_the_session_and_refuses_a_second_cal
     events = rig.events(
         "audit.submitted"
     )  # the author, and the postdoc that waits for it
-    assert {e["data"]["agent"] for e in events} == {"student1-g1", "postdoc"} and {e["subject"] for e in events} == {"AU-001"}  # fmt: skip
+    assert [e["data"]["agent"] for e in events] == [["student1-g1", "postdoc"]] and {e["subject"] for e in events} == {"AU-001"}  # fmt: skip
     assert rig.sessions.checker_queue(rig.sessions.load()[0]) == []  # final
 
 
@@ -981,11 +985,18 @@ def test_the_lab_counts_a_reviews_tests_and_a_pass_needs_the_newest_to_pass(rig)
     assert (review.requested_by, review.reviewer, review.originator, review.purpose) == ("student2-g1", agent_id, agent_id, "add feature")  # fmt: skip
     assert rig.call(reviewer, "submit_review", **review_fields())["code"] == "invalid"
     rig.checkers.pool.shutdown(wait=True)
-    assert {e["data"]["agent"] for e in rig.events("review.submitted")} == {
-        "student1-g1",
-        "student2-g1",
-        "postdoc",
-    }
+    (told,) = rig.events(
+        "review.submitted"
+    )  # one event for the author, the requester and the postdoc (D-186)
+    assert told["data"]["agent"] == ["student1-g1", "student2-g1", "postdoc"]
+
+
+def test_a_reviewer_cannot_write_the_lab_only_verdict_not_finished(rig):
+    """D-186: ``not_finished`` is the lab's own verdict, so the tool takes ``pass`` or ``fail`` only."""
+    agent_id = rig.reviewer()
+    refused = rig.call(rig.agent(agent_id), "submit_review", **review_fields(verdict="not_finished"))  # fmt: skip
+    assert not refused["ok"] and refused["reason"] == "verdict: Input should be 'pass' or 'fail'"  # fmt: skip
+    assert list_records(rig.p.notebook, Review) == []
 
 
 def test_a_passing_review_with_a_passing_newest_test(rig):
@@ -1234,7 +1245,7 @@ def test_submit_investigation_needs_the_seven_answers_and_not_the_labs_own_verdi
     )
     rig.checkers.pool.shutdown(wait=True)
     assert [e["data"]["agent"] for e in rig.events("investigation.submitted")] == [
-        "postdoc"
+        ["postdoc"]
     ]
 
 

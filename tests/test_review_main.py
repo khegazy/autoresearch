@@ -605,7 +605,7 @@ def test_a_pending_review_whose_head_lacks_mains_protected_file_is_ended_as_not_
     rv.checkers.step()
     assert not rv.pending()
     (review,) = list_records(rv.p.notebook, Review)
-    assert (review.originator, review.verdict) == ("lab_manager", "fail")
+    assert (review.originator, review.verdict) == ("lab_manager", "not_finished")
     assert [f.description for f in review.findings] == ["not finished: the head fails the lab's tree check against main: evaluate.py is protected: it must be the same as on main; merge main into your branch"]  # fmt: skip
     wait_for(lambda: rv.sessions.read_record("reviewer-RV-001").state == "stopped", "the reviewer's session to end")  # fmt: skip
     cov = rv.checkers.coverage(approach(rv))
@@ -617,6 +617,26 @@ def test_a_pending_review_whose_head_lacks_mains_protected_file_is_ended_as_not_
     )  # the author merges main: the next review is a first review, not a recheck
     assert status(rv, merged, START) == "started"
     assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == []
+
+
+def test_a_not_finished_review_is_read_as_one_whether_the_lab_wrote_it_before_or_after_d186(
+    rv,  # noqa: F811
+):
+    """D-186: ``verdict: fail`` with the lab's one "not finished" finding (the old form, kept in live notebooks) reads as ``not_finished``; a reviewer's own ``fail`` stays one."""
+    assert rv.call(rv.student, "submit_report", **REPORT)["ok"]
+    on_main(rv, "evaluate.py", "x = 2\n")
+    rv.checkers.step()
+    path = rv.p.notebook / "reviews" / "RV-001.md"
+    assert "verdict: not_finished" in path.read_text()
+    path.write_text(path.read_text().replace("verdict: not_finished", "verdict: fail"))
+    (review,) = list_records(rv.p.notebook, Review)
+    assert review.verdict == "not_finished"
+    cov = rv.checkers.coverage(approach(rv))
+    assert not cov.failed and not cov.unresolved
+    own = {**review.model_dump(), "originator": "reviewer-RV-001", "verdict": "fail"}
+    assert (
+        Review.model_validate(own).verdict == "fail"
+    )  # only the lab's record counts as not finished
 
 
 def link_head(rv):  # noqa: F811
