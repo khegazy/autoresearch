@@ -134,6 +134,7 @@ def test_a_clean_branch_is_bundled_checked_and_published_as_exact_refs_only(fx):
     assert f"refs/lab/incoming/student1-g1 {commit}" in refs(fx.hidden)
     assert "refs/heads/idea/1" not in refs(fx.hidden)
     assert f"refs/lab/incoming/student1-g1 {commit}" in refs(fx.lab)
+    assert f"refs/lab/student/{commit} {commit}" in refs(fx.lab) and "refs/lab/student" not in refs(fx.mirror)  # fmt: skip
     assert (
         list((fx.fetch_root / "student1-g1").glob("*.bundle")) == []
     )  # the bundle is gone
@@ -170,11 +171,14 @@ def test_the_container_gets_only_the_clone_read_only_and_an_empty_out_folder_wit
 
 
 def test_an_amended_branch_replaces_the_old_one(fx):
-    fx.commit(model="x = 2\n")
+    first = fx.commit(model="x = 2\n")
     fx.fetch()
     git(fx.clone, "reset", "-q", "--hard", "HEAD~1")
     second = fx.commit(model="x = 3\n")
     assert fx.fetch() == second and f"refs/heads/idea/1 {second}" in refs(fx.mirror)
+    assert f"refs/lab/student/{first} {first}" in refs(
+        fx.lab
+    )  # the record keeps the replaced commit (D-179)
 
 
 @pytest.mark.parametrize(

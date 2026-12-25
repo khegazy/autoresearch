@@ -256,7 +256,10 @@ def test_a_start_moves_nothing_unless_origins_main_contains_the_labs(lab, tmp_pa
         assert "does not contain the lab's" in caplog.text
 
 
-@pytest.mark.parametrize("merge", ["fast-forward", "no-ff"])
+@pytest.mark.parametrize(
+    "merge",
+    ["fast-forward", "no-ff", "fast-forward, then the student submits another tip"],
+)
 def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab, tmp_path, merge, caplog):  # fmt: skip
     """The owner's ``git merge`` of a student's branch fast-forwarded origin's ``main`` to student commits (D-179): nothing moves and the owner is told. A merge commit of the same branch is adopted."""
     source, before = main_follow_lab(lab, tmp_path, "ahead")
@@ -274,6 +277,21 @@ def test_a_start_does_not_adopt_a_main_that_fast_forwards_a_students_branch(lab,
     git(
         clone, "push", "-q", str(mirror), f"{work}:refs/heads/idea/1"
     )  # the student's branch, as agents push it
+    if (
+        "then" in merge
+    ):  # the lab recorded the commit when it took it (``fetch_commit``); a later submit moves the branch off it before ``serve`` adopts
+        git(clone, "update-ref", f"refs/lab/student/{work}", work)
+        other = git(
+            clone,
+            "commit-tree",
+            f"{before}^{{tree}}",
+            "-p",
+            before,
+            "-m",
+            "a later submit",
+        )
+        git(clone, "push", "-qf", str(mirror), f"{other}:refs/heads/idea/1")
+        assert work not in git(mirror, "rev-list", "--branches").split()
     newer = git(source, "rev-parse", "main")
     serve_to_step_5(lab)
     if merge == "no-ff":

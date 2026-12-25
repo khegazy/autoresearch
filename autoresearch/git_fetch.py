@@ -415,7 +415,7 @@ def fetch_commit(
        to ``main_branch``'s, no path shadows a protected Python module (``<name>/__init__.py`` beside a
        protected ``<name>.py``, or ``<name>.py`` beside a protected ``<name>/__init__.py``), and nothing is named as in :data:`FORBIDDEN_NAMES`. A refusal deletes the
        incoming ref, so nothing reaches the mirror.
-    3. **Publish exact refs:** ``+refs/lab/incoming/<agent>:refs/heads/<branch>`` to ``mirror`` and
+    3. **Record and publish exact refs:** ``refs/lab/student/<commit>`` in ``lab_repo`` (kept for good), then ``+refs/lab/incoming/<agent>:refs/heads/<branch>`` to ``mirror`` and
        ``+refs/lab/incoming/<agent>`` to ``hidden``, so the_lab.api's own branches never reach the mirror.
 
     The bundle is deleted whatever happens. This part writes lab files, so it runs under the lab's lock.
@@ -463,6 +463,7 @@ def fetch_commit(
                 f"git refused the bundle of {branch}: {error}"
             ) from error
         check_tree(lab_repo, commit, protected, main_branch)
+        lab_git(lab_repo, "update-ref", f"refs/lab/student/{commit}", commit)  # never deleted: the record of every student commit the lab took, which a later submit does not erase (D-179, ``adopt_main``)  # fmt: skip
         lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")
         lab_git(lab_repo, "push", "--quiet", str(hidden), f"+{ref}:{ref}")
         return commit

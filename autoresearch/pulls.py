@@ -155,9 +155,11 @@ def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> 
     Where ``main`` is checked out (the clone is made that way) it moves with ``merge --ff-only``, which moves its files too: a moved ref over
     old files looks like uncommitted changes, and the_lab.api's "pre-slurm submit" commit then put the old tree back on ``main`` (25 Dec 2026).
 
-    A ``new`` whose first-parent history holds a commit of a student's branch in the mirror is refused before anything moves (:class:`StudentWorkError`, D-179): the owner
+    A ``new`` whose first-parent history holds a commit of a student is refused before anything moves (:class:`StudentWorkError`, D-179): the owner
     fast-forwarded ``main`` to student work, and the lab takes the first-parent history of ``main`` for the owner's own code. An owner's commit is on no student branch before
-    the lab adopts it (students see only the lab's ``main``), so a normal ``main`` has no such commit. A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
+    the lab adopts it (students see only the lab's ``main``), so a normal ``main`` has no such commit. A student's commits are those the lab took (``refs/lab/student/<commit>`` of
+    the clone, written by :func:`~autoresearch.git_fetch.fetch_commit` and never deleted, so a later submit that moves the student's branch does not hide them) and those on
+    a branch of the mirror now. A GitHub "Rebase and merge" (new commit ids) is not caught: the owner
     merges with a merge commit or a squash.
 
     Parameters
@@ -191,11 +193,8 @@ def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> 
             return False
         raise
     mine = set(lab_git(repo, "rev-list", "--first-parent", f"{ref}..{new}").split())
-    if taken := mine & set(
-        lab_git(
-            root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches"
-        ).split()
-    ):
+    students = set(lab_git(repo, "rev-list", "--glob=refs/lab/student/*", f"^{ref}").split()) | set(lab_git(root / "mirror.git", "rev-list", f"--exclude={main_branch}", "--branches").split())  # fmt: skip
+    if taken := mine & students:
         raise StudentWorkError(f"{main_branch} {new[:12]} fast-forwards student work ({len(taken)} commit(s) of a student's branch, for example {sorted(taken)[0][:12]}), so the lab did not adopt it: merge that branch with `git merge --no-ff` (or squash it) and the lab adopts the merge")  # fmt: skip
     old = lab_git(repo, "rev-parse", "--verify", ref)
     lab_git(repo, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
