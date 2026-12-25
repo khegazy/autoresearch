@@ -3577,6 +3577,19 @@ then 2 medium, one of them a regression from following the planter by slot, and 
 each baseline filter has a test that fails without it, except that the slot pattern covers `student1` to `student8`
 only (the test lab has three students). *Reverse if:* the lab gains a per-phase event index; then scope by it instead.
 
+**D-167. `acknowledge_summary` accepts any approved closing report of another agent that the student has not
+acknowledged (the lead, 25 Dec 2026; found by the Phase 2 acceptance run).** *What:* `post_intent` refuses with
+`gate_summary_ack` while a completion summary whose tags match the student's is not acknowledged, and it counts the tags
+of the intent it is refusing (`owed_summaries(student, new=intent)`); `acknowledge_summary` accepted only the summaries
+owed without that intent, which is recorded nowhere. A student whose earlier approaches did not match a summary that the
+new intent did match was refused by both, for ever: in the live test lab, `student2-g19` could not post its intent for
+P-008, asked for help (R-0155), and the postdoc held the request as a lab fault. `acknowledge_summary` now takes any
+approved closing report of another agent that the student has not acknowledged (`owed_summaries(..., any_tags=True)`);
+the gate still owes only the matching ones. *Why:* an answer to a summary that is not owed costs nothing, and the
+alternative, storing the refused intent so both sides see the same tags, adds state for no gain. A test reproduces the
+deadlock and fails without the fix. *Reverse if:* answers to unrelated summaries become noise in the notebook; then
+record the refused intent's tags and match against them.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

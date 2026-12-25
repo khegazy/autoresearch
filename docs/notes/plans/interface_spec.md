@@ -1443,7 +1443,7 @@ call to it is refused with `not_offered`.
 | `respond_key_finding` (S) | `finding`, `response`, `reason` | ok (sealed until all in or deadline) | One per student per finding; `stop` takes effect only when replicated or postdoc-agreed (Plan L383) | 2 |
 | `ask_finding_author` (S, P) | `finding`, `question` | `msg_id`; the open question satisfies the gate until answered (Plan L370) | Shows existing Q&A first; ≤ `questions_per_finding` | 2 |
 | `answer_finding_question` (author) | `finding`, `msg_id`, `answer` | ok | Author only | 2 |
-| `acknowledge_summary` (S) | `report`, `value: affects_me\|no_effect` | ok | Only agents whose tags match (Plan L403) | 2 |
+| `acknowledge_summary` (S) | `report`, `value: affects_me\|no_effect` | ok | The gate (`gate_summary_ack`) owes it only to agents whose tags match, the new intent's included (Plan L403); any approved closing report of another agent not yet acknowledged may be answered (D-167) | 2 |
 | `similar_idea_notes` (S, P) | `text` | Open notes ranked, starting from the_lab.api's word-overlap check (Plan L477) | — | 2 |
 | `post_idea_note` (S, P) | `idea`, `prompted_by`, `belongs_to`, `professor_words` (postdoc only; Section 3.2) (no `confirm_new`: the similarity check comes with `similar_idea_notes` in Phase 2) | `N-id` | Every cited id (and `belongs_to`, unless `outside`) names a record or a visible trial: a hidden or unknown id is `not_found`, and an id is matched as an id, never as a path or a pattern; the caps and the lab-tag rule of Section 3.3; at most 8 `prompted_by` entries; from Phase 2 a library key must be verified (`unverified_reference`), at Phase 1 it is `not_found` | 1 |
 | `comment_idea_note` (S, P) | `note`, `text`, `link` | ok | ≤ 300 chars | 2 |
