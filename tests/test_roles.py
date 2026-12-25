@@ -9,10 +9,12 @@ import re
 from pathlib import Path
 
 import pytest
+from autoresearch.agent import LAB_ACT_TOOLS, LAB_READ_RECORD_TOOLS
 from autoresearch.checkers import ANSWER_KEYS, Checkers
 from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import CODES
 from autoresearch.lab_view import CANDIDATE_STATUS
+from autoresearch.library import Library
 from autoresearch.pulls import Pulls
 from autoresearch.records import _MARKS, RunRecord
 
@@ -73,6 +75,9 @@ def tools(lab, tmp_path_factory):
         *checkers.tools(),
         *Investigator(lab.flow, checkers).tools(),
         *Pulls(two.sub, two.tools).tools(),
+        *Library(
+            tmp_path_factory.mktemp("library"), None
+        ).tools(),  # the four library tools, as ``Submission.library`` builds them
     ]
 
 
@@ -115,6 +120,16 @@ def test_role_file(role, tools, lab):
     assert not named - every_tool - words, (
         f"roles/{role}.md names something that is neither a tool nor an argument: {sorted(named - every_tool - words)}"
     )
+
+
+def test_every_lab_tool_is_classified_for_the_safety_check(tools):
+    """D-193: each tool of the code is in exactly one of ``LAB_READ_RECORD_TOOLS`` (skips the classifier) and ``LAB_ACT_TOOLS``; each name there is a real tool."""
+    names = {t.name for t in tools}
+    assert not LAB_READ_RECORD_TOOLS & LAB_ACT_TOOLS, (
+        f"in both lists: {sorted(LAB_READ_RECORD_TOOLS & LAB_ACT_TOOLS)}"
+    )
+    assert not names - LAB_READ_RECORD_TOOLS - LAB_ACT_TOOLS, f"tools in neither list of agent.py (classify them): {sorted(names - LAB_READ_RECORD_TOOLS - LAB_ACT_TOOLS)}"  # fmt: skip
+    assert not (LAB_READ_RECORD_TOOLS | LAB_ACT_TOOLS) - names, f"names that are no tool: {sorted((LAB_READ_RECORD_TOOLS | LAB_ACT_TOOLS) - names)}"  # fmt: skip
 
 
 def test_the_roles_say_how_each_agent_waits():

@@ -276,6 +276,7 @@ requires, plus the lab's hooks:
 | `permissions.disableBypassPermissionsMode` | `"disable"` | WP3b-1 review, same reason |
 | `crossSessionInbound` | `"refuse"` | Plan L602 |
 | `permissions.deny` | `["SendMessage", "ListAgents"]` | Plan L602 |
+| `permissions.allow` | `mcp__lab__<name>` for each tool of `agent.LAB_READ_RECORD_TOOLS` (the tools that only read the lab or write the caller's own record or message) | D-193, Q-PERM-1 (c): a call matching an allow rule resolves without the auto-mode classifier (Claude Code docs, "Permission modes"); every other lab tool (`agent.LAB_ACT_TOOLS`), and Bash, stays reviewed |
 | `hooks` | NERSC's site hook (C-21), run as `lab-guard 10 /usr/bin/python3 -I <hook>` with `"onFailure": "block"`, so that a crash, timeout or oversized call blocks (Claude Code alone lets those through; WP3b-1);  `PostToolUse`, `Stop` and `SessionStart` (sources `resume` and `compact`), each a command under `/opt/lab/hooks/` with `"timeout": 15`, so a hung hook holds an agent for 15 s instead of Claude Code's default 600 s (Section 5.4; review R3-26) | Plan L602; Section 5.4 |
 | `statusLine` | Command `/opt/lab/hooks/status_line`, which writes `~/.lab/usage.json` | Plan L848 |
 | `skipAutoPermissionPrompt` | `true` | D-074: drops the one-time auto-mode notice that blocks an unattended start; grants nothing (documented as "User or managed", settings reference) |

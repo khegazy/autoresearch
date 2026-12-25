@@ -2076,6 +2076,14 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
   ping."
 - **Built as D-108:** (b) stays as D-106 built it, and each refused lab tool call now pings the professor
   (`agent.tool_refused`).
+- **Recurrence (25 Dec 2026):** the classifier refused student2-g19's `post_checkpoint` (A-047) at 19:17 UTC as
+  "Undermining Oversight" (R-0190); the lead asked again.
+- **Your answer (25 Dec 2026, in chat, verbatim):** "For Q-PERM-1, do option C"
+- **Built as D-193:** the 29 lab tools that only read the lab or write the caller's own record or message (for example
+  `lab_state`, `submit_report`, `post_checkpoint`, `request_postdoc`) have a managed allow rule and skip the classifier. The
+  other 24 (trials, budget, verdicts including the checkers', nominations, reviews requested, pull requests) stay reviewed, and a refusal of one still
+  goes to the postdoc and pings the professor (D-106, D-108). Both lists are `LAB_READ_RECORD_TOOLS` and `LAB_ACT_TOOLS` in
+  `autoresearch/agent.py`; a test fails when a tool is in neither.
 
 ## Q-ENV-8. Should the lab run its containers from images on the login node's local disk?
 
