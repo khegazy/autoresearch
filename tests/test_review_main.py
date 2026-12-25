@@ -428,3 +428,21 @@ def test_an_old_failed_assignment_with_no_main_commit_brings_nothing_so_its_rang
     assert (
         {merged, m1} <= set(cov.failed) and not set(cov.own) and m2 not in cov.covered
     )  # cut at m1
+
+
+def test_the_tree_of_the_owners_own_commit_is_never_a_failed_tree(rv):  # noqa: F811
+    """D-182 (C3): the owner's code is never failed, and neither is its tree. The student fails a range that holds a commit with exactly
+    the tree of the owner's ``m1``; the range's other commit changes the tree, so it is a failed tree, and that one commit's tree is not."""
+    m1 = on_main(rv, "owner.py", "x = 1\n")
+    tree = git(rv.project, "rev-parse", f"{m1}^{{tree}}")
+    same = git(rv.project, "commit-tree", tree, "-p", rv.head, "-m", "the owner's tree")
+    git(rv.project, "push", "-qf", rv.mirror, f"{same}:refs/heads/idea/1")
+    rv.scored(same)
+    rv.checkers.review_of(approach(rv), [same], START)
+    rv.review("fail")
+    cov = rv.checkers.coverage(approach(rv))
+    assert {rv.head, same} <= set(cov.failed)  # the student's commits are failed ...
+    assert (
+        git(rv.project, "rev-parse", f"{rv.head}^{{tree}}") in cov.failed_trees
+    )  # ... a tree the owner never had is a failed tree
+    assert tree not in cov.failed_trees  # ... and the owner's tree is not
