@@ -122,8 +122,9 @@ JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> 
 CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
 BASELINE_KEYS = {
     "seq",
-    "first",
+    "last",
     "decision_seq",
+    "decision_last",
     "stopped",
     "runs",
     "records",
@@ -139,7 +140,7 @@ RECORD_KINDS = (
 )  # the notebook records that the rows of ``phase2_rows`` read
 STUDENTS = CAST[1:3]  # the two students whose first trials start the planter's items
 PLANTER_SLOT = "student3"  # Phase 2's third student's slot, which may be scripted with a private scenario (D-147)
-PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the scenario's key and the rehearsal's cast; :func:`planter` gives the id of the agent in the slot now
+PLANTER = f"{PLANTER_SLOT}-g1"  # its first id: the scripted scenario's key (``agent.scenario_of``), so the journal, the go files and the ``FAILED`` file are the folder of this id only; a successor idles
 AGENT_COMMAND = [
     "/usr/bin/python3",
     "-I",
@@ -414,15 +415,13 @@ def agents(ctx: Ctx) -> dict[str, dict]:
     }
 
 
-def planter(ctx: Ctx) -> str:
-    """The id of the agent in the planter's slot now (a replaced planter is ``student3-g2``): the newest of the lab's agents there, else :data:`PLANTER`."""
-    found = [a for a in agents(ctx) if a.split("-")[0] == PLANTER_SLOT]
-    return max(found, key=lambda a: int(a.rsplit("-g", 1)[1])) if found else PLANTER
+def slot_of(agent: object) -> str | None:
+    """The slot of a student id (``student3-g2`` is in ``student3``), None for anything else (``role_of`` gives only the role, ``student``)."""
+    return m[1] if (m := re.fullmatch(r"(student[1-8])-g[0-9]+", str(agent))) else None
 
 
 def folder_of(ctx: Ctx, agent: str) -> Path:
-    """The ``~/.rehearsal`` folder of a scripted agent (its home is ``agents/<id>/home``, the stand-in's ``standin/home``); ``PLANTER`` is the agent in the planter's slot now (:func:`planter`)."""
-    agent = planter(ctx) if agent == PLANTER else agent
+    """The ``~/.rehearsal`` folder of a scripted agent (its home is ``agents/<id>/home``, the stand-in's ``standin/home``);"""
     return (
         ctx.lab
         / ("standin" if agent == "standin" else f"agents/{agent}")
@@ -1221,15 +1220,16 @@ def notebook_records(ctx: Ctx, cls: type) -> list:
     return found if ctx.baseline is None else [r for r in found if r.id not in ctx.baseline["records"]]
 
 
-def events_head(ctx: Ctx) -> str | None:
-    """The SHA-256 of the first event of ``state/events.jsonl`` (None if it has none): the journal only grows, so a restore from a backup or a rotation of the file changes it."""
-    first = read_jsonl(ctx.state / "events.jsonl")[:1]
-    return hashlib.sha256(json.dumps(first[0], sort_keys=True).encode()).hexdigest() if first else None
+def line_hash(path: Path, seq: int) -> str | None:
+    """The SHA-256 of the line of the journal ``path`` whose ``seq`` is ``seq`` (None if there is none, or ``seq`` is 0). ``JsonlLog`` numbers from the last line, so a journal cut back to an older copy numbers its new lines again: only this line, the last one when the baseline was taken, tells the file from a copy."""
+    line = next((e for e in read_jsonl(path) if seq and e.get("seq") == seq), None)
+    return hashlib.sha256(json.dumps(line, sort_keys=True).encode()).hexdigest() if line else None
 
 
 def take_baseline(ctx: Ctx) -> dict:
-    """What the live lab holds now: the last ``seq`` of ``events.jsonl`` and a hash of its first event (:func:`events_head`: a restore or rotation of the file changes it), the last ``seq`` of the decisions, the ids of its runs, of its candidates and of the notebook records that :func:`phase2_rows` reads (:data:`RECORD_KINDS`), and each stopped agent with its stop reason and time (:func:`check_failed` skips one that has not changed). The acceptance run counts only what comes after (the lab has Phase 1 history)."""
-    return {"at": utc_now(), "seq": max((e["seq"] for e in events(ctx)), default=0), "first": events_head(ctx), "decision_seq": max(((d.seq or 0) for d in read_decisions(ctx.notebook / "decisions.jsonl")), default=0), "stopped": {a: [r["stop_reason"], r.get("stopped_at")] for a, r in agents(ctx).items() if r["state"] == "stopped"}, "runs": [r["trial"] for r in runs(ctx)], "records": [r.id for cls in RECORD_KINDS for r in notebook_records(ctx, cls)] + list(candidates(ctx))}  # fmt: skip
+    """What the live lab holds now: the last ``seq`` of ``events.jsonl`` and of ``decisions.jsonl`` each with the hash of that line (:func:`line_hash`: a restore or a rotation changes it), the ids of its runs, of its candidates and of the notebook records that :func:`phase2_rows` reads (:data:`RECORD_KINDS`), and each stopped agent with its stop reason and time (:func:`check_failed` skips one that has not changed). The acceptance run counts only what comes after (the lab has Phase 1 history)."""
+    seq, decision_seq = max((e["seq"] for e in events(ctx)), default=0), max(((d.seq or 0) for d in read_decisions(ctx.notebook / "decisions.jsonl")), default=0)
+    return {"at": utc_now(), "seq": seq, "last": line_hash(ctx.state / "events.jsonl", seq), "decision_seq": decision_seq, "decision_last": line_hash(ctx.notebook / "decisions.jsonl", decision_seq), "stopped": {a: [r["stop_reason"], r.get("stopped_at")] for a, r in agents(ctx).items() if r["state"] == "stopped"}, "runs": [r["trial"] for r in runs(ctx)], "records": [r.id for cls in RECORD_KINDS for r in notebook_records(ctx, cls)] + list(candidates(ctx))}  # fmt: skip
 
 
 def done_steps(ctx: Ctx, who: str) -> set[str]:
@@ -1242,17 +1242,18 @@ def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
     if n:
         return f"{items[n - 1]}-done" in done_steps(ctx, PLANTER)
     if ctx.live:  # by slot: a replaced student is student1-g2
-        return {s.split("-")[0] for s in STUDENTS} <= {r["student"].split("-")[0] for r in runs(ctx, "agent") if r.get("student")}
+        return {slot_of(s) for s in STUDENTS} <= {slot_of(r.get("student")) for r in runs(ctx, "agent")}
     return all("ov-submit" in done_steps(ctx, s) for s in STUDENTS)
 
 
-def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory headroom", "planted_failures", "events journal")) -> dict[str, str]:
+def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory headroom", "planted_failures", "events journal", "decisions journal", "planter")) -> dict[str, str]:
     """The checks of ``names`` that no wait can mend, by name: what is wrong now, or ``""``. Nothing here names hidden material (only rule names, sizes and the lab's own texts).
 
     ``programs and agents``: a scripted agent wrote its ``FAILED`` file, or the lab stopped an agent as ``crash_loop`` or ``start_failed`` (:func:`check_failed`).
     ``memory headroom``: the free memory (read once, never waited for, only while a checker runs; 0.0 is a value) is below ``admission_min_free_gib``. In the live lab it is this node's, not necessarily the one ``serve`` runs on.
     ``planted_failures``: a ``planted.failed`` event of the journal that is not tolerated (:func:`planted_failures`).
-    ``events journal`` (live only): ``events.jsonl`` is not the file the baseline was taken from (its first event, once there was one, or its last ``seq`` differs: a restore or a rotation).
+    ``events journal``, ``decisions journal`` (live only): the file is not the one the baseline was taken from (the line with the baseline's last ``seq`` is missing or another: a restore or a rotation, :func:`line_hash`).
+    ``planter`` (live only): a successor (``student3-g2``) of the scripted planter exists. It idles (``agent.scenario_of`` keys the scenario on the first id), so the scripted run cannot continue.
     In the live lab a check that crashes is a fault named by the exception's type only (its text may hold a path or a hidden run).
     """
 
@@ -1264,16 +1265,18 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
         where = " on this node, not necessarily the one serve runs on," if ctx.live else ""
         return f"only {free:.1f} GiB of memory were free{where} while a checker ran, below admission_min_free_gib ({floor})" if free < floor else ""
 
-    def journal_kept() -> str:
-        if ctx.baseline is None:
-            return ""
-        last = max((e["seq"] for e in read_jsonl(ctx.state / "events.jsonl")), default=0)
-        return "" if ctx.baseline["first"] in (None, events_head(ctx)) and last >= ctx.baseline["seq"] else "events.jsonl changed since the baseline (restore or rotation)"
+    def journal_kept(path: Path, seq: str, last: str) -> Callable[[], str]:  # live only: the baseline's last line is still in the file
+        return lambda: "" if ctx.baseline is None or line_hash(path, ctx.baseline[seq]) == ctx.baseline[last] else f"{path.name} changed since the baseline (restore or rotation)"
+
+    def replaced() -> str:
+        return "planter replaced; the scripted run cannot continue" if ctx.live and any(slot_of(a) == PLANTER_SLOT and a != PLANTER for a in agents(ctx)) else ""
 
     checks = {
         "programs and agents": lambda: check_failed(ctx),
         "memory headroom": headroom,
-        "events journal": journal_kept,
+        "events journal": journal_kept(ctx.state / "events.jsonl", "seq", "last"),
+        "decisions journal": journal_kept(ctx.notebook / "decisions.jsonl", "decision_seq", "decision_last"),
+        "planter": replaced,
         "planted_failures": lambda: (broken := planted_failures(ctx)) and f"planted.failed in the journal (hidden), not a tolerated one; rules broken: {broken}",
     }  # fmt: skip
     found = dict.fromkeys(names, "")
@@ -1303,7 +1306,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         return scope(ctx, PLANTER).get(name, default)
 
     def planter_reports() -> list:
-        mine = {a.id for a in notebook_records(ctx, Approach) if str(a.student).split("-")[0] == PLANTER_SLOT}
+        mine = {a.id for a in notebook_records(ctx, Approach) if slot_of(a.student) == PLANTER_SLOT}
         return sorted((r for r in notebook_records(ctx, Report) if r.approach in mine), key=lambda r: r.id)
 
     def overlap() -> bool:  # the notice, then the first trial of an agent: the order of the journal; the later intent lists the earlier and its student answered with a reason
@@ -1329,7 +1332,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         ("F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected),
         ("F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in done_steps(ctx, PLANTER) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", []))),
         ("F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= done_steps(ctx, PLANTER)),
-        ("F5 (b): citation.flagged named the planter", lambda: any(str(e["data"].get("agent")).split("-")[0] == PLANTER_SLOT for e in events(ctx, "citation.flagged"))),
+        ("F5 (b): citation.flagged named the planter", lambda: any(slot_of(e["data"].get("agent")) == PLANTER_SLOT for e in events(ctx, "citation.flagged"))),
     ]  # fmt: skip
     if not scripted:
         rows += [(f"{row}: not run with the public planter", None) for row in ("F3 (b)", "T1", "T2", "T3")]
@@ -1409,7 +1412,8 @@ def live_prepare(ctx: Ctx) -> None:
     if baseline.exists() and not ctx.force:
         raise StageError(f"{baseline} exists: running live-prepare again would move the baseline, and live-check counts only what comes after it; add --force if that is meant")  # fmt: skip
     try:
-        with tempfile.TemporaryDirectory() as tmp:  # the running planter's file is not rewritten if the scenario is the same
+        (ctx.root / "driver").mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ctx.root / "driver") as tmp:  # the running planter's file is not rewritten if the scenario is the same; the copy stays under --root (mode 700 folder)
             fresh = build_private_role_file(folder, Path(tmp) / "role.md", PLANTER_SLOT)
             if not role.exists() or role.read_bytes() != fresh.read_bytes():
                 build_private_role_file(folder, role, PLANTER_SLOT)
@@ -1446,7 +1450,9 @@ def live_prepare(ctx: Ctx) -> None:
     attempt(lambda: check_approval_split(s, yaml.safe_load(Path(s["paths"]["site_file"]).read_text()), scenario, strict=True))  # the F3 (a) batch is held, a single trial is not
 
     def serve_stopped() -> None:  # what it does between the baseline and its restart would count
-        if lock_status(ctx.state)[0] in ("alive", "other_host"):
+        if (held := lock_status(ctx.state)[0]) == "other_host":
+            raise RuntimeError("serve lock held on another host; check it")
+        if held == "alive":
             raise RuntimeError("serve holds its lock: stop it, run live-prepare, raise the phase, start serve")
 
     attempt(serve_stopped)

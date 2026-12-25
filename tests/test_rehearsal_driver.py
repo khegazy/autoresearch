@@ -2990,21 +2990,57 @@ def test_the_candidate_filter_hides_an_old_candidate_from_t1_until_a_new_one(
 
 def test_the_events_journal_must_be_the_file_the_baseline_was_taken_from(live, capsys):
     rig, ctx = live.rig, live.ctx
-    for n in range(3):
+    for n in range(5):
         rig.event("trial.state", f"T-00000{n}", state="scored")
     live.main("live-prepare")
     path = ctx.state / "events.jsonl"
     lines = path.read_text().splitlines(keepends=True)
-    rows = look(live, capsys)
-    assert rows["events journal"] == "PASS"
+    assert look(live, capsys)["events journal"] == "PASS"
     path.write_text(
         "".join(lines[:2])
-    )  # restored from an older backup: its last seq is lower
+    )  # restored from an older copy: no line has the baseline's last seq
     assert look(live, capsys, raises=True)["events journal"] == "FAIL"
-    path.write_text("".join(lines[1:]))  # rotated: its first event is another
+    path.write_text("")  # rotated: a new file
     assert look(live, capsys, raises=True)["events journal"] == "FAIL"
     path.write_text("".join(lines) + lines[-1])  # only grown
     assert look(live, capsys)["events journal"] == "PASS"
+    path.write_text(
+        "".join(lines[:2])
+    )  # cut back, then the journal numbers new events again (the reviewer's case)
+    for n in range(3):
+        rig.event("citation.flagged", f"T-00009{n}", agent="student3-g1")
+    assert [e["seq"] for e in rr.read_jsonl(path)] == [1, 2, 3, 4, 5]
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        live.main("live-check")
+    out = capsys.readouterr().out
+    assert (
+        statuses(out)["events journal"] == "FAIL"
+        and statuses(out)["decisions journal"] == "PASS"
+    )
+    assert "events.jsonl changed since the baseline (restore or rotation)" in out
+
+
+def test_the_decisions_journal_must_be_the_file_the_baseline_was_taken_from(
+    live, capsys
+):
+    rig, ctx = live.rig, live.ctx
+    for n in range(5):
+        rig.decide("config_reload", "stand_in", f"R-00000{n}")
+    live.main("live-prepare")
+    path = ctx.notebook / "decisions.jsonl"
+    lines = path.read_text().splitlines(keepends=True)
+    assert look(live, capsys)["decisions journal"] == "PASS"
+    path.write_text(
+        "".join(lines[:2])
+    )  # cut back to an older copy, then new decisions take seqs 3 to 5
+    for n in range(3):
+        rig.decide("config_reload", "stand_in", f"R-00009{n}")
+    assert [d.seq for d in rr.read_decisions(path)] == [1, 2, 3, 4, 5]
+    out = look(live, capsys, raises=True)
+    assert out["decisions journal"] == "FAIL" and out["events journal"] == "PASS"
+    path.write_text("".join(lines) + lines[-1])  # only grown
+    assert look(live, capsys)["decisions journal"] == "PASS"
 
 
 def test_live_prepare_reports_leftovers_of_an_earlier_scripted_run_by_name_never_by_content(
@@ -3044,26 +3080,51 @@ def test_live_prepare_reports_a_live_lock_of_serve_but_not_a_stale_one(live, cap
     live.main("live-prepare")
 
 
-def test_a_replaced_planter_is_followed_by_slot(live, capsys):
-    rig, ctx = live.rig, live.ctx
-    rig.agent_record("student3-g1", state="replaced")
-    rig.agent_record("student3-g2")
+def test_a_lock_of_another_host_is_to_be_checked_not_stopped(live, capsys):
+    live.ctx.state.mkdir(parents=True, exist_ok=True)
+    (live.ctx.state / "serve.lock").write_text(json.dumps({"host": "elsewhere", "pid": 1, "process_start": 1, "sockets": "s", "started_at": "2026-12-15T00:00:00Z"}))  # fmt: skip
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "serve lock held on another host; check it" in capsys.readouterr().out
+
+
+def test_live_prepare_keeps_its_comparison_copy_under_root_and_removes_it(live):
     live.main("live-prepare")
+    assert sorted(p.name for p in (live.ctx.root / "driver").iterdir()) == [
+        "baseline.json",
+        "items.json",
+    ]  # no temporary folder is left
+
+
+def test_a_replaced_planter_is_a_fail_for_its_successor_does_nothing(live, capsys):
+    rig, ctx = live.rig, live.ctx
+    live.main("live-prepare")
+    assert look(live, capsys)["planter"] == "PASS"
     for n, student in enumerate(rr.STUDENTS, 1):
         write_run(ctx, n, student)
-    rig.journal(rr.PLANTER, "start")  # written where the planter's successor lives
+    rig.agent_record("student3-g1", state="replaced")
+    rig.agent_record("student3-g2")
+    rig.journal(
+        rr.PLANTER, "OV-done"
+    )  # the scenario's key is the first id: only its folder is read and written
+    rig.event(
+        "citation.flagged", "T-000090", agent="student3-g2"
+    )  # lab data names the id: matched by slot
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        live.main("live-check")
+    out = capsys.readouterr().out
+    rows = statuses(out)
+    assert rows["planter"] == "FAIL" and rows["F5 (b)"] == "PASS"
+    assert "planter replaced; the scripted run cannot continue" in out
+    assert (ctx.lab / "agents" / "student3-g1" / "home" / rr.FOLDER / "go_OV").exists()
+    assert not (ctx.lab / "agents" / "student3-g2").exists()
     assert (
-        rr.planter(ctx) == "student3-g2"
-        and (
-            ctx.lab / "agents" / "student3-g2" / "home" / rr.FOLDER / rr.STEPS
-        ).exists()
+        rr.slot_of("student3") is None
+        and rr.slot_of("student3-gx") is None
+        and rr.slot_of(None) is None
     )
-    rig.event("citation.flagged", "T-000090", agent="student3-g2")
-    rows = look(live, capsys)
-    assert (ctx.lab / "agents" / "student3-g2" / "home" / rr.FOLDER / "go_OV").exists()
-    assert (
-        not (ctx.lab / "agents" / "student3-g1").exists() and rows["F5 (b)"] == "PASS"
-    )
+    assert rr.slot_of("student3-g12") == "student3"
 
 
 def test_a_stopped_agent_is_the_baselines_only_if_its_stop_time_is_unchanged_too(
