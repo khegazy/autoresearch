@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run the test suite the way a slow, shared CI runner does: pinned to 4 cpus, with 8 workers fighting for them.
 #
-# GitHub's runners have 2-4 busy cores, so a test that waits for a fake claude, a subprocess or a socket with a
+# GitHub's hosted runners are small and shared, so a test that waits for a fake claude, a subprocess or a socket with a
 # bound that is only a few times the normal time fails there and passes on a quiet login node. Every such failure
 # has cost a 25-minute CI round (24 Dec 2026), so run this before opening a pull request that adds or changes a
 # timing bound. Extra arguments go to pytest, e.g. `scripts/test_slow_runner.sh tests/test_control.py -k stop`.

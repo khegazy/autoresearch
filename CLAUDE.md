@@ -53,6 +53,11 @@ the reason is in `docs/notes/decisions/`.
   most on a shared login node); `uv run pre-commit run --all-files` runs ruff and the
   hygiene hooks (they also run at every commit and in CI). Tests that need a real site are
   marked `site` and skipped in CI.
+- A wall-clock bound in a test must sit well above the normal time on a slow, shared runner
+  and below the time the bug it guards would take, with a comment giving both; wait for a
+  condition with `wait_for` instead of sleeping. Before a pull request that adds or changes
+  such a bound, run `scripts/test_slow_runner.sh` on the changed test files (it pins pytest
+  to 4 cpus with 8 workers; the full suite takes about 30 minutes that way) (D-165).
 - Work on a branch, commit with a descriptive message, and open a pull request. The lead
   agent merges it, with a merge commit, once it has had its adversarial review, its
   high-severity security findings are fixed and CI passes (the owner's decision of
