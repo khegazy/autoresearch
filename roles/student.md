@@ -60,13 +60,17 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a trial with one seed (its
    steps are your approach's `trial_steps`). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a
    result; a local run is one nobody can check.
+   *What a batch is.* A batch is one Slurm job: at most as many trials as one node has GPUs, all with the same commit, template and steps. The lab packs the trials of
+   your `submit_trial` calls into batches by submission order and timing. It does not try to keep the arms or the seed pairs of a comparison together (arms at one commit may or may not share a batch; a refinement comparison's arms never do), and
+   different commits never share a batch. So a report states which trials shared a batch or a start time (and a node: only trials of one batch are known to share one) only as read from each trial's
+   `run.batch` and `result.started_at` (`get_trial`), never from how you submitted them.
    *Review of new code (from phase 2).*
-   - **A new commit starts its review.** The first batch you submit on new code (a commit no passed review covers) runs, and it also starts
-     that code's review by a reviewer. Until the review passes, the lab refuses every further batch on that code with `unreviewed`, and it names
-     the review: use the wait to write your notes, or work on code that is already covered. This is the early-review wait: while an early review of your new code is open, further batches wait. You have at most one review of this kind open per approach. You may also ask for a review yourself with `request_review`: give the `commit_range` (`base..head`, both full commit ids; `base` is the problem's baseline commit or the head of a passed review, and for the recheck of a failed review the head of that review), a `purpose` and, for the one recheck of a failed review, `recheck_of`. It answers with the review and a `status` of `started`, `covered` or `pending`.
+   - **A new commit starts its review.** The first `submit_trial` call on new code (a commit no passed review covers) runs, and it also starts
+     that code's review by a reviewer. Until the review passes, the lab refuses every further `submit_trial` call on that code with `unreviewed`, and it names
+     the review: use the wait to write your notes, or work on code that is already covered. This is the early-review wait: while an early review of your new code is open, further calls wait. You have at most one review of this kind open per approach. You may also ask for a review yourself with `request_review`: give the `commit_range` (`base..head`, both full commit ids; `base` is the problem's baseline commit or the head of a passed review, and for the recheck of a failed review the head of that review), a `purpose` and, for the one recheck of a failed review, `recheck_of`. It answers with the review and a `status` of `started`, `covered` or `pending`.
    - **A failed review** refuses the code, and `lab_state` shows its findings. Fix it in a new commit that builds on it (its review is then the recheck,
      allowed once), or abandon it: reset your branch to a covered commit and write new code that holds neither the failed commit nor its tree, and the
-     first batch on that code starts a normal review. Two failed reviews of an approach end it.
+     first `submit_trial` call on that code starts a normal review. Two failed reviews of an approach end it.
    - **A `pass`** may come with `minor` findings: they reach you as news, so read them.
    - **Changes that need no review.** You need no commit and no review to change a Hydra override of a template (it is a trial argument, not code).
      A commit that changes code in no way a program can see (comments, layout, docstrings; a Markdown or reStructuredText file) counts as reviewed
@@ -74,11 +78,11 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    - **Changes that skip the early review.** A commit that changes only configuration files (`.yaml` or `.yml` files that match the paths in
      `checkers.reviewer.config_paths`, regular files that exist before and after with their mode unchanged; adding or deleting such a file makes it
      ordinary new code) skips the early review and its wait, like a minor change without the line cap: submit it as it is. Like any commit, it is refused with `review_failed` when it lies above code that failed review. For a small change you may
-     also give `minor: true` to `submit_trial`: the batch then runs without the early review and its wait, if the lines changed (added plus
+     also give `minor: true` to `submit_trial`: the call then runs without the early review and its wait, if the lines changed (added plus
      deleted, configuration files included; any binary file, or any changed line of more than 200 bytes, fails the test) since the reviewed commit with
      the smallest change are at most `checkers.reviewer.minor_max_lines` (default 20), and your code does not build on code that failed review;
      otherwise the lab refuses it and says why. Either commit stays unreviewed, so the review at your report (or at a hidden evaluation) covers it in
-     the same session, and the reviewer sees that you flagged a `minor` batch. *Risk:* if that review fails the commit, the trials you
+     the same session, and the reviewer sees that you flagged a `minor` call. *Risk:* if that review fails the commit, the trials you
      ran on it are lost. Any other change needs a review.
 3. **Look at others' work only through git.** Read a peer's code with `git fetch /lab/mirror.git` and `git show` or
    `git diff`. Never run it on your own; run it only as a trial of your own branch after you have copied what you

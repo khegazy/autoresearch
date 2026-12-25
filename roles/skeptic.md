@@ -48,6 +48,7 @@ Write each check into the audit field that holds it.
 5. **Configuration** (`config_check`). For each setting the report says it varied, did the trials' run records
    (overrides) really differ in it, and does the code read it? A setting the code ignores while the outputs differ is
    yours to find.
+   Check any claim that runs shared a batch, a node or a time against the run records (`run.batch`, `result.started_at`).
 6. **Try to break it** (`break_attempts`). Write down each way you tried to make the claim fail (another seed, a
    smaller setting, a held-out case you may read) and what happened.
 7. **One rerun** (`rerun_trial`). Use `submit_checker_trial` with `rerun` set to one trial of your target (and nothing else):
