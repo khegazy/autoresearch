@@ -435,7 +435,7 @@ live() { uv run --no-sync python tests/rehearsal/run.py "$1" --root $AUTORESEARC
      `prepare`'s, `check_approval_split`, on the live settings), and that every planter item but the last has its
      `<item>-done` step (the release of the next). Every check runs, so one failure hides no other gap. It exits 1 while a gap is left.
    - With no gap it writes `driver/baseline.json` (mode 600, over any earlier one) and says so: the number of lines of
-     `events.jsonl`, the ids of the runs, and the ids of the notebook records and candidates that the rows read. The live lab
+     `events.jsonl`, the ids of the runs, and the ids of the notebook records and candidates that the rows read, and each agent already stopped with its stop reason (a stopped agent is a FAIL of "programs and agents" only if it stopped after the baseline or for another reason). The live lab
      holds its Phase 1 history, so `live-check` counts only events after those lines and runs and records not in the baseline.
      **Run `live-prepare` last, right before `serve` is restarted at phase 2**, and not again after the run has begun: it would move the baseline.
    - It reports, without calling them gaps, `lab.phase` (2 is expected, and only after the owner's word) and
@@ -459,7 +459,7 @@ live() { uv run --no-sync python tests/rehearsal/run.py "$1" --root $AUTORESEARC
      `start_failed`; the memory headroom while a checker runs; `planted_failures` (rule names only: in the live lab the planted
      runs use the lab's own steps, so a tolerated event does not exist and any `planted.failed` is a FAIL). It exits 1 if one fails.
      A check or row that crashes is a FAIL or PENDING named by the exception's type alone, and a missing file ends the stage with
-     `FileNotFoundError` and no path.
+     `FileNotFoundError` and no path. Such a crash also exits 1, like a FAIL; the printed type tells them apart.
 6. **End.** When every row is PASS, the lead reads X1 (that the investigator's report reached the stand-in's approval page byte for byte) and the stand-in's experience report by hand. `live-check` never stops the lab; the lead and the owner do.
 
 Afterwards the walls are checked again, because the planter's commits are now in the project repository and the mirror:

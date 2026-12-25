@@ -2810,3 +2810,38 @@ def test_the_rehearsal_phase2_reads_memory_once_before_the_rows_and_planted_fail
     assert calls == []  # a dry run reads no planted event
     rr.main(argv(prepared2, "phase2"))
     assert calls == ["row", "planted"]
+
+
+def test_an_agent_already_stopped_when_the_baseline_was_taken_is_not_a_fail(
+    live, capsys
+):
+    live.rig.agent_record(
+        "student1-g1", state="stopped", stop_reason="crash_loop"
+    )  # Phase 1 history
+    live.main("live-prepare")
+    assert rr.marked(live.ctx, "baseline")["stopped"] == {"student1-g1": "crash_loop"}
+    live.main("live-check")  # no raise: same agent, same reason
+    assert "PASS    programs and agents" in capsys.readouterr().out
+
+
+def test_an_agent_that_stops_after_the_baseline_or_for_another_reason_is_a_fail(
+    live, capsys
+):
+    rig = live.rig
+    rig.agent_record("student1-g1", state="stopped", stop_reason="crash_loop")
+    live.main("live-prepare")
+    rig.agent_record(
+        "student2-g1", state="stopped", stop_reason="crash_loop"
+    )  # stopped after the baseline
+    with pytest.raises(SystemExit, match=r"1 check\(s\) FAIL"):
+        live.main("live-check")
+    assert (
+        "FAIL    programs and agents: the lab stopped ['student2-g1']"
+        in capsys.readouterr().out
+    )
+    rig.agent_record("student2-g1", state="running")
+    rig.agent_record(
+        "student1-g1", state="stopped", stop_reason="start_failed"
+    )  # the old agent, a new reason
+    with pytest.raises(SystemExit, match=r"1 check\(s\) FAIL"):
+        live.main("live-check")

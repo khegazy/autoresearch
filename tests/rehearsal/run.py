@@ -319,7 +319,10 @@ def check_failed(ctx: Ctx) -> None:
         raise StageError(
             f"a scripted agent stopped itself ({failed[0]}):\n{failed[0].read_text()[:1500]}"
         )
-    if stuck := [a for a, r in agents(ctx).items() if r["state"] == "stopped" and r["stop_reason"] in ("crash_loop", "start_failed")]:  # fmt: skip
+    old = (ctx.baseline or {}).get(
+        "stopped", {}
+    )  # live: an agent already stopped for the same reason when the run began is not this run's
+    if stuck := [a for a, r in agents(ctx).items() if r["state"] == "stopped" and r["stop_reason"] in ("crash_loop", "start_failed") and old.get(a) != r["stop_reason"]]:  # fmt: skip
         last = {e["subject"]: e["summary"] for e in events(ctx, "agent.died")}
         raise StageError(f"the lab stopped {stuck} (crash_loop or start_failed); its last words: {[last.get(a) for a in stuck]}")  # fmt: skip
     if not ctx.live and len(made := {(e["subject"], e["data"].get("attempt")) for e in events(ctx, "trial.experiment")}) > MAX_JOBS[ctx.phase]:  # fmt: skip  # the live lab's own budget is its stop
@@ -1194,8 +1197,8 @@ def notebook_records(ctx: Ctx, cls: type) -> list:
 
 
 def take_baseline(ctx: Ctx) -> dict:
-    """What the live lab holds now: the number of lines of ``events.jsonl``, the ids of its runs, and the ids of its candidates and of the notebook records that :func:`phase2_rows` reads (:data:`RECORD_KINDS`). The acceptance run counts only what comes after (the lab has Phase 1 history)."""
-    return {"at": utc_now(), "events": len(events(ctx)), "runs": [r["trial"] for r in runs(ctx)], "records": [r.id for cls in RECORD_KINDS for r in notebook_records(ctx, cls)] + list(candidates(ctx))}  # fmt: skip
+    """What the live lab holds now: the number of lines of ``events.jsonl``, the ids of its runs, the ids of its candidates and of the notebook records that :func:`phase2_rows` reads (:data:`RECORD_KINDS`), and each stopped agent with its stop reason (:func:`check_failed` skips one that has not changed). The acceptance run counts only what comes after (the lab has Phase 1 history)."""
+    return {"at": utc_now(), "stopped": {a: r["stop_reason"] for a, r in agents(ctx).items() if r["state"] == "stopped"}, "events": len(events(ctx)), "runs": [r["trial"] for r in runs(ctx)], "records": [r.id for cls in RECORD_KINDS for r in notebook_records(ctx, cls)] + list(candidates(ctx))}  # fmt: skip
 
 
 def done_steps(ctx: Ctx, who: str) -> set[str]:
