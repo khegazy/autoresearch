@@ -868,6 +868,7 @@ def test_the_stage_order_is_coherent_every_stage_has_a_predecessor_that_is_a_sta
         "lease",
         "live-prepare",
         "live-check",
+        "live-rebuild-role",
     }
     assert set(rr.PREDECESSOR.values()) <= set(rr.STAGES) and set(
         rr.STAGE_PHASE
