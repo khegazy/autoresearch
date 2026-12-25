@@ -13,7 +13,7 @@ updated 2026-12-25.
 
 ## Pull requests
 
-#1 to #65 are merged (#47 went in through #48). Since 23 Dec 2026 the lead agent merges pull requests
+#1 to #86 are merged (#47 went in through #48), the last on 25 Dec 2026. Since 23 Dec 2026 the lead agent merges pull requests
 itself, with a merge commit, once each has had its adversarial review, its high-severity security
 findings are fixed and CI passes; it tells you after each merge. You may still review or merge any
 open pull request yourself. No pull request waits for you now.

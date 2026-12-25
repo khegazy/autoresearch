@@ -1243,6 +1243,23 @@ def test_a_follow_up_posts_in_the_thread_reopens_it_and_does_not_count_against_t
     )  # a closed one frees a place
 
 
+def test_a_follow_up_pings_the_professor_again_and_a_close_does_not(tmp_path):
+    """The live run of 25 Dec 2026: a follow-up on an answered question raised no event, so the stand-in saw nothing and the lab stalled."""
+    lab = lab_with(tmp_path)
+    lab.call(POSTDOC, "ask_professor", text="q")
+
+    def pings():
+        return [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "question.for_professor"]  # fmt: skip
+
+    assert [e["subject"] for e in pings()] == ["Q-0001"]
+    lab.call(POSTDOC, "ask_professor", text="more", question="Q-0001")
+    first, again = pings()
+    assert (again["subject"], again["severity"], again["summary"]) == ("Q-0001", "urgent", "the postdoc follows up Q-0001")  # fmt: skip
+    assert first["summary"] != again["summary"]
+    lab.call(POSTDOC, "ask_professor", text="thanks", question="Q-0001", close=True)
+    assert len(pings()) == 2
+
+
 def test_open_approval_requests_count_with_open_questions_toward_the_cap(tmp_path):
     lab = roomy(tmp_path)
     lab.call(POSTDOC, "ask_professor", text="q")

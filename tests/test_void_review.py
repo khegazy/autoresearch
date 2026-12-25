@@ -17,7 +17,7 @@ from autoresearch.lab_view import ADDRESSED
 from autoresearch.records import Approach, Review, find_record, read_decisions
 
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
-from test_review import rv, second_approach  # noqa: F401  (``rv`` is a fixture)
+from test_review import REPORT, rv, second_approach  # noqa: F401  (``rv`` is a fixture)
 from test_review_early import batch, cover, refused
 from test_review_main import (
     START,
@@ -59,7 +59,9 @@ def test_the_command_refuses_an_unknown_an_unsubmitted_a_passed_and_a_voided_rev
     assert not pending["ok"] and "not been submitted yet" in pending["reason"], pending
     rv.review("pass")
     passed = void("RV-001")
-    assert not passed["ok"] and "passed" in passed["reason"], passed
+    assert (
+        not passed["ok"] and "did not fail (its verdict is pass)" in passed["reason"]
+    ), passed
     assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is None
     cut = rv.commit("a.py", "a = 1\n")
     batch(rv, cut)
@@ -70,6 +72,18 @@ def test_the_command_refuses_an_unknown_an_unsubmitted_a_passed_and_a_voided_rev
     assert (
         len([e for e in rv.events("review.voided")]) == 2
     )  # told once: the author and the postdoc
+
+
+def test_a_review_the_lab_ended_as_not_finished_is_not_a_failed_review_and_has_nothing_to_void(
+    rv, void
+):
+    """D-186: the postdoc read the lab's "not finished" review as a failure and asked for it to be voided; it fails nothing already."""
+    assert rv.call(rv.student, "submit_report", **REPORT)["ok"]
+    on_main(rv, "evaluate.py", "x = 2\n")
+    rv.checkers.step()  # ``main`` moved: the lab ends the review as not finished
+    refused = void("RV-001")
+    assert not refused["ok"] and "did not fail" in refused["reason"] and "not_finished" in refused["reason"], refused  # fmt: skip
+    assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is None
 
 
 def test_the_reason_must_say_something_and_may_not_name_a_hidden_run(rv, void):

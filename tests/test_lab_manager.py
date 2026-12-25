@@ -1495,10 +1495,10 @@ def test_reload_refuses_a_change_of_a_key_the_lab_manager_model_does_not_name(
 def test_a_control_socket_that_cannot_be_served_still_releases_the_lock(lab):
     """A task that failed is raised once; the clean-up after it must still run to the end."""
     make_lab(lab, "postdoc")
-    (lab.sockets / "control.sock").mkdir()  # bind fails: the name is taken
+    (lab.sockets / "control.sock").mkdir()  # the link fails: the name is taken (D-187)
     first = run_serve(lab)
     assert first.wait(60) == 1, (lab.root / "driver.err").read_text()
-    assert "Address already in use" in (lab.root / "driver.err").read_text()
+    assert "File exists" in (lab.root / "driver.err").read_text()
     assert not (lab.state / "serve.lock").exists()
 
 

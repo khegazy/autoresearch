@@ -377,7 +377,7 @@ def test_a_review_the_lab_wrote_at_a_limit_has_no_failed_range(rv):
     agent_id = rv.pending()[0]
     rv.checkers.write_limit_record(agent_id, rv.assignment(agent_id))
     (review,) = reviews(rv).values()
-    assert review.verdict == "fail" and review.originator == "lab_manager"
+    assert review.verdict == "not_finished" and review.originator == "lab_manager"
     got = rv.nominate(sha)  # not a failed range: a new review starts
     assert got["code"] == "unreviewed" and "RV-002" in got["reason"], got
     assert rv.pending() == ["reviewer-RV-002"]
@@ -1139,9 +1139,10 @@ def test_a_student_waiting_for_a_review_of_its_work_may_stop_and_is_woken_by_the
     rv.review("pass")
     assert not rv.checkers.awaited_by("student1-g1") and stop(rv)["decision"] == "block"
     news = [
-        e for e in rv.events("review.submitted") if e["data"]["agent"] == "student1-g1"
+        e for e in rv.events("review.submitted") if "student1-g1" in e["data"]["agent"]
     ]
     assert len(news) == 1  # review.submitted is addressed to the author, which wakes it
+    assert len(rv.events("review.submitted")) == 1 and news[0]["data"]["agent"][-1] == "postdoc"  # one event for all its addressees (D-186)  # fmt: skip
 
 
 # --------------------------------------------------------------------------- first settle

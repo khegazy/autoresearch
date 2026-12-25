@@ -1095,7 +1095,11 @@ class FlowTools:
             **a.model_dump(),
         )
         if owed := self.owed_summaries(me, record):
-            raise Refusal("gate_summary_ack", f"the completion summaries {', '.join(owed)} match your tags and you have not acknowledged them: read each in the notebook, call acknowledge_summary (affects_me or no_effect), then post the intent again")  # fmt: skip
+            where = ", ".join(
+                f"{i} (/lab/notebook/{record_path(sub.find(Report, i)[0])})"
+                for i in owed
+            )  # a summary may be of another problem, which the student has not searched (live test lab, 25 Dec 2026)
+            raise Refusal("gate_summary_ack", f"the completion summaries {where} match your tags and you have not acknowledged them: read each, call acknowledge_summary (affects_me or no_effect), then post the intent again")  # fmt: skip
         matches = self.find_matches(self.query_of(record), me)
         write_record(sub.notebook, record.model_copy(update={"preflight_run_at": utc_now(), "preflight_matches": [{k: m[k] for k in ("id", "kind", "score")} for m in matches]}))  # fmt: skip
         other = []
@@ -2653,7 +2657,7 @@ class FlowTools:
     # ---------------------------------------------------------------------------- questions
 
     def ask_professor(self, agent: Agent, a: AskProfessor) -> dict[str, Any]:
-        """Ask the professor a question in a new thread, or follow one up; at most ``max_open_requests`` of the postdoc's questions and approval requests are open (``too_many_open``)."""
+        """Ask the professor a question in a new thread, or follow one up (it raises ``question.for_professor`` again; a close does not); at most ``max_open_requests`` of the postdoc's questions and approval requests are open (``too_many_open``)."""
         sub = self.sub
         if a.question:
             question, _ = sub.find(Question, a.question)
@@ -2663,6 +2667,8 @@ class FlowTools:
             self.rewrite(
                 question.model_copy(update={"status": "closed" if a.close else "open"})
             )
+            if not a.close:  # a follow-up waits for an answer again, so it pings like a new question (the 25 Dec 2026 live run: the stand-in saw nothing and the lab stalled); a close needs no answer
+                emit(sub.events, "question.for_professor", question.id, f"the postdoc follows up {question.id}")  # fmt: skip
             return {"question": question.id, "thread_id": thread}
         if a.close:
             raise Refusal("invalid", "close names the question to close")
