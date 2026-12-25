@@ -1621,7 +1621,7 @@ class Assignment(Strict):
 
     ``problem`` and ``detail`` are this class's addition to the specification, which names four keys and has no other
     home for them: the problem whose ``budget.review`` pays for the checker's trials, and what each role needs besides
-    (a skeptic's ``commit``; a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` and ``diff_lines``; an
+    (a skeptic's ``commit``; a reviewer's ``purpose``, ``requested_by``, ``recheck_of``, ``diff_lines``, and ``main_commit`` and ``diff_base`` when it merges ``main``; an
     investigator's ``proposal``).
     """
 

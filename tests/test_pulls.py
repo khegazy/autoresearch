@@ -15,10 +15,11 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from autoresearch.checkers import FIXED, merge_commit
 from autoresearch.console import Console, Refused
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import CODES, Refusal
-from autoresearch.pulls import FIXED, GitHubError, OpenPullRequest, Pulls, fenced
+from autoresearch.pulls import GitHubError, OpenPullRequest, Pulls, fenced
 from autoresearch.records import (
     Approach,
     Finding,
@@ -592,11 +593,17 @@ def test_a_conflict_goes_back_to_the_author_and_stays_out_until_updated(gh):
 
 def test_the_merges_are_reproducible_and_make_no_working_tree(gh):
     gh.opened()
-    one = gh.pulls.merge_commit(
-        gh.main(), gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]), "m"
+    one = merge_commit(
+        gh.project,
+        gh.main(),
+        gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]),
+        "m",
     )
-    two = gh.pulls.merge_commit(
-        gh.main(), gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]), "m"
+    two = merge_commit(
+        gh.project,
+        gh.main(),
+        gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]),
+        "m",
     )
     assert one == two and FIXED["GIT_AUTHOR_DATE"] == "@0 +0000"
     assert git(gh.project, "branch", "--show-current") == "work"  # no checkout happened

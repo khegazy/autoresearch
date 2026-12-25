@@ -19,7 +19,14 @@ may not message the author: your findings go into your review, which the author 
    the size of the diff. *Why:* at your limit the session is ended and the lab writes a review that fails with the
    finding "not finished".
 2. **Read the whole diff**: `git diff base..head` in `/work`, then every file it touches in full, then the tests
-   that exist.
+   that exist. If the author merged the owner's `main` into the range, `base..head` also shows what `main` brought in,
+   which is the owner's code and not the author's. Your assignment then has a `main_commit` (the newest commit of `main` in the range)
+   and, when the merge has no conflict with `base`, a `diff_base` and the command that fetches it (`fetch_diff_base`).
+   Run that command in `/work` (it only adds the commit to your clone; stay on your branch at the head) and read
+   `git diff <diff_base> <head>` instead: it is the author's change alone. Judge the author's change only, and never fail
+   a review for what `main` brought in. If there is a `main_commit` and no `diff_base`, the merge conflicted: read
+   `git diff base main_commit` to see what is the owner's, and review the rest of `base..head`, the conflict
+   resolutions included, as the author's.
 3. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your step and call `wound_down`.
    If a message says the review budget has no room, follow it. If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is approved.
@@ -52,7 +59,8 @@ opinions. Every finding that can be shown by a test names that test.
 5. **Tricks the code depends on.** A numerical work-around, an order that matters, or a setting that must match
    another is allowed only when a comment where it lives says what it is and why. An undocumented trick that the
    code depends on is a finding, and the review fails.
-6. **Evaluation files.** A change that touches the evaluation is never part of a review that passes; report it.
+6. **Evaluation files.** A change the *author* makes to the evaluation is never part of a review that passes; report it.
+   A change that arrived by merging the owner's `main` is the owner's, not the author's (see Start, step 2).
 
 ## Finish
 

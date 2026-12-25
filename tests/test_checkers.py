@@ -82,6 +82,9 @@ def make_rig(lab):
             {"evaluate.py": "x = 1\n", "tests/test_a.py": "def test_a():\n    pass\n"},
         )
         project = p.root / "project"
+        git(
+            project, "checkout", "-q", "-b", "idea/1"
+        )  # ``main`` stays at the base: the owner's code (D-179); the students' commits are on their own branch
         (project / "feature.py").write_text("".join(f"line {i}\n" for i in range(450)))
         (project / "blob.bin").write_bytes(b"\0\1\2\3")
         git(project, "add", "-A"), git(project, "commit", "-qm", "feature")

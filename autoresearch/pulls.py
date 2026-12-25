@@ -36,14 +36,13 @@ import httpx
 from pydantic import Field
 
 from autoresearch.agent import check_private
-from autoresearch.checkers import rev_range
+from autoresearch.checkers import merge_commit, rev_range
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
 from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
-    IDENTITY,
     Approach,
     Finding,
     Problem,
@@ -77,11 +76,6 @@ FAILURES_BEFORE_PING = (
 MAX_FILES_LISTED = 200  # changed files named in a pull request's body
 BODY_MAX_CHARS = 60_000  # GitHub's limit is 65,536 characters
 DESCRIPTION_MAX_CHARS = 2000
-# The dates of the lab's own commits: fixed, so a merge of the same two commits is the same commit (a rerun after a crash finds it).
-FIXED = {
-    "GIT_AUTHOR_DATE": "@0 +0000",
-    "GIT_COMMITTER_DATE": "@0 +0000",
-}  # the identity is records.IDENTITY
 PENDING_BRANCH = "pending"
 MEMO_MAX = 20_000  # answers of git remembered (``Pulls.memo``) before it is cleared
 LAB_BRANCH = re.compile(r"^lab/(A-[0-9]+)$")  # the branches the lab pushes
@@ -285,37 +279,6 @@ class Pulls:
             raise GitHubError(
                 f"git {args[0]} with GitHub failed: {str(error).replace(token, '***')[:300]}"
             ) from None
-
-    def merge_commit(self, ours: str, theirs: str, message: str) -> str | None:
-        """Return a commit that merges ``theirs`` into ``ours`` (both parents), or ``None`` if they conflict; no working tree is used (module docstring)."""
-        try:
-            tree = lab_git(
-                self.project,
-                "merge-tree",
-                "--write-tree",
-                "--no-messages",
-                ours,
-                theirs,
-            )
-        except RuntimeError as error:
-            if (
-                getattr(error, "returncode", None) == 1
-            ):  # exit status 1: conflicts (git-merge-tree documentation); both commits exist, so no other cause gives it
-                return None
-            raise
-        return lab_git(
-            self.project,
-            *IDENTITY,
-            "commit-tree",
-            tree.splitlines()[0],
-            "-p",
-            ours,
-            "-p",
-            theirs,
-            "-m",
-            message,
-            env=FIXED,
-        )  # type: ignore[return-value]
 
     # ------------------------------------------------------------------------------ records
 
@@ -643,7 +606,7 @@ class Pulls:
         sub, tip = self.sub, lab_git(self.project, "rev-parse", "--verify", self.main)
         self.included = set()
         for pr in ready:
-            merged = self.merge_commit(tip, pr.head, f"pending: {pr.id}")
+            merged = merge_commit(self.project, tip, pr.head, f"pending: {pr.id}")
             if merged is None:
                 self.save(pr, conflict=True)
                 emit(sub.events, "pr.conflict", pr.id, f"{pr.id} does not merge cleanly with main and the pull requests before it: update it", data={"agent": pr.author})  # fmt: skip
@@ -659,7 +622,7 @@ class Pulls:
 
         1. **Merge.** For each bug-fix pull request that is on the pending branch or merged into ``main`` and is still :meth:`usable` (a passed review covers its head now, and it holds no rejected head), and each problem that has a
            baseline commit and is not closed, whose reference (:meth:`~autoresearch.trial_tools.TrialTools.reference`) lacks its head: merge the head into
-           the reference (:meth:`merge_commit`). A conflict skips that problem and tells the postdoc once (``pr.conflict``). If the problem's pool
+           the reference (:func:`~autoresearch.checkers.merge_commit`). A conflict skips that problem and tells the postdoc once (``pr.conflict``). If the problem's pool
            cannot pay for the runs of item 2, nothing is written and the next step tries again. Otherwise write ``reference_change``
            ``{commit: <the merge>, source: PR-<n>}`` and publish the reference.
         2. **Rerun.** Every ``reference_change`` of a pull request that is still :meth:`usable`, whose commit holds no rejected head, and that has no ``baseline`` run yet at its commit gets
@@ -679,8 +642,11 @@ class Pulls:
                 ref = trials.reference(problem)
                 if ref.commit is None or checkers.ancestor(pr.head, ref.commit) or self.blocked([ref.commit]) or not self.usable(pr):  # fmt: skip
                     continue  # nothing to add, or the head is no longer covered (checked at each use)
-                merged = self.merge_commit(
-                    ref.commit, pr.head, f"reference of {problem.id} with {pr.id}"
+                merged = merge_commit(
+                    self.project,
+                    ref.commit,
+                    pr.head,
+                    f"reference of {problem.id} with {pr.id}",
                 )
                 if merged is None:
                     if (key := (pr.id, problem.id, ref.commit)) not in self.told:

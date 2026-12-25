@@ -3693,6 +3693,28 @@ finding; its lows added tests with the lab's real refusal text, two key findings
 the board, and a real student answers these the same way. *Reverse if:* the planter is to test the pre-flight
 itself; then its scenario must read the matches from the intent's answer.
 
+**D-179. The owner's `main` is covered, and a reviewer judges only the author's change (the lead, 25 Dec 2026; found by the Phase 2
+acceptance run).** *What:* in the live run the owner's `main` moved (new evaluator checks, a test runner) and two students merged it
+into their branches, as the lab's refusal of a changed protected file tells them. Their rechecks had the range
+`failed_head..merge_commit`, whose diff held all of `main`'s change, and both reviewers failed them for "a change that touches the
+evaluation is never part of a passing review", though the students touched nothing there. Two changes. (1) `Checkers.coverage`
+treats every commit of `main` above the problem's baseline commit as covered by the baseline's pseudo-pass (`covered[c] = None`), is never in a
+failed range or failed tree, and covers a clean merge of `main` the way it covers an exempt change: a commit with two parents, the second a commit of
+`main`, whose tree equals the tree of `git merge-tree --write-tree` of the two (`clean_merge`), is covered with its first parent, still under the
+failed-ancestor test of D-135. A merge with a conflict or a hand edit, an octopus merge, and a merge of `main` as the first parent are not covered
+this way; a clean merge onto a failed head is not covered either, because its first parent is not (it needs its recheck). (2) When a review
+starts, `assign` finds `merge-base(head, main)`; if it is not an ancestor of the base, the range merges commits of `main`, and the assignment
+names it (`detail["main_commit"]`) and, unless `merge-tree` conflicts with the base, a `diff_base`: a commit of the tree of `merge-tree` of the
+base and that commit, made by `merge_commit` (the function the pull-request code already used for the pending branch, moved to
+`checkers.py` so there is one), published to the mirror as `refs/lab/review-base/<RV id>` (a `refs/lab` ref is not in an agent's clone, so the
+assignment view gives the `git fetch /lab/mirror.git ...` command). The reviewer's role tells it to judge `git diff diff_base head`; with a conflict it
+reads `git diff base main_commit` to tell the owner's change from the author's. `diff_lines`, which scales the reviewer's limits, is counted over that
+diff. The review's `commit_range` stays `base..head`, so records and coverage are unchanged, and the review test still runs at `head`.
+*Why:* `main` holds the owner's code and merged pull requests that passed review, so judging it again by the author's reviewer is wrong, and a
+review that cannot tell the owner's change from the student's fails correct work. *Reverse if:* a commit of `main` can be code nobody reviewed
+(the owner commits unreviewed code that students must still be held to), or a clean textual merge of two reviewed changes proves to break
+code often enough that the merge itself needs a review.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
