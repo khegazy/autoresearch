@@ -1232,8 +1232,8 @@ trial folders (audit §2, P12).
 
 One batch is one Slurm job: one the_lab.api experiment at one commit, of at most `gpus_per_node` trials with the same template and steps,
 whose script starts one `srun` step per trial (P12; audit §2 says this needs no patch). A `submit_trial` call is not a batch: the lab
-splits it into batches and packs trials of several calls by submission order and `packing.wait_minutes` (Section 2.3); it never keeps the
-arms or seed pairs of a comparison together, and different commits never share a batch. A "comparison batch" (Section 5.3) is likewise one
+splits it into batches and packs trials of several calls by submission order and `packing.wait_minutes` (Section 2.3); it does not try to keep
+the arms or seed pairs of a comparison together (they may or may not share a batch), and different commits never share a batch. A "comparison batch" (Section 5.3) is likewise one
 `submit_trial(..., comparison: true)` call whose arms run in batches of their own (D-191). The lab writes the script; agents never do,
 and no string an agent supplied appears in it (review F5). Everything per trial lives in a
 lab-owned folder outside the_lab.api's job folder, so `serve` can write a trial's inputs
