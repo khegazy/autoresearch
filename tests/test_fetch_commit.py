@@ -10,12 +10,15 @@ import time
 from pathlib import Path
 
 import pytest
+from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import (
+    GITHUB_MAIN_REF,
     FetchRefused,
     bundle_branch,
     fetch_commit,
     record_student_commits,
 )
+from autoresearch.pulls import adopt_main
 from autoresearch.submission import ProjectKeys
 
 from helpers import GIT_IDENTITY
@@ -211,6 +214,28 @@ def test_a_fetch_records_the_head_and_every_ancestor_that_main_lacks_and_no_comm
     assert f"refs/lab/student/{held}" not in refs(fx.lab)
 
 
+def test_a_student_who_merged_a_main_the_clone_lacks_gets_no_ref_on_the_owners_commits(
+    fx, tmp_path
+):
+    """``adopt_main`` publishes the new ``main`` to the mirror before it moves the clone's; a failed last step leaves the mirror ahead (D-179). A student who merges it and submits gets refs on their own work only, and the next ``adopt_main`` succeeds."""
+    git(fx.lab, "checkout", "-q", "-b", "owner")
+    (fx.lab / "owner.py").write_text("y = 1\n")
+    git(fx.lab, "add", ".")
+    git(fx.lab, "commit", "-qm", "owner work")
+    owner = git(fx.lab, "rev-parse", "HEAD")
+    git(fx.lab, "checkout", "-q", "main")
+    git(fx.lab, "update-ref", GITHUB_MAIN_REF, owner)  # fetched from GitHub
+    git(
+        fx.lab, "push", "-q", str(fx.mirror), f"{owner}:refs/heads/main"
+    )  # the first step of ``adopt_main``
+    git(fx.clone, "pull", "-q", "--ff-only", "origin", "main")  # the student merges it
+    mine = fx.commit(model="x = 2\n")
+    assert fx.fetch() == mine
+    assert f"refs/lab/student/{mine}" in refs(fx.lab) and f"refs/lab/student/{owner}" not in refs(fx.lab)  # fmt: skip
+    project = ProjectKeys.model_construct(main_branch="main")
+    assert adopt_main(tmp_path, project, owner, JsonlLog(tmp_path / "events.jsonl")) and git(fx.lab, "rev-parse", "main") == owner  # fmt: skip
+
+
 def test_the_record_of_student_commits_is_idempotent_skips_a_missing_commit_and_writes_one_ref_each(
     fx,
 ):
@@ -394,3 +419,12 @@ def test_a_name_git_refuses_is_not_a_main_branch(name):
     }
     with pytest.raises(ValueError, match="valid git branch name"):
         ProjectKeys.model_validate({**project, "main_branch": name})
+
+
+def test_a_missing_git_is_a_refusal_of_the_branch_name_not_a_crash(monkeypatch):
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    with pytest.raises(ValueError, match="could not be checked"):
+        ProjectKeys.model_validate({"main_branch": "main", "case_set": "c", "working_evaluator": {"path": "e.py", "commit": "a" * 40}})  # fmt: skip

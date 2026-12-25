@@ -413,6 +413,8 @@ def check_tree(
             )
 
 
+GITHUB_MAIN_REF = "refs/lab/github-main"  # the owner's ``main`` as last fetched from GitHub (``Pulls.fetch_main``), in the lab's clone
+ORIGIN_MAIN_REF = "refs/lab/origin-main"  # the same from the clone's origin, in a lab with no ``github`` settings (``follow_main``)
 STUDENT_REF = "refs/lab/student/{}"  # per commit the lab took from a student before the lab's ``main`` held it, in the lab's clone; never deleted (:func:`record_student_commits`)
 
 
@@ -511,8 +513,8 @@ def fetch_commit(
                 f"git refused the bundle of {branch}: {error}"
             ) from error
         record_student_commits(
-            lab_repo, lab_git(lab_repo, "rev-list", commit, "--not", project.main_ref).split(), project.main_ref
-        )  # the head and its ancestors that ``main`` lacks (students see only the lab's ``main``, so none is the owner's); before the check: a refused commit is a student's too  # fmt: skip
+            lab_repo, lab_git(lab_repo, "rev-list", commit, "--not", project.main_ref, *lab_git(lab_repo, "for-each-ref", "--format=%(refname)", GITHUB_MAIN_REF, ORIGIN_MAIN_REF).split()).split(), project.main_ref
+        )  # the head and its ancestors that neither ``main`` nor the owner's fetched ``main`` holds (``adopt_main`` publishes ``main`` to the mirror before it moves the clone's, so a student may have merged a ``main`` the clone lacks; students see only the lab's, so none is the student's); before the check: a refused commit is a student's too  # fmt: skip
         check_tree(lab_repo, commit, protected, project.main_branch)
         lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")
         lab_git(lab_repo, "push", "--quiet", str(hidden), f"+{ref}:{ref}")

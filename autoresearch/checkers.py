@@ -509,7 +509,7 @@ class Checkers:
             )
             own = self.coverage(sub.find(Approach, detail["approach"])[0]).own if "approach" in detail else {}  # fmt: skip
             span = rev_range(project, target)  # the commits the range holds
-            detail["main_commit"] = merged = next((c for c in reversed(own) if c in span), None)  # the newest of the owner's own commits that the range merges; always written, ``None`` if none: an assignment without the key is one from before D-179, which brings nothing (:meth:`coverage`)  # fmt: skip
+            detail["main_commit"] = merged = next((c for c in reversed(own) if c in span), None)  # the newest of the owner's own commits that the range merges; always written, ``None`` if none: it serves only the reviewer's ``diff_base`` (a range's authorship is decided by :meth:`coverage` from ``main`` and the student refs alone)  # fmt: skip
             if merged:  # the range merges commits of the owner's code: the reviewer judges the author's change alone (D-179)
                 if diff_base := merge_commit(
                     project, commits[0], merged, f"diff base of {agent_id}"

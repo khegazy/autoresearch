@@ -278,7 +278,13 @@ class ProjectKeys(Keys):
     @classmethod
     def _is_a_branch_name(cls, name: str) -> str:
         """Refuse a name that git would not take as a branch (``git check-ref-format --branch``): it is spelled into ``refs/heads/<name>`` and into git's input lists."""
-        if not name or subprocess.run(["git", "check-ref-format", "--branch", name], capture_output=True, text=True).stdout.strip() != name:  # noqa: S603, S607  # fmt: skip
+        try:  # from ``/``: ``@{-1}`` is not read against the current folder's repository
+            valid = bool(name) and subprocess.run(["git", "check-ref-format", "--branch", name], capture_output=True, text=True, cwd="/").stdout.strip() == name  # noqa: S603, S607  # fmt: skip
+        except OSError as error:  # git is not installed
+            raise ValueError(
+                f"main_branch {name!r} could not be checked: {error}"
+            ) from error
+        if not valid:
             raise ValueError(f"main_branch {name!r} is not a valid git branch name")
         return name
 
