@@ -75,7 +75,7 @@ from autoresearch.control import (
 from autoresearch.digest import run_digests
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
-from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
+from autoresearch.git_fetch import adopt_main, bundle_branch, fetch_commit, lab_git
 from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
@@ -396,6 +396,15 @@ def redact_url(text: str) -> str:
     return re.sub(r"(\w+://)(?:[^/\s]*@)?([^\s?#]*)(?:[?#]\S*)?", r"\1\2", text)
 
 
+def fetch_origin(clone: Path, *refspec: str) -> None:
+    """Fetch from the origin of the lab's clone ``clone``: any transport the owner names but never ``ext::`` (which runs a command), no tags, no submodules, no ``FETCH_HEAD``.
+
+    With no ``refspec`` the clone's own (its ``refs/remotes/origin``). Raises ``RuntimeError`` if git fails and ``subprocess.TimeoutExpired`` if the origin does not answer; the text
+    can hold a credential of an HTTPS origin, so a caller passes it through :func:`redact_url`.
+    """
+    lab_git(clone, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin", *refspec)  # fmt: skip
+
+
 def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> None:
     """Refuse unless every commit the lab scores with is in the lab's clone ``clone`` (``<scratch>/project``).
 
@@ -427,7 +436,7 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
     where = f"project.working_evaluator.commit {commit} is not in the lab's clone {clone} (its origin: {redact_url(origin)})"
     if problem and fetch:
         try:
-            lab_git(clone, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin")  # fmt: skip
+            fetch_origin(clone)
         except (
             RuntimeError,
             subprocess.TimeoutExpired,
@@ -444,6 +453,34 @@ def check_scoring_commits(clone: Path, settings: Settings, *, fetch: bool) -> No
         raise ValueError(
             f"{where}; start the lab (it fetches from origin) or fetch it into the clone ({problem})"
         )
+
+
+def follow_main(root: Path, settings: Settings, events: JsonlLog) -> None:
+    """Bring the owner's ``main`` into the lab at ``serve``'s start (D-178): the lab's ``main`` moves only here and in a pull request's merge (:meth:`~autoresearch.pulls.Pulls.fetch_main`, a lab with ``github`` settings).
+
+    Without this a lab with no ``github`` never sees the owner's later commits, new problems take the stale commit as ``baseline_commit``, and a student's
+    branch lacks files that were added to ``main`` since (the review-test runner, 25 Dec 2026). The clone's ``origin`` ``main`` is fetched into ``refs/lab/origin-main``; then
+
+    - equal to the lab's ``main``: nothing happens;
+    - the lab's ``main`` is an ancestor: it is adopted (:func:`~autoresearch.git_fetch.adopt_main`) and ``main.moved`` tells everyone that a branch must merge ``main`` before its next trial;
+    - anything else (a diverged or older origin): nothing moves; ``main.diverged`` tells the owner, who must reconcile it.
+
+    A fetch that fails (the origin may be unreachable) is logged and the start goes on. ``root`` is the scratch folder.
+    """
+    clone, name = root / "project", settings.project.main_branch
+    try:
+        fetch_origin(clone, f"+refs/heads/{name}:refs/lab/origin-main")
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        logger.warning("the lab's %s was not compared with the origin's: %s", name, redact_url(str(error)))  # fmt: skip
+        return
+    old, new = (lab_git(clone, "rev-parse", "--verify", ref) for ref in (f"refs/heads/{name}", "refs/lab/origin-main"))  # fmt: skip
+    if old == new:
+        return
+    if adopt_main(root, name, new):
+        emit(events, "main.moved", name, f"{name} moved from {old} to {new}: merge {name} into your branch before your next trial")  # fmt: skip
+    else:
+        logger.warning("the origin's %s (%s) does not contain the lab's (%s): the lab kept its own", name, new, old)  # fmt: skip
+        emit(events, "main.diverged", name, f"the origin's {name} {new} does not contain the lab's {name} {old}: the lab kept its own; reconcile them")  # fmt: skip
 
 
 # ------------------------------------------------------------------------------ lock record
@@ -857,6 +894,7 @@ async def serve(
             check_scoring_commits(
                 root / "project", settings, fetch=True
             )  # a clone made weeks ago lacks a newer pin (25 Dec 2026)
+            follow_main(root, settings, events)
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
         after_step(5)

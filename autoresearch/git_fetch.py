@@ -341,6 +341,43 @@ def bundle_branch(
     return out / f"{token}.bundle"
 
 
+def adopt_main(root: Path, main_branch: str, new: str) -> bool:
+    """Move the lab's ``main_branch`` to commit ``new`` and publish it, unless the lab's own is not an ancestor of ``new`` (the lab never goes back).
+
+    Both ways to bring the owner's ``main`` in call this: :meth:`~autoresearch.pulls.Pulls.fetch_main` (a merged pull request) and
+    :func:`~autoresearch.lab_manager.follow_main` (``serve``'s start). The lab's ``main`` is the ``refs/heads/<main_branch>`` of ``<root>/project``;
+    it is pushed to ``<root>/mirror.git`` (where agents clone from) as ``main`` and to ``<root>/project-hidden`` as ``refs/lab/main`` (that
+    clone has ``main`` checked out).
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The lab's scratch folder.
+    main_branch : str
+        ``project.main_branch``.
+    new : str
+        A commit of ``<root>/project``.
+
+    Returns
+    -------
+    bool
+        ``True`` if the lab's ``main`` is ``new`` now; ``False`` (nothing changed) if it was not an ancestor of ``new``.
+    """
+    project, ref = root / "project", f"refs/heads/{main_branch}"
+    try:
+        lab_git(project, "merge-base", "--is-ancestor", ref, new)
+    except RuntimeError as error:
+        if (
+            getattr(error, "returncode", None) == 1
+        ):  # a missing object (any other code) raises
+            return False
+        raise
+    lab_git(project, "update-ref", ref, new)
+    lab_git(project, "push", "--quiet", str(root / "mirror.git"), f"+{new}:{ref}")
+    lab_git(project, "push", "--quiet", str(root / "project-hidden"), f"+{new}:refs/lab/main")  # fmt: skip
+    return True
+
+
 def check_tree(
     lab_repo: Path, commit: str, protected: list[str], main_branch: str
 ) -> None:
@@ -393,7 +430,7 @@ def check_tree(
     for path in sorted(set(entries) | set(main)):
         if is_protected(path) and entries.get(path) != main.get(path):
             raise FetchRefused(
-                f"{path} is protected: it must be the same as on {main_branch}"
+                f"{path} is protected: it must be the same as on {main_branch}; merge {main_branch} into your branch"
             )
     held = {module(path) for path in main if is_protected(path)} - {None}
     for path in entries:  # a package next to a protected module (or the reverse) would decide what ``import`` finds

@@ -3678,6 +3678,22 @@ first use of D-173 on the live lab refused the planter it had just stopped. A pl
 accepted; one that is then not resumed is the `planter` fault of `live-check` (D-173). *Reverse if:* the procedure stops
 `serve` alone and leaves the agents' records as they are.
 
+**D-178. The lab's `main` follows the origin's at `serve`'s start (the lead, 25 Dec 2026; found by the Phase 2 acceptance run).**
+*What:* the lab's `main` (in `<scratch>/project`, the mirror and the hidden clone) moved only when a GitHub pull request merged
+(`Pulls.fetch_main`), so a lab with `github: null` never saw the owner's later commits. In the test lab the owner's `main` gained the
+review-test runner (`poisson1d/run_tests.py`) on 23 Dec, but the lab stayed at the 15 Dec commit: problems opened since took it as
+`baseline_commit`, every student branch lacked the runner, and every Phase 2 code review failed. After `check_scoring_commits`,
+`serve` now runs `follow_main`: it fetches the origin's `main` into `refs/lab/origin-main` (the safe options of the scoring check,
+now one function, `fetch_origin`). If the lab's `main` is an ancestor of it, the lab adopts it (`adopt_main`, in `git_fetch.py`: the
+ancestor test, `update-ref`, and the pushes to the mirror and the hidden clone, now also what `Pulls.fetch_main` calls) and writes
+`main.moved`, which every agent sees (`lab_view.BROADCAST`) and which tells a branch to merge `main` before its next trial. If the two
+are equal nothing happens. If the origin's `main` does not contain the lab's (diverged or older) nothing moves, a warning is logged
+and the owner gets `main.diverged`. A fetch that fails is logged and the start goes on. The refusal of a changed protected file
+(gate 3.4) now also says to merge `main` into the branch. *Why:* the gate requires protected files to equal the lab's `main`, so once
+the lab's `main` holds the runner a student who merges `main` gets a reviewable commit. The lab never goes back, as for a merge.
+Problems opened before the move keep their `baseline_commit` (not changed here). *Reverse if:* the lab clones the project afresh at
+each start, or the owner moves `main` only through pull requests of the lab's own GitHub repository.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

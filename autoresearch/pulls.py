@@ -37,7 +37,7 @@ from pydantic import Field
 
 from autoresearch.agent import check_private
 from autoresearch.checkers import rev_range
-from autoresearch.git_fetch import lab_git
+from autoresearch.git_fetch import adopt_main, lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
 from autoresearch.pings import _HIDDEN_ID, emit
@@ -616,27 +616,10 @@ class Pulls:
         name = self.sub.lab.project.main_branch
         self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.main}:refs/lab/github-main")  # fmt: skip
         new = lab_git(self.project, "rev-parse", "--verify", "refs/lab/github-main")
-        if not self.sub.checkers.ancestor(
-            lab_git(self.project, "rev-parse", "--verify", self.main), new
-        ):
+        if not adopt_main(self.sub.root, name, new):
             raise GitHubError(
                 f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
             )
-        lab_git(self.project, "update-ref", self.main, new)
-        lab_git(
-            self.project,
-            "push",
-            "--quiet",
-            str(self.sub.root / "mirror.git"),
-            f"+{new}:{self.main}",
-        )
-        lab_git(
-            self.project,
-            "push",
-            "--quiet",
-            str(self.sub.root / "project-hidden"),
-            f"+{new}:refs/lab/main",
-        )  # the hidden clone has ``main`` checked out
 
     def rebuild(self, ready: list[PullRequest]) -> None:
         """Make the pending branch from the :meth:`usable`, non-conflicting open pull requests ``ready`` (:meth:`step`, item 4), publish it to the mirror, and mark conflicts."""
