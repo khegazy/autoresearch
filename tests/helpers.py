@@ -45,6 +45,7 @@ from autoresearch.sessions import (
     ModelEffort,
     Sessions,
     container_state,
+    pane_dead,
     remove_container,
 )
 from autoresearch.submission import CancelTrial, SubmitTrial, write_lab_files
@@ -316,6 +317,22 @@ def records(lab) -> dict:
 
 def serve_pid(lab) -> int:
     return lock_status(lab.state)[1]["pid"]
+
+
+def kill_serve(lab) -> int:
+    """SIGKILL the running ``serve`` and wait until it has ended and tmux shows its pane dead; return its pid.
+
+    tmux marks the pane dead a moment after the process ends (the fake's wrapper reaps it first); a ``start`` before that sees a
+    live serve's session and fails with ``LockHeld`` (duplicate session; CI, Python 3.12 and 3.13). Each wait takes
+    milliseconds normally (``wait_for``'s 30 s is its default); a pane that is never marked dead would never end.
+    """
+    pid = serve_pid(lab)
+    os.kill(pid, signal.SIGKILL)
+    wait_for(lambda: gone(pid), "serve to die")
+    wait_for(
+        lambda: pane_dead(lab.sockets, "test-lab--serve"), "tmux to see serve dead"
+    )
+    return pid
 
 
 def stop_serve(lab) -> None:

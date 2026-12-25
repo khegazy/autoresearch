@@ -47,7 +47,6 @@ from autoresearch.records import (
     read_decisions,
     write_record,
 )
-from autoresearch.sessions import pane_dead
 from autoresearch.show import CONSOLE_CSP
 from autoresearch.submission import DigestConfig, Settings, Submission
 
@@ -56,12 +55,11 @@ from helpers import (
     SUBMISSION_LAB,
     SUBMISSION_SITE,
     commit_config,
-    gone,
     init_project,
+    kill_serve,
     make_phase1,
     pin_project,
     running_ok,
-    serve_pid,
     stop_serve,
     wait_for,
 )
@@ -234,13 +232,7 @@ def test_serve_starts_the_professors_console_and_a_kill_and_restart_leaves_no_st
     assert (
         client.get("/").status_code == 200
     )  # the dashboard calls the real rules (``student_view``, ``ideas``), not stubs
-    pid = serve_pid(lab)
-    os.kill(pid, signal.SIGKILL)  # no clean-up: the socket file stays
-    wait_for(lambda: gone(pid), "serve to die")
-    # tmux marks the pane dead a moment after the process ends; a start before that sees a live serve's session (CI, Python 3.13)
-    wait_for(
-        lambda: pane_dead(lab.sockets, "test-lab--serve"), "tmux to see serve dead"
-    )
+    kill_serve(lab)  # no clean-up: the socket file stays
     assert (lab.sockets / "console.sock").exists()
     assert (
         start(lab.private, base=lab.holder) == lab.sockets
@@ -295,9 +287,7 @@ def test_a_stand_in_lab_serves_its_console_and_relay_draws_a_password_at_every_s
     (home / "materials" / "reading.md").write_text("the stand-in's own change\n")
     # a kill between the two writes of a password leaves a pair that does not match; the next start draws a new one
     plain.write_text("torn-write\n")
-    pid = serve_pid(lab)
-    os.kill(pid, signal.SIGKILL)
-    wait_for(lambda: gone(pid), "serve to die")
+    kill_serve(lab)
     lab.sockets = start(lab.private, base=lab.holder)
     sockets_up(lab, standin=True)
     wait_for(

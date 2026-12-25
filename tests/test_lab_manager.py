@@ -60,6 +60,7 @@ from helpers import (
     SUBMISSION_SITE,
     commit_config,
     gone,
+    kill_serve,
     make_control,
     make_lab,
     pin_project,
@@ -651,9 +652,7 @@ def test_start_after_serve_was_killed_in_its_tmux_session(lab):
     make_lab(lab, "postdoc")
     lab.sockets = start(lab.private, base=lab.holder)
     running_ok(lab, "postdoc")
-    pid = serve_pid(lab)
-    os.kill(pid, signal.SIGKILL)
-    wait_for(lambda: gone(pid), "serve to die")
+    pid = kill_serve(lab)
     assert lock_status(lab.state)[0] == "stale"
     assert start(lab.private, base=lab.holder) == lab.sockets
     running_ok(lab, "postdoc")

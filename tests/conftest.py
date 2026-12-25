@@ -39,6 +39,7 @@ from helpers import (
     build_lab,
     child_subreaper,
     descendants,
+    processes_under,
     reap_orphan_zombies,
     write_fake,
 )
@@ -125,6 +126,29 @@ def no_process_outlives_the_tests():
                 os.kill(pid, signal.SIGKILL)
         time.sleep(0.1)
     assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left.items())  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def no_process_outlives_its_test(request):
+    """Fail the test that leaves a process running in its ``tmp_path`` (named in a command line, or the working folder); kill it first.
+
+    ``no_process_outlives_the_tests`` looks only when the worker ends and names no test, and not at all when the worker is
+    killed first: a fake ``podman-hpc run`` of ``test_a_pause_drops_the_agents_waiting_to_start`` then lived 1.5 hours (25 Dec 2026).
+    This runs after every fixture of the test (an autouse fixture is torn down last), the ``lab`` fixture's kills included.
+    """
+    yield
+    folder = request.node.funcargs.get("tmp_path")
+    if folder is None or not LINUX:
+        return
+    deadline = (
+        time.monotonic() + 3
+    )  # a process that was just killed is gone in milliseconds; one that is still running now never ends by itself
+    while (left := processes_under(folder)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for pid, _ in left:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    assert not left, f"{request.node.nodeid} left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left)  # fmt: skip
 
 
 @pytest.fixture(autouse=True)
