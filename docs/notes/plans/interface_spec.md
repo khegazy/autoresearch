@@ -1158,7 +1158,9 @@ Rules (**Proposed** unless cited):
 2. **Retries are new trials.** A retry gets a new id of the same letter as the run it retries (`T-`, `H-` or `L-`) and a run record with `retry_of` naming that run. **Departure to fix:** `records.RunRecord` types `retry_of` as a `T-` id only, so a hidden rerun cannot be recorded yet; `records.py` must accept a `[THL]-` id of the run's own letter (ruling of the lead agent, 13 Dec 2026; issue filed by the lead). `serve`
    creates one automatically only after `node_fault`, `job_lost`, `submit_lost`, `scorer_error` or
    `lab_io` (not charged to the student, Plan L886) and for a candidate's failed seed (below).
-   Other failures are the student's to resubmit.
+   Other failures are the student's to resubmit. A failed trial is retried only once no other trial of its batch is in
+   flight (`IN_FLIGHT`), so the failures of one batch, which arrive passes apart, retry as one batch in one job; for a
+   `noise` run the wait is for every noise run of its problem (D-176).
 3. **One settler of uncertain submissions** (review H3). WP4's P3 reconciliation (WP4 design,
    "Patch 4") is the only code that decides whether an unconfirmed submission exists. `serve`
    runs no query of its own and only maps the experiment's status and meta to trial states.

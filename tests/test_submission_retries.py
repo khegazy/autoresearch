@@ -201,6 +201,94 @@ def test_the_trials_of_one_batch_that_failed_together_are_retried_together_with_
     }  # each retry names its own original
 
 
+def lab_fault_exit(lab, trial):
+    """The job script's own record that ``trial`` could not start: a ``node_fault`` the next pass reads."""
+    write_file(lab, trial, "started")
+    write_file(lab, trial, "exit", exit_code=1, lab_fault="FileNotFoundError: srun")
+
+
+def test_the_failures_of_one_batch_that_arrive_in_successive_passes_are_retried_as_one_batch_once_the_last_sibling_settles(
+    tmp_path,
+):
+    """D-176 (P-007, 25 Dec 2026): the scorer fails one trial at a time, so a retry per pass made one job per trial."""
+    lab = make_submission(tmp_path)
+    ids, _ = running_job(lab, seeds=[0, 1, 2])
+    for trial in ids[:2]:
+        lab_fault_exit(lab, trial)
+        lab.sub.step()
+        assert lab.sub.last[trial]["failure"] == "node_fault"
+        assert (
+            len(lab.sub.runs) == 3
+        )  # the third trial still runs: nothing is retried yet
+    lab_fault_exit(lab, ids[2])
+    lab.sub.step()
+    retried = {r.retry_of: r for r in lab.sub.runs.values() if r.retry_of}
+    assert sorted(retried) == ids and len({r.batch for r in retried.values()}) == 1
+    assert list(lab.api.experiments) == ["e1", "e2"]  # one retry job, not three
+
+
+def test_a_failed_trial_waits_for_a_sibling_of_its_batch_that_is_in_flight_but_not_for_another_batch(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, _ = running_job(lab, seeds=[0, 1])
+    other = submit(lab, seeds=[5])["trials"][0]["id"]  # another batch, in flight
+    lab_fault_exit(lab, ids[0])
+    lab.sub.step()
+    assert retries_of(lab, ids[0]) == []  # its sibling runs
+    write_file(lab, ids[1], "started")
+    write_file(lab, ids[1], "exit", exit_code=0)
+    lab.sub.step()
+    assert (
+        lab.sub.state(ids[1]) == "finished" and retries_of(lab, ids[0]) == []
+    )  # it waits for the scorer too
+    lab.sub.move([ids[1]], "scored")
+    lab.sub.step()
+    assert lab.sub.state(other) in ("approved", "queued", "pending")
+    assert (
+        len(retries_of(lab, ids[0])) == 1 and retries_of(lab, other) == []
+    )  # the other batch does not hold it
+
+
+@pytest.mark.parametrize("sibling_end", ["cancelled", "invalid"])
+def test_a_sibling_that_ends_cancelled_or_invalid_settles_the_batch(
+    tmp_path, sibling_end
+):
+    lab = make_submission(tmp_path)
+    ids, _ = running_job(lab, seeds=[0, 1])
+    lab_fault_exit(lab, ids[0])
+    lab.sub.step()
+    assert retries_of(lab, ids[0]) == []
+    if sibling_end == "cancelled":
+        cancel(lab, ids[1])
+    else:
+        for state in ("running", "finished", "invalid"):
+            lab.sub.move([ids[1]], state)
+    lab.sub.step()
+    assert len(retries_of(lab, ids[0])) == 1
+
+
+def test_the_failed_noise_runs_of_a_problem_are_retried_together_across_batches(
+    tmp_path,
+):
+    """The 20 failed noise runs of P-007 were 5 batches of 4: the retries must be 5 jobs, not 20."""
+    lab = make_submission(tmp_path)
+    noise = lab.sub.add_batch("noise", template="poisson", overrides={}, seeds=list(range(8)), steps=100, commit="e" * 40, branch="main", problem="P-001")  # fmt: skip
+    lab.sub.step()
+    assert len({lab.sub.runs[t].batch for t in noise}) == 2
+    for label in ("e1", "e2"):
+        lab.api.set(label, "running", slurm_job_id="42", slurm_state="RUNNING")
+    lab.sub.step()
+    for trial in noise[:7]:
+        lab_fault_exit(lab, trial)
+        lab.sub.step()
+        assert len(lab.sub.runs) == 8  # one noise run of the other batch still runs
+    lab_fault_exit(lab, noise[7])
+    lab.sub.step()
+    retried = [r for r in lab.sub.runs.values() if r.retry_of]
+    assert sorted(r.retry_of for r in retried) == noise and len({r.batch for r in retried}) == 2  # fmt: skip
+
+
 def test_only_the_failed_trial_of_a_batch_is_retried(tmp_path):
     lab = make_submission(tmp_path)
     ids, label = running_job(lab, seeds=[0, 1])
@@ -216,7 +304,12 @@ def test_only_the_failed_trial_of_a_batch_is_retried(tmp_path):
     )
     for _ in range(2):
         lab.sub.step()
-    assert lab.sub.state(ids[0]) in ("finished", "scored", "reviewed", "counted") and len(retries_of(lab, ids[1])) == 1 and retries_of(lab, ids[0]) == []  # fmt: skip
+    assert (
+        lab.sub.state(ids[0]) == "finished" and retries_of(lab, ids[1]) == []
+    )  # D-176: it waits for the scorer
+    lab.sub.move([ids[0]], "scored")
+    lab.sub.step()
+    assert len(retries_of(lab, ids[1])) == 1 and retries_of(lab, ids[0]) == []
 
 
 def test_a_hidden_kind_is_left_to_the_candidates_own_rule(tmp_path):
