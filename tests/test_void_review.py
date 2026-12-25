@@ -17,8 +17,17 @@ from autoresearch.records import Approach, Review, find_record, read_decisions
 
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
 from test_review import rv, second_approach  # noqa: F401  (``rv`` is a fixture)
-from test_review_early import batch, refused
-from test_review_main import START, changed, commit_file, merge_main, on_main, status
+from test_review_early import batch, cover, refused
+from test_review_main import (
+    START,
+    approach,
+    before_d179,
+    changed,
+    commit_file,
+    merge_main,
+    on_main,
+    status,
+)
 
 REASON = "the lab's copy of the project lacked the review-test runner"
 
@@ -320,6 +329,34 @@ def test_the_live_shape_a_failure_on_a_merge_of_main_voided_then_its_recheck_sta
     )  # the reviewer's diff holds none of main's commits
     rv.review("pass")
     assert v in coverage(rv).covered
+
+
+def test_the_live_shape_a_voided_legacy_review_on_a_merge_of_main_leaves_mains_chain_the_owners(
+    rv, void
+):
+    """RV-002 (assigned before D-179: no ``main_commit``) failed on base..M, M a student's merge of ``main`` (the second parent), and the owner voided it. ``main``'s chain is still the owner's code (D-179 addendum)."""
+    cover(rv, rv.head)
+    m1 = on_main(rv, "owner.py", "x = 1\n")
+    merged = merge_main(rv, {"extra.py": "z = 1\n"})  # a hand edit: needs a review
+    rv.scored(merged)
+    rv.checkers.review_of(approach(rv), [merged], {**START, "base": rv.head})
+    before_d179(rv, "RV-002")
+    rv.review("fail")
+    assert void("RV-002")["ok"]
+    assert m1 in coverage(rv).own
+    v = rv.commit("v.py", "v = 1\n")
+    rv.scored(v)
+    assert status(rv, v, START) == "started"
+    assert rv.assignment("reviewer-RV-003").target.startswith(
+        m1
+    )  # from the owner's own commit: main's commits are below it
+    w = rv.commit("w.py", "w = 1\n")
+    rv.scored(w)
+    rv.checkers.review_of(
+        approach(rv), [w], {**START, "base": rv.head}
+    )  # from an older base, as the author may ask
+    detail = rv.assignment("reviewer-RV-004").detail
+    assert detail["main_commit"] == m1 and detail["diff_base"] and "owner.py" not in changed(rv, detail["diff_base"], w)  # fmt: skip
 
 
 def test_a_commit_that_only_a_voided_review_read_is_not_the_owners_though_main_holds_it(

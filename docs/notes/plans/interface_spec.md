@@ -1903,7 +1903,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    reviewer at it (`submit_checker_trial` with `commit`). A commit it leaves out stays uncovered. *Exempt changes:* a
    commit with exactly one parent, whose parent is covered (the baseline commit is), and whose change from that parent is exempt, is covered without
    a review, still subject to the failed-ancestor test of the rule. The first-parent chain of the lab's `main` above the baseline commit is covered as the owner's own
-   code, as the baseline commit is (not a chain commit that lies in a review's range unless that review's `main_commit` has it below it, nothing from a failed range upward, no commit whose first parent is only a reviewed head, and not the history of a merged pull request), and so is a clean merge of `main` into a covered commit (D-179: the second parent is a commit of `main` and the tree is
+   code, as the baseline commit is (not a chain commit on the first-parent line of any review's range, voided or old ones included (a student's merge of `main` brings `main`'s commits in through its second parent), nothing from a failed range upward, no commit whose first parent is only a reviewed head, and not the history of a merged pull request), and so is a clean merge of `main` into a covered commit (D-179: the second parent is a commit of `main` and the tree is
    exactly what `git merge-tree --write-tree` makes of the two parents). A change is exempt when it is a cosmetic change the lab
    proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
    (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and

@@ -411,10 +411,10 @@ def before_d179(rv, rid):  # noqa: F811
     path.write_text(json.dumps(old))
 
 
-def test_an_old_failed_assignment_with_no_main_commit_brings_nothing_so_its_range_truncates_own(
+def test_an_old_failed_assignment_with_no_main_commit_still_leaves_mains_commits_the_owners(
     rv,  # noqa: F811
 ):
-    """An assignment from before D-179 has no ``main_commit``: ``main``'s commits in its failed range are counted as the author's (fails closed)."""
+    """An assignment from before D-179 has no ``main_commit``, but whose commit is is decided by the first-parent line of its range: ``main``'s commit came in through the merge's second parent."""
     cover(rv, rv.head)
     m1 = on_main(rv, "owner.py", "x = 1\n")
     merged = merge_main(rv, {"extra.py": "z = 1\n"})  # a hand edit: needs a review
@@ -426,5 +426,34 @@ def test_an_old_failed_assignment_with_no_main_commit_brings_nothing_so_its_rang
     m2 = on_main(rv, "later.py", "y = 1\n")
     cov = rv.checkers.coverage(approach(rv))
     assert (
-        {merged, m1} <= set(cov.failed) and not set(cov.own) and m2 not in cov.covered
-    )  # cut at m1
+        merged in cov.failed and m1 not in cov.failed
+    )  # the review failed the author's merge, not main's commit
+    assert m1 in cov.own and m2 in cov.own and m2 in cov.covered
+
+
+def test_a_merge_with_main_as_the_first_parent_puts_mains_commits_on_the_authors_line_and_fails_closed(
+    rv,  # noqa: F811
+):
+    """The student merges the branch into ``main`` (``main`` is the first parent): the first-parent line of the range runs through ``main``'s commits, so they are the author's."""
+    cover(rv, rv.head)
+    m1 = on_main(rv, "owner.py", "x = 1\n")
+    commit_file(rv, "s1.py", "y = 1\n", "the author's change")
+    git(rv.project, "checkout", "-q", "-b", "reversed", "main")
+    git(
+        rv.project,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge the branch into main",
+        "idea/1",
+    )
+    merged = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-qf", rv.mirror, f"{merged}:refs/heads/idea/1")
+    git(rv.project, "checkout", "-q", "idea/1")
+    rv.scored(merged)
+    assert rv.checkers.review_of(approach(rv), [merged], {**START, "base": rv.head})[2] == "started"  # from the covered head, as the author may ask (by default the base is ``main``'s own commit and the range holds none of it)  # fmt: skip
+    rv.review(
+        "pass"
+    )  # once a review of the range is written, its first-parent line decides
+    assert m1 not in rv.checkers.coverage(approach(rv)).own
