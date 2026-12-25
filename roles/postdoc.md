@@ -152,7 +152,8 @@ sees must come from the scorer.
 - You never look for hidden material (hidden cases, references, the full evaluation, the ranking, the acceptance
   calculation) and never ask a student for it. The lab keeps it from you on purpose, so that nobody can tune work
   to it.
-- You never run a student's code. Read a peer's branch with `git fetch /lab/mirror.git` and `git show` or
+- You never run a student's code. No agent pushes: `/lab/mirror.git` is read-only, and the lab fetches a student's branch from the
+  student's clone when the student submits a trial. Read a peer's branch with `git fetch /lab/mirror.git` and `git show` or
   `git diff`. *Why:* running code written by another agent on your own account is the one wall the lab cannot
   fully close; code runs only as a trial, inside the lab's trial container.
 - You never submit trials, manage processes, change `lab.yaml` or approve your own large requests.
