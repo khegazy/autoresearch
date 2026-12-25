@@ -133,7 +133,7 @@ from autoresearch.records import (
 )
 from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
-from autoresearch.sessions import CHECKER_ROLES, role_of, run_tmux
+from autoresearch.sessions import CHECKER_ROLES, ResumeRecordError, role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
 from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Settings, Wandb
 from autoresearch.trial import write_durable
@@ -765,7 +765,7 @@ class Console:
             banner = await run(self.act, path, form)
         # The research pages in three steps (plan Sec. 3.7): what to read, found under the lab's lock (which also
         # refuses an unknown id); the trials' files, the thread and the journal, read outside it; the page, composed under it.
-        wanted = await run_locked(self.lock, self.wanted, page, ident) if method == "GET" and (ident or page == "/timeline") else {}  # fmt: skip
+        wanted = await run_locked(self.lock, self.wanted, page, ident) if method == "GET" and (ident or page in ("/timeline", "/needs")) else {}  # fmt: skip
         reads = await asyncio.to_thread(self.read, wanted) if wanted else {}
         body = await run_locked(self.lock, self.render, page, ident, csrf, query, reads)
         nav = "".join(f'<a href="{p}">{NAMES[p]}</a>' for p in PAGES if self.offers(p))
@@ -861,7 +861,18 @@ class Console:
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
-                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{by(q.originator, q.text)}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
+                # the postdoc's later messages in the question's thread, newest last (``ask_professor`` follows up there). The question itself is
+                # left out by its text, not its place: the server returns the newest ``THREAD_MESSAGES``, so past that the first is not the question.
+                later = [m for m in reads.get("threads", {}).get(int(q.thread_id or 0), {}).get("messages", []) if isinstance(m, dict) and m.get("text") != q.text]  # fmt: skip
+                try:
+                    asker = self.control.sessions.read_record(q.originator).lab_api_agent_id if later else None  # fmt: skip
+                except (
+                    ResumeRecordError,
+                    ValueError,
+                ):  # no resume record of the asker: the page still shows the question, without follow-ups
+                    asker = None
+                follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{by(q.originator, m.get('text', ''))}" for m in later if m.get("from_agent") == asker)  # fmt: skip
+                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
             for a in needs["alerts"]:
                 out.append(f"<article><h3>{t(a.id)}</h3>{by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
@@ -960,11 +971,19 @@ class Console:
         Every unknown id, a hidden run's included, gets the same ``no such page`` as a malformed one, so the two
         cannot be told apart (as ``get_trial`` answers). The result has ``files`` (a list of ``{"trials", "names"}``,
         one :class:`autoresearch.rread.Child` each: one per configuration, so a child's output stays under
-        ``rread.OUTPUT_CAP``; console plan R6), ``thread`` (the_lab.api thread id) and ``events`` (read the journal).
+        ``rread.OUTPUT_CAP``; console plan R6), ``threads`` (the_lab.api thread ids: the meeting's own, or those of the questions waiting for the professor, whose follow-ups ``/needs`` shows) and ``events`` (read the journal).
         """
         sub, rec = self.sub, cache(partial(list_records, self.sub.notebook))
         if page == "/timeline":
             return {"events": True}
+        if page == "/needs":
+            return {
+                "threads": [
+                    int(q.thread_id)
+                    for q in rec(Question)
+                    if q.status == "open" and q.thread_id
+                ]
+            }  # an answered question waits for nothing
         if page == "/students" and ident in self.students(rec):
             return {}
         if (
@@ -980,7 +999,7 @@ class Console:
         ):  # the owner's, after release
             return {}
         if page == "/meetings" and (found := [r for cls in (ThreadRequest, Question) for r in rec(cls) if r.id == ident]):  # fmt: skip
-            return {"thread": found[0].thread_id}
+            return {"threads": [int(found[0].thread_id)] if found[0].thread_id else []}
         if page == "/experiments" and (subject := self.subject(ident, rec)) is not None:
             return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]]}  # fmt: skip
         raise Refused(404, "no such page")
@@ -991,17 +1010,16 @@ class Console:
         Trial files go through :func:`autoresearch.rread.read_files` (``tail`` for logs, ``series`` for the train
         log), in children started together, each killed at ``rread.READ_TIMEOUT_S``: that is the page's time budget,
         after which it renders what it has. A child stuck in the kernel is remembered and nothing is read while it
-        lives (as ``control.read_usage_files`` does). The thread is read with ``peek=1``, so that looking at it never
+        lives (as ``control.read_usage_files`` does). The threads are read with ``peek=1``, so that looking at it never
         marks a message delivered to anyone, and at most :data:`THREAD_MESSAGES` messages. The journal is read whole and
         filtered here for :meth:`timeline` (validating every line under the lab's lock took seconds for a long journal).
 
         Returns
         -------
         dict
-            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``thread`` (the_lab.api's answer or
-            ``None``), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first) and ``notes`` (what could not be read, for the page to say).
+            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``threads`` ({thread id: the_lab.api's answer}, the ones that could be read), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first) and ``notes`` (what could not be read, for the page to say).
         """
-        out: dict[str, Any] = {"trials": {}, "thread": None, "events": [], "notes": []}
+        out: dict[str, Any] = {"trials": {}, "threads": {}, "events": [], "notes": []}
         if (
             wanted.get("files")
             and self.stuck is not None
@@ -1024,13 +1042,13 @@ class Console:
                     )
                     out["notes"].append("The reader of the trials' files failed; see the lab manager's log.")  # fmt: skip
                 out["trials"] |= {line["trial"]: line for line in child.lines}
-        if wanted.get("thread"):
+        for number in wanted.get("threads", []):
             try:
-                reply = self.control.sessions.api.get(f"/api/v1/threads/{int(wanted['thread'])}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
+                reply = self.control.sessions.api.get(f"/api/v1/threads/{number}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
                 reply.raise_for_status()
-                out["thread"] = reply.json()
+                out["threads"][number] = reply.json()
             except (httpx.HTTPError, ValueError) as error:
-                out["notes"].append(f"The thread could not be read from the lab server ({type(error).__name__}).")  # fmt: skip
+                out["notes"].append(f"Thread {number} could not be read from the lab server ({type(error).__name__}).")  # fmt: skip
         if wanted.get(
             "events"
         ):  # filtered here, not under the lab's lock: the journal grows without end
@@ -1656,7 +1674,7 @@ class Console:
             out.append(f'<div class="agent"><p class="by">closing summary, written by the postdoc, not checked by the lab</p>{t(r.closing_summary, True)}</div>' if r.closing_summary else "<p>No closing summary.</p>")  # fmt: skip
         else:
             out = [f'<p>Question of the postdoc to the professor, opened {t(r.created_at)}, {t(r.status)}.</p><div class="agent"><p class="by">written by {t(r.originator)}, not checked by the lab</p>{t(r.text, True)}</div>']  # fmt: skip
-        thread = reads.get("thread") or {}
+        thread = reads["threads"].get(int(r.thread_id), {}) if r.thread_id else {}
         messages = (
             thread.get("messages") if isinstance(thread.get("messages"), list) else []
         )
