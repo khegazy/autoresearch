@@ -22,7 +22,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import HELD, ExtendPool
 from autoresearch.lab_tools import Refusal, make_handler
 from autoresearch.lab_view import STOP_LIMIT, LabView
-from autoresearch.pings import _HIDDEN_ID, emit
+from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.records import (
     AGENT_RE,
     Approach,
@@ -1265,7 +1265,7 @@ def test_a_skeptic_sees_a_candidate_only_as_its_released_verdict_and_rounded_sco
         "full_rounded": None,
     }
     assert (
-        not _HIDDEN_ID.search(shown) and "0.1234" not in shown and "H-0001" not in shown
+        not HIDDEN_ID.search(shown) and "0.1234" not in shown and "H-0001" not in shown
     )
     append_decision(rig.p.decisions, kind="acceptance", by="lab_manager", target="C-P-001-01", value={"verdict": "accepted", "rounded_full_score": -1.5})  # fmt: skip
     released = rig.call(rig.agent(agent_id), "lab_state")["assignment"]["candidate"]
@@ -1275,7 +1275,7 @@ def test_a_skeptic_sees_a_candidate_only_as_its_released_verdict_and_rounded_sco
         ("get_trial", {"trial": rig.trial}),
         ("read_rules", {}),
     ):
-        assert not _HIDDEN_ID.search(json.dumps(rig.call(rig.agent(agent_id), tool, **arguments))) and "0.1234" not in json.dumps(rig.call(rig.agent(agent_id), tool, **arguments))  # fmt: skip
+        assert not HIDDEN_ID.search(json.dumps(rig.call(rig.agent(agent_id), tool, **arguments))) and "0.1234" not in json.dumps(rig.call(rig.agent(agent_id), tool, **arguments))  # fmt: skip
 
 
 def test_a_skeptics_lab_state_lists_its_inputs_and_what_is_left(rig):

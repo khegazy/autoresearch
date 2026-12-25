@@ -136,6 +136,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "audit.refused": ("journal", False, "research"),  # the skeptic's audit of a report cannot start (``Checkers.start_audits``): news for the postdoc in ``data.agent``, once; ``lab_view.ADDRESSED``
     "audit.submitted": ("journal", False, "research"),  # a checker's record (or the lab's, at a limit) reached its addressee ``data.agent`` (``Checkers.store``; ``lab_view.ADDRESSED``)
     "review.submitted": ("journal", False, "research"),
+    "review.voided": ("journal", False, "research"),  # the owner voided a failed review that the lab failed, not the code: news for its author and, as a second event, the postdoc (``data.agent``; ``Checkers.void_review``; ``lab_view.ADDRESSED``; D-180)
     "trial.minor": ("journal", False, "research"),  # a batch was flagged ``minor`` or changed only configuration files, so it ran without an early review (``Checkers.hold``): news for the postdoc and, in ``lab_state``, for the reviewer of a range that holds the commit
     "investigation.submitted": ("journal", False, "research"),
     "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receiver (``data.agent``; ``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2)
@@ -171,7 +172,7 @@ MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); 
 # A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
 # word boundaries, which an id after "_", a letter or an escaped newline ("\\nH-000123") would defeat; only a capital before it
 # is excluded, so an alert id such as AL-000123 is not taken for an L- run.
-_HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB|HW)-[0-9]{6,}")
+HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB|HW)-[0-9]{6,}")
 
 Channel = Literal["slack", "email", "inbox"]
 
@@ -342,7 +343,7 @@ def event_class(event: Event) -> str | None:
     if (
         EVENTS.get(event.event, ("", False, None))[2] == "hidden"
         or bool(event.data.get("hidden"))
-        or _HIDDEN_ID.search(searched)
+        or HIDDEN_ID.search(searched)
     ):
         return "hidden"
     return EVENTS.get(event.event, ("", False, None))[2]

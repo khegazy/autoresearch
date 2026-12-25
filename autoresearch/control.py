@@ -115,6 +115,7 @@ HELD = ("security", "usage_dispute", "crash_loop")
 COMMANDS = {  # command -> the argument names it accepts
     "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
     "replace": {"agent"}, "reload": {"by"}, "away": {"state"}, "status": set(),
+    "void-review": {"review", "reason"},
 }  # fmt: skip
 _stuck_reader: rread.Child | None = None  # a killed usage reader that has not ended yet
 WIND_DOWN_TEXT = (
@@ -584,6 +585,9 @@ class Control:
         Why a checker must stop, ``limit_reached`` or ``budget_review``, or ``None`` (:meth:`~autoresearch.checkers.Checkers.over_limit`), :meth:`end_checkers`.
     checking : Callable[[str], bool]
         Whether a checker has an open assignment (one made and no record written yet): only such a checker is at work for the stall clock (:meth:`idle`).
+    void_review : Callable[[str, str], str], optional
+        Called with a review id and the owner's reason, under the lab's lock: voids the review (:meth:`~autoresearch.checkers.Checkers.void_review`, D-180).
+        Raises ``ValueError`` for a refusal. ``None``: a lab without code review refuses the command.
 
     Attributes
     ----------
@@ -609,8 +613,13 @@ class Control:
         evaluating: Callable[[str], bool] = lambda student: False,
         over_limit: Callable[[str], str | None] = lambda agent: None,
         checking: Callable[[str], bool] = lambda agent: True,
+        void_review: Callable[[str, str], str] | None = None,
     ) -> None:
-        self.over_limit, self.checking = over_limit, checking
+        self.over_limit, self.checking, self.void_review = (
+            over_limit,
+            checking,
+            void_review,
+        )
         self._ending: set[str] = set()  # checkers :meth:`end_checkers` is stopping now
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
@@ -729,6 +738,17 @@ class Control:
                 )
             if name == "replace" and agent is None:
                 raise ValueError("replace needs an agent")
+            if name == "void-review":
+                if self.void_review is None:
+                    raise ValueError("this lab has no code review")
+                if not all(isinstance(args.get(k), str) and args[k].strip() for k in ("review", "reason")):  # fmt: skip
+                    raise ValueError(
+                        "void-review needs a review id and a reason, both text"
+                    )
+                return {
+                    "ok": True,
+                    "reason": self.void_review(args["review"], args["reason"]),
+                }
             if name == "away":
                 raise ValueError("away mode is Phase 3 and is not built")
             if name == "reload":

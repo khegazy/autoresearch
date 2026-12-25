@@ -348,7 +348,7 @@ def leaks(rig, texts: dict[str, str]) -> list[tuple[str, str]]:
     ``planted_faults`` is one of the investigator's seven fixed questions (``checkers.ANSWER_KEYS``), about a fault a proposal would let through, not about a
     planted run; it is taken out before the label ``planted`` is searched for.
     """
-    return [(place, found) for place, text in texts.items() for found in (*(s for s in rig.secrets if s in text.replace("planted_faults", "")), *pings._HIDDEN_ID.findall(text), *filter(None, [console.typed_hidden_number(text, rig.forms)]))]  # fmt: skip
+    return [(place, found) for place, text in texts.items() for found in (*(s for s in rig.secrets if s in text.replace("planted_faults", "")), *pings.HIDDEN_ID.findall(text), *filter(None, [console.typed_hidden_number(text, rig.forms)]))]  # fmt: skip
 
 
 def acceptances(rig) -> set[str]:

@@ -122,6 +122,7 @@ COMMAND_NAMES = (
     "replace",
     "reload",
     "status",
+    "void-review",
 )  # the owner's commands (spec Section 7)
 PUBLIC_REPO = Path(__file__).resolve().parents[1]
 _SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
@@ -1045,6 +1046,7 @@ async def serve(
             in_flight=parts.flow.view.in_flight if parts.flow is not None else bool,
             **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating, "over_limit": parts.flow.view.checkers.over_limit, "checking": lambda agent: parts.flow.view.checkers.assignment(agent) is not None and parts.flow.view.checkers.written(agent) is None} if parts.flow is not None else {}),
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
+            **({"void_review": lambda review, reason: call_locked(loop, lock, partial(parts.flow.view.checkers.void_review, review, reason), RELOAD_WAIT_S)} if parts.flow is not None and parts.flow.view.checkers is not None else {}),
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
         await sockets_up(control_socket, [sockets / "control.sock"])
@@ -1672,7 +1674,7 @@ def restore_lab(private: Path, date: str, only: Sequence[str] = ()) -> dict[str,
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>``, ``self-check <private repo>`` and the owner's commands ``pause``, ``stop``, ``resume``, ``replace``, ``reload`` and ``status`` (spec Section 7, sent to the running lab manager), ``console-password`` and ``attach <private repo> postdoc``; ``serve`` is internal."""
+    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>``, ``self-check <private repo>`` and the owner's commands ``pause``, ``stop``, ``resume``, ``replace``, ``reload``, ``status`` and ``void-review <private repo> RV-id --reason`` (spec Section 7, sent to the running lab manager), ``console-password`` and ``attach <private repo> postdoc``; ``serve`` is internal."""
     parser = argparse.ArgumentParser(prog="autoresearch")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "serve"):
@@ -1722,6 +1724,10 @@ def main(argv: list[str] | None = None) -> None:
                 action="store_true",
                 help="also keep trials from being submitted",
             )
+    void = commands.add_parser("void-review", help="void a failed review that the lab failed, not the code (it stays in the notebook, marked; it blocks nothing and counts for nothing)")  # fmt: skip
+    void.add_argument("private", type=Path, help="the lab's private repository, <pa>/private/<lab>")  # fmt: skip
+    void.add_argument("review", help="a submitted, failed review, e.g. RV-0003")
+    void.add_argument("--reason", required=True, help="why the lab failed it; the author and the postdoc are told")  # fmt: skip
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -1766,7 +1772,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(subprocess.run([tmux, "-S", f"{record['sockets']}/tmux.sock", "attach", "-t", f"={lab_name(private.name, args.agent)}"], check=False).returncode)  # noqa: S603  # fmt: skip
     elif args.command in COMMAND_NAMES:
         try:
-            answer = send_command(private, args.command, {k: v for k, v in (("agent", getattr(args, "agent", None)), ("hold_queue", getattr(args, "hold_queue", None) or None)) if v is not None})  # fmt: skip
+            answer = send_command(private, args.command, {k: v for k, v in (("agent", getattr(args, "agent", None)), ("hold_queue", getattr(args, "hold_queue", None) or None), ("review", getattr(args, "review", None)), ("reason", getattr(args, "reason", None))) if v is not None})  # fmt: skip
         except (LockHeld, httpx.HTTPError) as error:
             sys.exit(f"autoresearch {args.command}: {error}")
         print(answer["reason"])

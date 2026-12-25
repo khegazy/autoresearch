@@ -42,7 +42,7 @@ from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
-from autoresearch.pings import _HIDDEN_ID, emit
+from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     IDENTITY,
@@ -139,7 +139,7 @@ def fenced(text: str) -> str:
     is replaced; the fence is one backtick longer than the longest run of backticks in it (at least three), so nothing in the text can close it
     (CommonMark 0.31.2, Sec. 4.5: a closing fence is at least as long as the opening one). Inside the block there is no link, image, mention, HTML or heading.
     """
-    text = _HIDDEN_ID.sub("[id]", show(text, "text"))
+    text = HIDDEN_ID.sub("[id]", show(text, "text"))
     fence = "`" * max(
         3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1
     )

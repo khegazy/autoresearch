@@ -69,7 +69,7 @@ def test_the_sweep_finds_the_hidden_values_of_the_owners_hidden_detail_page_with
     assert owner.login().status_code == 303
     page = owner.get("/hidden/C-P-001-01")
     assert page.status_code == 200
-    text = pings._HIDDEN_ID.sub("", page.text)
+    text = pings.HIDDEN_ID.sub("", page.text)
     cells = re.findall(
         r"<td>(-?[0-9][0-9.e+-]*)</td>", text
     )  # every score and statistic of the page
