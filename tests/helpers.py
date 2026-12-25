@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import gc
 import importlib.util
 import json
 import os
@@ -210,6 +211,33 @@ def child_subreaper(on: bool) -> None:
         36, int(on), 0, 0, 0
     ):  # 36: PR_SET_CHILD_SUBREAPER, linux/prctl.h
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER) failed")
+
+
+def reap_orphan_zombies() -> int:
+    """Reap the zombies among this process's children that no live ``subprocess.Popen`` owns; return how many were reaped.
+
+    A test worker is a child subreaper (``conftest.no_process_outlives_the_tests``), so an orphan that a test's program left
+    behind (a fake's ``git``, ``podman-hpc`` or ``serve`` child) is adopted by it and, once ended, stays a zombie until reaped
+    (``man 2 prctl``, ``PR_SET_CHILD_SUBREAPER``). Left until the worker ended, they reached thousands in a full run on a
+    shared login node (25 Dec 2026). A child that a live ``Popen`` still owns is left to it, which reaps it and reads its exit
+    status; a ``Popen`` collected later finds its child gone and records it as ended (``subprocess`` handles ``ChildProcessError``).
+    """
+    me, zombies = str(os.getpid()), set()
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            state, parent = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:2]
+        except OSError:  # it ended, or is another user's
+            continue
+        if state == "Z" and parent == me:
+            zombies.add(int(entry.name))
+    if not zombies:
+        return 0
+    owned = {p.pid for p in gc.get_objects() if issubclass(type(p), subprocess.Popen) and p.returncode is None}  # type(), not isinstance: isinstance reads __class__, which some modules (torch) answer with a warning  # fmt: skip
+    reaped = 0
+    for pid in zombies - owned:
+        with contextlib.suppress(ChildProcessError):
+            reaped += os.waitpid(pid, os.WNOHANG)[0] == pid
+    return reaped
 
 
 @contextlib.contextmanager
