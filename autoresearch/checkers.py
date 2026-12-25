@@ -454,7 +454,7 @@ class Checkers:
             The problem whose ``budget.review`` pays for the checker's trials.
         detail : dict, optional
             ``author`` (the agent whose work is checked; it is told when the record is submitted), and per role: a skeptic's
-            ``commit`` (its clone is at it); a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` (a list of review ids; the lab adds ``diff_lines``, ``requested_at`` and ``main_commit``, the newest of the owner's own commits that the range merges (``None`` if none; :func:`merged_main`), and, if there is one and it does not conflict with the base, ``diff_base``: D-179);
+            ``commit`` (its clone is at it); a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` (a list of review ids; the lab adds ``diff_lines``, ``requested_at`` and ``main_commit``, the newest of the owner's own commits that the range merges (``None`` if none), and, if there is one and it does not conflict with the base, ``diff_base``: D-179);
             an investigator's ``proposal`` and ``parameters``.
 
         Raises
