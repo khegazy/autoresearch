@@ -1688,7 +1688,7 @@ class Submission:
         # Gate 10: the job slot and the holds are evaluated now, so the answer shows what waits.
         self.promote()
         return {
-            "trials": [{"id": t, "state": self.state(t), "waiting_for": self.last[t]["waiting_for"]} for t in trials],
+            "trials": [{"id": t, "batch": self.runs[t].batch, "state": self.state(t), "waiting_for": self.last[t]["waiting_for"]} for t in trials],
             "reserved_node_hours": total / 1000,
         }  # fmt: skip
 

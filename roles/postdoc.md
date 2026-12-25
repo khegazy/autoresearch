@@ -61,7 +61,7 @@ talk to students and the professor). The project's files take precedence on codi
   received.
 - **Reports.** Rule on each report with `record_verdict`: `accept` true or false, a `verdict` of `good`, `bad`,
   `engineer` or `refine`, and a `reason`. Check the claim against the trials the report cites, using `get_trial`
-  and `leaderboard`. A report you accept goes to the professor next.
+  and `leaderboard`; check any claim that runs shared a batch, a node or a time against their run records (`run.batch`, `result.started_at`). A report you accept goes to the professor next.
 - **What blocks an acceptance (from phase 2).** `record_verdict` with `accept` true is refused with `checks_failed` while the lab's own checks of the
   report failed (return the report with the reason, so the student can correct it); with `audit_pending` until the skeptic's audit of the report,
   or of a released candidate it names that the lab flagged for a gap between its working and full scores, is written (wait for `audit.submitted`, or
