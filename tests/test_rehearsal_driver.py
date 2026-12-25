@@ -3199,7 +3199,7 @@ def test_a_planter_replaced_inside_an_item_is_continued_by_a_successor_that_runs
     rr.folder_of(ctx, new).mkdir(parents=True)
     capsys.readouterr()
     live.main("live-check")
-    assert f"handed to {new}: go_OV" in capsys.readouterr().out
+    assert f"released in {new}: go_OV" in capsys.readouterr().out
     assert (
         gos(ctx, new) == ["go_F1", "go_OV"]
     )  # OV copied (not held again), F1 released: OV is done in the predecessor's journal
@@ -3214,7 +3214,7 @@ def test_a_planter_replaced_inside_an_item_is_continued_by_a_successor_that_runs
     live.main("live-check")
     out = capsys.readouterr().out
     assert (
-        "handed" not in out
+        "released in" not in out
         and gos(ctx, new) == ["go_F1", "go_F2", "go_OV"]
         and gos(ctx, old) == ["go_OV"]
     )
@@ -3232,28 +3232,31 @@ def test_a_planter_replaced_inside_an_item_is_continued_by_a_successor_that_runs
     )
 
 
-def test_a_second_replacement_reads_every_generation_and_is_handed_each_go_file_once(
+def test_a_second_replacement_reads_every_generation_and_is_released_each_item_once_with_the_drivers_own_text(
     live, capsys
 ):
     rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
     first, second, third = (f"{slot}-g{n}" for n in (1, 2, 3))
     live.main("live-prepare")
     rig.journal(first, "a", problem="P-1")
-    rr.tell(ctx, first, "go_A", "go\n")
     rr.tell(
-        ctx, first, "go_A.tmp.1.2", "half"
-    )  # a leftover of a crashed write is not a go file
-    rr.tell(ctx, first, "go_bad name", "x")  # nor is a name with a space
+        ctx, first, "go_OV", "what the agent wrote\n"
+    )  # never copied: the driver writes its own text
+    rr.tell(
+        ctx, first, "go_OV.tmp.1.2", "half"
+    )  # a leftover of a crashed write is no item
+    rr.tell(ctx, first, "go_F9", "go\n")  # a name that is not an item of the scenario
     rig.agent_record(first, state="replaced")
     rig.agent_record(second)
-    rr.tell(ctx, second, "go_B", "go\n")
+    rr.tell(ctx, second, "go_F1", "go\n")
     rig.journal(second, "b", problem="P-2")
     rig.agent_record(second, state="replaced")
     rig.agent_record(third)
     rr.folder_of(ctx, third).mkdir(parents=True)
     capsys.readouterr()
     live.main("live-check")
-    assert gos(ctx, third) == ["go_A", "go_B"]
+    assert gos(ctx, third) == ["go_F1", "go_OV"]
+    assert (rr.folder_of(ctx, third) / "go_OV").read_text() == "go\n"
     assert [e["step"] for e in rr.journal(ctx, third)] == ["a", "b"] and rr.scope(
         ctx, third
     ) == {"problem": "P-2"}  # oldest first, the newest value last
@@ -3268,10 +3271,10 @@ def test_a_second_replacement_reads_every_generation_and_is_handed_each_go_file_
     assert rr.slot_of("student3-g12") == "student3"
     capsys.readouterr()
     live.main("live-check")
-    assert "handed" not in capsys.readouterr().out
+    assert "released in" not in capsys.readouterr().out
 
 
-def test_the_driver_refuses_a_symbolic_link_in_an_agents_rehearsal_folder(
+def test_the_driver_refuses_a_link_or_a_pipe_in_an_agents_rehearsal_folder(
     live, tmp_path
 ):
     rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
@@ -3282,29 +3285,41 @@ def test_the_driver_refuses_a_symbolic_link_in_an_agents_rehearsal_folder(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.write_text('{"step": "x", "state": "done"}\n')
     rr.folder_of(ctx, second).mkdir(parents=True)
-    (rr.folder_of(ctx, second) / rr.STEPS).symlink_to(elsewhere)  # read: the journal
+    old, new = rr.folder_of(ctx, first), rr.folder_of(ctx, second)
+    (new / rr.STEPS).symlink_to(elsewhere)  # read: the journal
     with pytest.raises(rr.StageError, match="symbolic link"):
         rr.journal(ctx, second)
-    (rr.folder_of(ctx, second) / rr.STEPS).unlink()
-    rr.tell(ctx, first, "go_A", "go\n")
-    (rr.folder_of(ctx, first) / "go_B").symlink_to(elsewhere)  # read: a go file to copy
+    (new / rr.STEPS).unlink()
+    rr.tell(ctx, first, "go_OV", "go\n")
+    (old / "go_F1").symlink_to(elsewhere)  # read: a go file of a predecessor
     with pytest.raises(rr.StageError, match="symbolic link"):
         rr.hand_over(ctx)
-    (rr.folder_of(ctx, first) / "go_B").unlink()
-    (rr.folder_of(ctx, second) / "go_A").unlink()  # copied before the link was met
-    (rr.folder_of(ctx, second) / "go_A").symlink_to(
-        elsewhere
-    )  # write: where a go file would be put
+    (old / "go_F1").unlink()
+    (new / "go_OV").unlink(missing_ok=True)  # released before the link was met
+    (new / "go_OV").symlink_to(elsewhere)  # write: where a go file would be put
     with pytest.raises(rr.StageError, match="symbolic link"):
         rr.hand_over(ctx)
-    (rr.folder_of(ctx, second) / "go_A").unlink()
-    folder = rr.folder_of(ctx, second)
-    moved = folder.with_name("moved")
-    folder.rename(moved)
-    folder.symlink_to(moved, target_is_directory=True)  # the folder itself
     with pytest.raises(rr.StageError, match="symbolic link"):
+        rr.release(ctx, second, "OV")  # a link met at the moment of writing, not before
+    (new / "go_OV").unlink()
+    os.mkfifo(old / "go_F2")  # a pipe would block a read
+    with pytest.raises(rr.StageError, match="not a regular file"):
         rr.hand_over(ctx)
-    assert elsewhere.read_text() == '{"step": "x", "state": "done"}\n'
+    (old / "go_F2").unlink()
+    moved = new.with_name("moved")
+    new.rename(moved)
+    new.symlink_to(moved, target_is_directory=True)  # the folder itself
+    for call in (
+        lambda: rr.hand_over(ctx),
+        lambda: rr.journal(ctx, second),
+        lambda: rr.release(ctx, second, "OV"),
+    ):
+        with pytest.raises(rr.StageError, match="symbolic link"):
+            call()
+    assert (
+        elsewhere.read_text() == '{"step": "x", "state": "done"}\n'
+        and not (moved / "go_F1").exists()
+    )
 
 
 def test_live_rebuild_role_rebuilds_only_the_role_file_and_leaves_the_baseline_and_items(
