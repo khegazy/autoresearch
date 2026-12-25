@@ -547,6 +547,17 @@ def test_a_follow_up_shows_under_its_question_and_the_question_waits_again(rig):
         "Take the second one." not in page
     )  # the professor's own words are not repeated to him
     assert all(method == "GET" and query.get("peek") == "1" for method, _, query in rig.lab.thread_calls)  # fmt: skip
+    window = [
+        {"id": 60, "from_agent": "api-postdoc", "text": "An older follow-up.", "created_at": "t60"},
+        {"id": 61, "from_agent": "api-postdoc", "text": "The newest follow-up.", "created_at": "t61"},
+    ]  # fmt: skip  # past ``THREAD_MESSAGES`` the server's window no longer starts with the question: its first message is a follow-up too
+    serve_threads(
+        rig.lab,
+        {101: {"title": "question", "members": ["api-postdoc"], "messages": window}},
+    )
+    rig.control.sessions.api = rig.lab.thread_client
+    page = rig.get("/needs").text
+    assert page.count("Follow-up of") == 2 and page.index("An older follow-up.") < page.index("The newest follow-up.")  # fmt: skip
 
 
 def test_a_message_to_the_postdoc_opens_the_thread_once_and_keeps_its_id(rig):

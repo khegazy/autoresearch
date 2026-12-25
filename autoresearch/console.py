@@ -133,7 +133,7 @@ from autoresearch.records import (
 )
 from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
-from autoresearch.sessions import CHECKER_ROLES, role_of, run_tmux
+from autoresearch.sessions import CHECKER_ROLES, ResumeRecordError, role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
 from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Settings, Wandb
 from autoresearch.trial import write_durable
@@ -861,18 +861,17 @@ class Console:
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
-                # the postdoc's later messages in the question's thread, newest last (the first message is ``q.text``; ``ask_professor`` follows up there)
-                later = (
-                    reads.get("threads", {})
-                    .get(int(q.thread_id or 0), {})
-                    .get("messages", [])[1:]
-                )
-                asker = (
-                    self.control.sessions.read_record(q.originator).lab_api_agent_id
-                    if later
-                    else None
-                )
-                follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{by(q.originator, m.get('text', ''))}" for m in later if isinstance(m, dict) and m.get("from_agent") == asker)  # fmt: skip
+                # the postdoc's later messages in the question's thread, newest last (``ask_professor`` follows up there). The question itself is
+                # left out by its text, not its place: the server returns the newest ``THREAD_MESSAGES``, so past that the first is not the question.
+                later = [m for m in reads.get("threads", {}).get(int(q.thread_id or 0), {}).get("messages", []) if isinstance(m, dict) and m.get("text") != q.text]  # fmt: skip
+                try:
+                    asker = self.control.sessions.read_record(q.originator).lab_api_agent_id if later else None  # fmt: skip
+                except (
+                    ResumeRecordError,
+                    ValueError,
+                ):  # no resume record of the asker: the page still shows the question, without follow-ups
+                    asker = None
+                follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{by(q.originator, m.get('text', ''))}" for m in later if m.get("from_agent") == asker)  # fmt: skip
                 out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
             for a in needs["alerts"]:
