@@ -1358,16 +1358,17 @@ async def serve_unix(
     Raises
     ------
     ValueError
-        If ``path`` is longer than a Unix socket path may be.
+        If ``path`` is longer than a Unix socket path may be, or its name ends in ``~``.
     """
     if len(os.fsencode(path)) > _SUN_PATH_BYTES:
         raise ValueError(f"{path} is longer than {_SUN_PATH_BYTES} bytes")
     if path.is_socket():
         path.unlink()
-    building = path.with_name(
-        path.name[:-1] + "~"
-    )  # unique per path, same length (the limit above)
-    building.unlink(missing_ok=True)  # left by a crash
+    building = path.with_name(path.name[:-1] + "~")  # same length (the limit above)
+    if building == path:
+        raise ValueError(f"{path} ends in '~', the mark of a socket being set up")
+    if building.is_socket():
+        building.unlink()  # left by a crash; anything else there is not ours
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server = _Server(uvicorn.Config(
         app, http=_Connection, ws_max_size=WS_FRAME_BYTES, lifespan="off", access_log=False,

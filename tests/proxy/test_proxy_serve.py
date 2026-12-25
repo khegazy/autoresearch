@@ -683,7 +683,11 @@ def test_serve_unix_shows_its_socket_only_once_it_listens_with_mode_0600(monkeyp
 
     async def run():
         task = asyncio.create_task(serve_unix(app, path))
+        deadline = time.monotonic() + 30  # a bound: a regression must fail, not hang
         while not path.is_socket():
+            if task.done():
+                task.result()  # raises the server's error
+            assert time.monotonic() < deadline, "serve_unix never showed its socket"
             await asyncio.sleep(0)
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         with socket.socket(socket.AF_UNIX) as client:
@@ -700,3 +704,24 @@ def test_serve_unix_shows_its_socket_only_once_it_listens_with_mode_0600(monkeyp
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     assert seen[0] is False
+
+
+def test_serve_unix_refuses_a_name_ending_in_its_mark_and_keeps_a_file_at_its_building_name():
+    """D-187: the socket is set up at ``<name minus its last character>~``; a name that is its own building name could never be linked,
+    and a file at the building name that is not a socket is not ours to remove (only a socket left by a crash is)."""
+    folder = socket_folder()
+
+    async def app(scope, receive, send):
+        pass
+
+    try:
+        with pytest.raises(ValueError, match="ends in"):
+            asyncio.run(serve_unix(app, folder / "s.soc~"))
+        (folder / "s.soc~").write_text("not ours")
+        with pytest.raises(OSError):  # bind finds the name taken
+            asyncio.run(serve_unix(app, folder / "s.sock"))
+        assert (folder / "s.soc~").read_text() == "not ours" and not (
+            folder / "s.sock"
+        ).exists()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
