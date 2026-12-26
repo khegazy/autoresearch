@@ -569,6 +569,8 @@ must overlap (added after review) leaves every figure at 0.4 and above unchanged
 0.29 to 0.32. The labels and the script are kept outside the
 repository, because the notes are the owner's private research; no note text is in the repository.
 
+**Measured again for D-204** (26 Dec 2026). The word forms are now normalised for British "-isation"/"-ise". A first design also cut "-ing" and let "the same approach" need only `method_family` and `component_changed`; on the same 46 notes that gained almost nothing (same-approach precision 0.33 to 0.34, recall 0.35 to 0.37) and cost false matches ("weighting" with "weight", "training" with every `train.py`, "encoding" cut to "encod"), so both were dropped. Word overlap stays a weak test of "the same approach": about two of three true duplicates are still not called the same (recall 0.35). The students' own reading carries the rest: `post_intent` lists, for each other problem, the intents and approaches that other students have active on it (`active`), and a student whose work is the same experiment as one of them opens an overlap request (a role duty).
+
 ## Key findings (Phase 2)
 
 From `lab.phase: 2` a result that other students should not miss can be pushed to all of them at once, without waiting for a report

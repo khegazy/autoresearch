@@ -510,16 +510,17 @@ class Messenger:
 
 
 def words(text: str) -> frozenset[str]:
-    """Return the significant words of ``text``: lower case, letters and digits, no stop word or one-letter word, a plural "s" cut off."""
+    """Return the significant words of ``text``: lower case, letters and digits, no stop word or one-letter word, a plural "s" cut off, British "-isation" and "-ise" spelled "-ization" and "-ize" (D-204)."""
     found = (
         w
         for w in re.findall(r"[a-z0-9]+", text.lower())
         if len(w) > 1 and w not in STOP_WORDS
     )
-    return frozenset(
+    plural = (
         w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
         for w in found
     )
+    return frozenset(re.sub(r"is(ation|e)$", r"iz\1", w) for w in plural)
 
 
 def overlap(a: str, b: str) -> float:
@@ -1068,6 +1069,12 @@ class FlowTools:
             and (any_tags or {r.problem, *r.tags.problems} & problems or similar(r.tags.components, "component_changed") or similar(r.tags.method_families, "method_family"))
         ]  # fmt: skip
 
+    def active_work(
+        self, board: list[dict[str, Any]], problem: str, me: str
+    ) -> list[dict[str, str]]:
+        """Return the intents and approaches that other agents have active on ``problem`` (:meth:`board`'s flag), as ``{id, owner, text}`` (the text cut to 240 characters, the length of an intent's fields), at most :data:`MATCH_LIMIT`, so that a student can judge whether its own work repeats one (D-204)."""
+        return [{"id": i["id"], "owner": i["owner"], "text": self.inert(i["text"])[:240]} for i in board if i["problem"] == problem and i["kind"] in ("intent", "approach") and i["active"] and i["owner"] != me][:MATCH_LIMIT]  # fmt: skip
+
     def post_intent(self, agent: Agent, a: PostIntent) -> dict[str, Any]:
         """State what you will try next, in one line, before the approach note; the lab runs the pre-flight and returns its matches and the other open problems, each to be answered with ``answer_preflight``.
 
@@ -1102,13 +1109,13 @@ class FlowTools:
             raise Refusal("gate_summary_ack", f"the completion summaries {where} match your tags and you have not acknowledged them: read each, call acknowledge_summary (affects_me or no_effect), then post the intent again")  # fmt: skip
         matches = self.find_matches(self.query_of(record), me)
         write_record(sub.notebook, record.model_copy(update={"preflight_run_at": utc_now(), "preflight_matches": [{k: m[k] for k in ("id", "kind", "score")} for m in matches]}))  # fmt: skip
-        other = []
+        other, board = [], self.board()
         for p in list_records(sub.notebook, Problem):
             if p.id != problem.id:
                 best = next((r for r in self.trials.ranked(p.id) if r["status"] == "accepted"), None)  # as ``LabView.problem_view``: only what an agent may see  # fmt: skip
                 blocked = [r.id for r in list_records(sub.notebook, Request) if r.problem == p.id and r.reason == "blocked" and r.status in ("open", "held")]  # fmt: skip
-                other.append({"problem": p.id, "question": show(p.question, "text"), "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]}, "blocked": blocked})  # fmt: skip
-        return {"intent": record.id, "matches": matches, "other_problems": other}
+                other.append({"problem": p.id, "question": show(p.question, "text"), "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]}, "blocked": blocked, "active": self.active_work(board, p.id, me)})  # fmt: skip
+        return {"intent": record.id, "matches": matches, "active": self.active_work(board, problem.id, me), "other_problems": other}  # fmt: skip
 
     def answer_preflight(self, agent: Agent, a: AnswerPreflight) -> dict[str, Any]:
         """Answer every match and every other open problem of your intent's pre-flight (``use``, ``extend``, ``disagree`` or ``unrelated`` for a match; ``addresses``, ``informs`` or ``unrelated`` for a problem), each with a reason, once (the call is needed even when there is nothing to answer: it ends the pre-flight, ``preflight_answered_at``).
@@ -1184,8 +1191,8 @@ class FlowTools:
             now, given = board.get(m["id"]), intent.preflight_answers.get(m["id"])
             shown = self.describe(now, m["score"], self.compare(query, now)[1]) if now else {"id": m["id"], "kind": m["kind"], "text": "no longer on the board"}  # fmt: skip
             matches.append({**shown, "answer": given and {"answer": given.answer, "reason": self.inert(given.reason)}})  # fmt: skip
-        problems = {p: {"answer": v.answer, "reason": self.inert(v.reason)} for p, v in intent.other_problems.items()}  # fmt: skip
-        return {"intent": intent.id, "matches": matches, "other_problems": problems}
+        problems = {p: {"answer": v.answer, "reason": self.inert(v.reason), "active": self.active_work(list(board.values()), p, intent.author)} for p, v in intent.other_problems.items()}  # fmt: skip
+        return {"intent": intent.id, "matches": matches, "active": self.active_work(list(board.values()), intent.problem, intent.author), "other_problems": problems}  # fmt: skip
 
     def acknowledge_summary(
         self, agent: Agent, a: AcknowledgeSummary
