@@ -1202,7 +1202,7 @@ class Checkers:
         elif isinstance(target, Report):
             kind, trials, problem, author = "report", [*target.trial_ids, *target.candidates], target.problem, target.originator  # fmt: skip
             branch = sub.find(Approach, target.approach)[0].branch
-            ref = lab_git(sub.root / "project", "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")  # any git error propagates: the next step tries again  # fmt: skip
+            ref = lab_git(sub.root / "mirror.git", "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")  # where a trial publishes the branch (git_fetch.fetch_commit, step 3; ``project/`` keeps no approach branch, and a stale one there sent the live lab's skeptics to old code, D-212); any git error propagates: the next step tries again  # fmt: skip
             if ref:
                 commit = ref
             elif trials or (commit := sub.find(Problem, target.problem)[0].baseline_commit) is None:  # no branch, and the report names trials the skeptic could not match to code, or the problem has no baseline  # fmt: skip

@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -51,6 +53,9 @@ CODES = frozenset({
     "checks_failed", "audit_pending", "github_unavailable",
 })  # fmt: skip
 TOOLS_PATH = "/lab/v1/tools"
+# The markup of a model's own tool call: in an argument, it means the model ran several arguments into one (the live
+# test lab's AU-034 and AU-035 of 26 Dec 2026 held their re-derived cells and body inside ``config_check``) (D-212).
+TOOL_CALL_TEXT = re.compile(r"</?parameter[ >]|</?invoke[ >]|</?antml:")
 
 
 class Refusal(Exception):  # noqa: N818
@@ -217,6 +222,8 @@ def make_handler(
                 raise Refusal("role", f"{name} is not a tool of the role {agent.role}")
             if tool.phase > phase:
                 raise Refusal("not_offered", f"{name} belongs to phase {tool.phase}; the lab is in phase {phase}")  # fmt: skip
+            if merged := [k for k, v in body.items() if TOOL_CALL_TEXT.search(json.dumps(v))] if isinstance(body, dict) else []:  # fmt: skip
+                raise Refusal("invalid", f"{', '.join(merged)} holds tool-call markup (<parameter ...>): your call ran several arguments into one; send each argument as its own field (D-212)")  # fmt: skip
             try:
                 arguments = tool.model.model_validate({} if body is None else body)
             except ValidationError as error:  # the first three errors and the argument names, so a wrong name is fixed at once (D-195)
