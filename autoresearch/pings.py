@@ -170,6 +170,7 @@ SECRET_URL = re.compile(
 )  # a URL that is a secret (the Slack webhook, the heartbeat address): https, or loopback http for a test's local server
 GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
 GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
+POLICY_REPEAT_SECONDS = 60  # an identical wrong-argument refusal (rule ``invalid``) this soon after a counted one is not counted again (D-198)
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
 MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); the rest go in the next window
 # A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
@@ -366,6 +367,11 @@ class RefusalMonitor:
     them from one agent within an hour pause that agent (``agent.paused``, cause
     ``security``). Policy refusals are counted per agent; past
     ``pings.policy_refusals_per_hour`` in an hour, ``agent.policy_refusals`` is raised. A
+    lab tool's wrong-argument refusal (rule ``invalid``) with the same agent and detail as one
+    already counted in the last ``POLICY_REPEAT_SECONDS`` is not counted again (a batch of
+    identical calls is one mistake, D-198). Every other refusal counts: the boundary rules
+    (``bad_path``, ``route``, ``role``, ...) carry fixed text, so a repeat rule would hide
+    distinct probes behind one key. A
     window is emptied when it fires, so an agent the owner resumes needs a fresh set of
     refusals to be paused again.
 
@@ -395,6 +401,9 @@ class RefusalMonitor:
             clock,
         )
         self._windows: dict[tuple[str, bool], deque[float]] = {}
+        self._counted: dict[
+            str, dict[str, float]
+        ] = {}  # per agent: the ``invalid`` details counted in the last POLICY_REPEAT_SECONDS, oldest first
         self._lock = threading.Lock()  # the proxy calls from worker threads
 
     def __call__(self, agent: str, rule: str, detail: str) -> None:
@@ -405,6 +414,18 @@ class RefusalMonitor:
         """
         with self._lock:
             now, attack = self._clock(), rule in ATTACK_RULES
+            if rule == "invalid":
+                counted = self._counted.setdefault(agent, {})
+                while (
+                    counted
+                    and next(iter(counted.values())) <= now - POLICY_REPEAT_SECONDS
+                ):
+                    del counted[
+                        next(iter(counted))
+                    ]  # insertion order is time order: trim from the oldest
+                if detail in counted:
+                    return
+                counted[detail] = now
             window = self._windows.setdefault((agent, attack), deque())
             window.append(now)
             while window and window[0] <= now - 3600:
