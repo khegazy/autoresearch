@@ -3811,13 +3811,37 @@ def test_live_check_fails_when_the_hand_over_cannot_write_and_still_prints_its_r
         live.main("live-check")
     out = capsys.readouterr().out
     assert (
-        "FAIL    hand over to the planter: PermissionError copying the go files" in out
+        "FAIL    hand over to the planter: PermissionError in the hand-over (lock or go files)"
+        in out
     )
     assert str(lock) not in out and "F1 (a)" in out and "programs and agents" in out
     lock.chmod(
         0o600
     )  # a lasting error is a FAIL at every heartbeat; mended, the next one passes
     assert "hand over to the planter" not in look(live, capsys) and (rr.folder_of(ctx, new) / "go_OV").exists()  # fmt: skip
+
+
+def test_live_check_fails_when_the_next_go_file_cannot_be_written(
+    live, capsys, monkeypatch
+):
+    """D-197 review: the release path writes go files too; a lasting write error there is a FAIL, never a PENDING at every heartbeat."""
+    live.main("live-prepare")
+    rr.folder_of(live.ctx, live.ctx.planter).mkdir(parents=True, exist_ok=True)
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("a path that is never printed")
+
+    monkeypatch.setattr(rr, "go_ready", lambda ctx, items, n: True)
+    monkeypatch.setattr(rr, "tell", refuse)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        live.main("live-check")
+    out = capsys.readouterr().out
+    assert (
+        "FAIL    go_" in out
+        and "PermissionError writing the go file" in out
+        and "never printed" not in out
+    )
 
 
 def test_check_failed_skips_a_plain_file_among_the_agents_and_still_looks_at_a_link(

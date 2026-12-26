@@ -7,7 +7,7 @@ a port. It takes its settings from the environment (private_app.py:38-44, :64).
 
 The same server also takes the one DELETE that ``Sessions.deregister`` sends (D-192): with
 ``keep_worktree=false&keep_branch=false`` it removes the agent's worktree and ``agent_init_<id>`` branch and nothing else
-(routes/agents.py:458-490, agents.py:526-556 at 3641d23).
+(routes/agents.py:456-488, agents.py:526-558 at 3641d23).
 
 The check for network sockets reads ``/proc/<pid>/net/{tcp,tcp6,udp,udp6}``, which
 lists every socket of the network namespace, and keeps the rows whose inode is one of
