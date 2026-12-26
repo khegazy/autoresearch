@@ -38,7 +38,9 @@ own home, which survives its container. It holds one line when a step that chang
 ends, with the variables it saved; the lab's own state decides every wait. A state-changing step that began and
 did not end is not repeated: its effect is unknown, so the agent fails. The exception (D-209) is a tool step that expects a refusal
 (``expect`` has ``ok`` false): it journals ``begun`` before each call and ``refused`` after each refused answer, and a restart that finds
-``refused`` last repeats it, since every call so far changed nothing; ``begun`` last (killed inside a call) still fails. A mismatch writes ``~/.rehearsal/FAILED``
+``refused`` last repeats it, because repeating a refused call is idempotent: it starts at most the one pending review (``Checkers.review_of``,
+``Pulls.open_pull_request``), and an owed gate answered once is not owed again (``acknowledge_summary``, ``respond_key_finding``). ``begun`` last
+(killed inside a call, which may have been accepted) still fails; ``deadline_s`` counts from the step's first ``begun`` line. A mismatch writes ``~/.rehearsal/FAILED``
 (:data:`FAILED`), exits 1 and prints nothing (the step is named in that file; an ``agent.died`` event carries the pane's last text, which must not say what the program is); a program that finds ``FAILED`` at its start only sleeps, so a
 revived container cannot run past a failure or loop through the watchdog's crash-loop stop.
 
@@ -48,6 +50,7 @@ usage request (:data:`USAGE_REQUEST`, the ``rate_limits`` object of Claude Code'
 once and renames ``.done``) and the go signal of student2 (:data:`GO`, read with ``"under": "folder"``).
 """
 
+import calendar
 import functools
 import html
 import http.client
@@ -240,7 +243,7 @@ def say(ctx: Context, text: str) -> None:
 
 
 def journal(ctx: Context, step: str, state: str, saved: dict | None = None) -> None:
-    """Append a line to ``steps.jsonl``: ``state`` is ``begun``, ``done`` or ``skipped``."""
+    """Append a line to ``steps.jsonl``: ``state`` is ``begun``, ``refused`` (a call of a step that expects a refusal was refused), ``done`` or ``skipped``."""
     entry = {
         "step": step,
         "state": state,
@@ -349,18 +352,24 @@ def mismatch(answer: dict, expect: dict) -> str | None:
 
 
 def lab_call(
-    ctx: Context, method: str, path: str, body: dict | None = None, patient: bool = True
+    ctx: Context,
+    method: str,
+    path: str,
+    body: dict | None = None,
+    patient: bool = True,
+    retry_on: tuple[type[OSError], ...] = (),
 ) -> dict:
     """Return the lab's answer; a read that cannot reach the lab (``serve`` restarting) is tried again for :data:`PATIENCE_S`.
 
-    A call that changes state is never repeated (``patient=False``): it may have been done.
+    A call that changes state is never repeated (``patient=False``): it may have been done. Only an error of a type in ``retry_on`` is tried
+    again for such a call: the caller names the errors that prove the request never left (a refused or missing connection, D-209).
     """
     deadline = ctx.now() + PATIENCE_S
     while True:
         try:
             return ctx.request(method, path, body)
         except (OSError, http.client.HTTPException, RuntimeError) as error:
-            if not patient or ctx.now() > deadline:
+            if not (patient or isinstance(error, retry_on)) or ctx.now() > deadline:
                 raise
             say(ctx, f"the lab is not reachable ({error}); trying again")
             ctx.sleep(RETRY_S)
@@ -470,13 +479,13 @@ def console(ctx: Context, step: dict) -> dict:
     return answer
 
 
-def act(ctx: Context, step: dict) -> dict:
-    """Do the step's action once and return its answer (the module docstring lists the actions)."""
+def act(ctx: Context, step: dict, retry_on: tuple[type[OSError], ...] = ()) -> dict:
+    """Do the step's action once and return its answer (the module docstring lists the actions); ``retry_on`` is as in :func:`lab_call`."""
     if "tool" in step:
         args = json.loads(
             json.dumps(step.get("args", {}))
         )  # a copy: the owed answers below are added to it, never to the scenario
-        call = lambda: lab_call(ctx, "POST", f"/lab/v1/tools/{step['tool']}", args, patient=step["tool"] in READS)  # noqa: E731  # fmt: skip
+        call = lambda: lab_call(ctx, "POST", f"/lab/v1/tools/{step['tool']}", args, patient=step["tool"] in READS, retry_on=retry_on)  # noqa: E731  # fmt: skip
         answer = call()
         # What the lab says is owed depends on the live notebook (the tags of the refused call, the findings pushed meanwhile, the
         # matches of a pre-flight), so no scenario can list it in advance: answer it as a student would and call again, at most
@@ -582,13 +591,16 @@ def act(ctx: Context, step: dict) -> dict:
     return ctx.scope
 
 
-def run_step(ctx: Context, step: dict, begun: dict[str, str]) -> None:
+def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
     """Run one step: skip it if its ``when`` fails, do it (once, or repeated until ``expect`` holds), save its variables, journal it.
 
-    ``begun`` maps each step an earlier run left unfinished to its last journal state. A state-changing step that began is not repeated (D-209
-    excepted): the agent fails. A tool step that expects a refusal (``expect`` has ``ok`` false) writes ``begun`` before every call and
-    ``refused`` after every refused answer (an accepted answer fails the step at once), and may be repeated when its last state is ``refused``: no call was in flight, every earlier call was
-    refused, so nothing changed. A kill during a call leaves ``begun`` as the last line, and that call may have been accepted: it fails as before.
+    ``begun`` maps each step an earlier run left unfinished to its journal lines (``begun`` or ``refused``). A state-changing step that began is
+    not repeated (D-209 excepted): the agent fails. A tool step that expects a refusal (``expect`` has ``ok`` false) writes ``begun`` before every
+    call and ``refused`` after every refused answer (an accepted answer fails the step at once), and is repeated when its last line is ``refused``:
+    repeating a refused call is idempotent, because it starts at most the one pending review (``Checkers.review_of``, ``Pulls.open_pull_request``)
+    and an owed gate (``gate_summary_ack``, ``gate_key_finding``) answered once is not owed again. A kill inside a call leaves ``begun`` last, and
+    that call may have been accepted: it fails as before. Such a call is also tried again when the connection was refused or its socket is missing
+    (``serve`` restarting under agents that keep running): the request never left. ``deadline_s`` counts from the step's first ``begun`` line.
     """
     if not all(holds(lookup(ctx.scope, k), v) for k, v in step.get("when", {}).items()):
         journal(ctx, step["name"], "skipped")
@@ -600,11 +612,11 @@ def run_step(ctx: Context, step: dict, begun: dict[str, str]) -> None:
     changes = ("tool" in step and step["tool"] not in READS) or any(
         k in step for k in ("git", "write", "relay", "stop", "post")
     )
-    refusal = "tool" in step and step.get("expect", {}).get("ok") is False
+    refusal = changes and "tool" in step and step.get("expect", {}).get("ok") is False  # fmt: skip
     if (
         changes
         and step["name"] in begun
-        and not (refusal and begun[step["name"]] == "refused")
+        and not (refusal and begun[step["name"]][-1]["state"] == "refused")
     ):
         fail(
             ctx,
@@ -622,11 +634,17 @@ def run_step(ctx: Context, step: dict, begun: dict[str, str]) -> None:
         }
         if "delay_s" in one:
             ctx.sleep(one["delay_s"])
-        started = ctx.now()
+        started = (  # the first attempt's time, so that a restart does not restart the deadline
+            calendar.timegm(
+                time.strptime(begun[step["name"]][0]["at"], "%Y-%m-%dT%H:%M:%SZ")
+            )
+            if step["name"] in begun
+            else ctx.now()
+        )
         while True:
             if refusal:
                 journal(ctx, step["name"], "begun")
-            answer = act(ctx, one)
+            answer = act(ctx, one, (ConnectionRefusedError, FileNotFoundError) if refusal else ())  # fmt: skip
             problem = mismatch(answer, expect)
             if (
                 refusal and answer.get("ok") is not False
@@ -667,10 +685,12 @@ def main(ctx: Context, steps: list[dict]) -> None:
         except ValueError:  # a line cut off by a kill
             continue
     done = {e["step"] for e in entries if e["state"] in ("done", "skipped")}
-    begun = {
-        e["step"]: e["state"] for e in entries if e["state"] in ("begun", "refused")
-    }  # the last state of each step
-    begun = {k: v for k, v in begun.items() if k not in done}
+    begun: dict[
+        str, list[dict]
+    ] = {}  # each unfinished step's ``begun`` and ``refused`` lines
+    for e in entries:
+        if e["state"] in ("begun", "refused") and e["step"] not in done:
+            begun.setdefault(e["step"], []).append(e)
     for entry in entries:
         ctx.scope.update(entry.get("saved", {}))
     if (ctx.folder / FAILED).exists():

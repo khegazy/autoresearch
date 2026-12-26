@@ -449,15 +449,18 @@ POLL = [
 def test_a_polling_step_that_expects_a_refusal_is_repeated_after_a_restart_when_every_call_so_far_was_refused(
     tmp_path,
 ):
-    """D-209: killed while sleeping between two refused calls, nothing can have changed: the restart polls on and finishes."""
+    """D-209: killed while sleeping between two refused calls, nothing can have changed: the restart polls on, and the step ends when the review fails."""
     ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
     with pytest.raises(Killed):
         agent.main(ctx, POLL)  # refused, then killed in the sleep
-    ctx, log2 = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+    ctx, log2 = fake_context(tmp_path, {**QUIET, "open_pull_request": {"ok": False, "code": "review_failed"}}, kill_on_sleep=False)  # fmt: skip
+    ctx.sleep = lambda _s: (_ for _ in ()).throw(Killed)  # parked: killed
     with pytest.raises(Killed):
-        agent.main(ctx, POLL)  # polls again, killed again
+        agent.main(ctx, POLL)
     assert not (tmp_path / "home" / "FAILED").exists()
     assert [n for n, _ in log2].count("open_pull_request") == 1
+    states = [json.loads(line) for line in (tmp_path / "home" / "steps.jsonl").read_text().splitlines()]  # fmt: skip
+    assert [e["state"] for e in states if e["step"] == "p"][-1] == "done"
 
 
 def test_a_polling_step_that_expects_a_refusal_fails_after_a_restart_if_it_was_killed_inside_a_call(
@@ -486,6 +489,89 @@ def test_a_polling_step_that_expects_a_refusal_fails_at_once_when_the_lab_accept
         "accepted a call" in (tmp_path / "home" / "FAILED").read_text()
         and [n for n, _ in log].count("open_pull_request") == 1
     )
+
+
+def test_a_polling_refusal_step_survives_a_serve_restart_that_refuses_the_connection(
+    tmp_path,
+):
+    """A deploy stops serve (and its proxy) while the agents keep running in tmux (docs/design/sessions.qmd 5): a poll that hits the
+    closed port never reached the lab, so it must not end the scenario."""
+    calls = iter(
+        [
+            ConnectionRefusedError(111, "Connection refused"),
+            REFUSED,
+            {"ok": False, "code": "review_failed"},
+        ]
+    )
+
+    def answer():
+        a = next(calls)
+        if isinstance(a, BaseException):
+            raise a
+        return a
+
+    ctx, _ = fake_context(
+        tmp_path, {**QUIET, "open_pull_request": answer}, kill_on_sleep=False
+    )
+    with pytest.raises(Killed):  # parked at the end
+
+        def stop_parking(seconds, _sleep=ctx.sleep):
+            if (tmp_path / "home" / agent.STEPS).read_text().count('"done"') >= 1:
+                raise Killed
+
+        ctx.sleep = stop_parking
+        agent.main(ctx, POLL)
+    assert not (tmp_path / "home" / agent.FAILED).exists()
+
+
+def test_a_refusal_step_restart_after_refused_then_resume_line_still_repeats(tmp_path):
+    """The journal of a restart puts a ``resume`` line after ``refused``: the step's own last state must still be ``refused``."""
+    ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+    with pytest.raises(Killed):
+        agent.main(ctx, POLL)
+    for _ in range(3):
+        ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+        with pytest.raises(Killed):
+            agent.main(ctx, POLL)
+    assert not (tmp_path / "home" / agent.FAILED).exists()
+
+
+def test_a_polling_refusal_step_does_not_retry_a_timeout_after_the_request_was_sent(
+    tmp_path,
+):
+    """Only a refused or missing connection proves that the request never left."""
+    ctx, log = fake_context(
+        tmp_path, {**QUIET, "open_pull_request": TimeoutError("timed out")}
+    )
+    with pytest.raises(SystemExit):
+        agent.main(ctx, POLL)
+    assert [n for n, _ in log].count("open_pull_request") == 1
+
+
+def test_a_restarted_polling_refusal_step_keeps_the_deadline_of_its_first_attempt(
+    tmp_path,
+):
+    ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+    with pytest.raises(Killed):
+        agent.main(ctx, POLL)
+    ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+    ctx.now = (
+        lambda: 1_800_000_000.0 + 3600
+    )  # the default deadline, 1800 s, passed since the first call
+    with pytest.raises(SystemExit):
+        agent.main(ctx, POLL)
+    assert "review_failed" in (tmp_path / "home" / "FAILED").read_text()
+
+
+def test_a_read_step_that_expects_a_refusal_is_not_journaled_as_begun(tmp_path):
+    ctx, _ = fake_context(tmp_path, {**QUIET, "lab_state": {"ok": False}})
+    with pytest.raises(Killed):
+        agent.main(
+            ctx,
+            [{"name": "r", "tool": "lab_state", "args": {}, "expect": {"ok": False}}],
+        )
+    states = [json.loads(line)["state"] for line in (tmp_path / "home" / "steps.jsonl").read_text().splitlines()]  # fmt: skip
+    assert "begun" not in states and "refused" not in states
 
 
 def test_a_successor_runs_its_slots_whole_scenario_from_the_first_step_with_a_journal_of_its_own(
