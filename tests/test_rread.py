@@ -827,7 +827,7 @@ def test_compose_never_reads_a_file_outside_its_folder_that_hydra_would_follow(
     sha = commit_files(repo, {CONFIG: defaults + "seed: 0\n"}) if defaults else a
     # The same case without the hook reads the marker (checked by hand for this commit: see the report of D-211); here the child must not.
     child = run_compose(monkeypatch, repo, [("T-1", sha, overrides), ("T-2", a, [])])
-    assert child.lines[0] == {"trial": "T-1", "error": rread.COMPOSE_HYDRA}
+    assert child.lines[0]["error"] == rread.COMPOSE_HYDRA
     assert (
         LEAK.encode() not in child.buffer and "values" in child.lines[1]
     )  # the next trial is still composed
@@ -1033,3 +1033,70 @@ def test_compose_answers_for_every_trial_of_a_large_report_before_its_deadline(
     assert [line["values"]["optim.weight_decay"] for line in child.lines] == [
         float(i) for i in range(100)
     ]
+
+
+def test_compose_passes_on_the_first_line_of_hydras_message_cut_clean_and_without_the_work_folder(
+    tmp_path, monkeypatch
+):
+    """D-213: ``detail`` is one line of at most ``COMPOSE_DETAIL`` printable characters, never names the folder the lab composed in, and is empty for an error that is not Hydra's own."""
+    repo, [a] = conf_repo(tmp_path, decay=("0.0",))
+    group = "/".join(
+        ["g" * 150] * 3
+    )  # a defaults entry that Hydra cannot find, so its message is long
+    cut = commit_files(repo, {CONFIG: f"defaults:\n  - {group}\n  - _self_\n"})
+    asked = [
+        ("T-1", a, ["optim.nope=1"]),
+        ("T-2", cut, []),
+        ("T-3", a, ["optim=\x07missing"]),
+        ("T-4", a, [f"optim.{'x' * 300}=1"]),
+    ]
+    detail = {
+        line["trial"]: line["detail"]
+        for line in run_compose(monkeypatch, repo, asked).lines
+    }
+    assert (
+        detail["T-1"] == "Could not override 'optim.nope'."
+    )  # the second line, "To append ... use +", is left out
+    assert len(detail["T-2"]) == rread.COMPOSE_DETAIL and "g" * 100 in detail["T-2"]
+    assert all(d.isprintable() and "\n" not in d for d in detail.values())
+    assert (
+        detail["T-4"] == ""
+    )  # a file name too long is an ``OSError`` that names a file of the lab's Python
+    assert str(repo.parent / "work") not in " ".join(detail.values())
+
+
+def test_compose_detail_never_shows_the_value_of_an_environment_variable(
+    tmp_path, monkeypatch
+):
+    """Review of D-213: Hydra resolves a defaults-list interpolation, so ``${oc.env:PATH}`` in a committed group option puts the
+    lab's ``PATH`` (host folders of the owner) into Hydra's first line, which ``submit_trial`` shows to the student when only the
+    call's group override selects that option."""
+    repo, _ = conf_repo(tmp_path, decay=("0.0",))
+    sha = commit_files(
+        repo, {"conf/optim/sgd.yaml": "defaults:\n  - sub: ${oc.env:PATH}\nlr: 0.1\n"}
+    )
+    with_, without = run_compose(
+        monkeypatch, repo, [("T-1", sha, ["optim=sgd"]), ("T-2", sha, [])]
+    ).lines
+    assert (
+        with_["error"] == rread.COMPOSE_HYDRA and "values" in without
+    )  # gate 3.7 would refuse with this detail
+    first = os.environ["PATH"].split(":")[0]
+    assert first not in with_["detail"]
+
+
+def test_compose_flags_a_group_option_it_cannot_find_and_not_a_key_the_config_lacks(
+    tmp_path, monkeypatch
+):
+    """Review of D-213 (L1): a group option may come from the program's own ``ConfigStore`` or a search path the child never reads, so
+    ``submit_trial`` must not refuse it; a key the configuration lacks is the error gate 3.7 is for."""
+    repo, [a] = conf_repo(tmp_path, decay=("0.0",))
+    missing, lacking = run_compose(
+        monkeypatch,
+        repo,
+        [("T-1", a, ["optim=nowhere"]), ("T-2", a, ["optim.momentum=0.9"])],
+    ).lines
+    assert missing["error"] == rread.COMPOSE_HYDRA and missing["option_missing"] is True
+    assert (
+        lacking["error"] == rread.COMPOSE_HYDRA and lacking["option_missing"] is False
+    )

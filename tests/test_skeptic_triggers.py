@@ -17,6 +17,7 @@ import pytest
 import yaml
 from autoresearch import rread
 from autoresearch.flow_tools import unaudited
+from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
     Audit,
     Candidate,
@@ -470,8 +471,8 @@ def conf_rig(make_rig):  # noqa: F811
     return rig
 
 
-def conf_trial(rig, wd=None, files=None, overrides=(), **kw):
-    """Commit ``conf/`` (the file ``CONF`` with ``weight_decay`` ``wd``, or ``files``) on ``idea/1``, cover it by a review, and submit a trial of that commit whose program wrote ``wd`` (``kw``: see :func:`trial`)."""
+def conf_commit(rig, wd=None, files=None):
+    """Commit ``conf/`` (the file ``CONF`` with ``weight_decay`` ``wd``, or ``files``) on ``idea/1``, cover it by a review and make it the commit the next fetch brings; return its sha."""
     project = rig.p.root / "project"
     for name, text in (files or {"conf/config.yaml": CONF.format(wd=wd)}).items():
         (project / name).parent.mkdir(parents=True, exist_ok=True)
@@ -491,6 +492,12 @@ def conf_trial(rig, wd=None, files=None, overrides=(), **kw):
     )  # the mirror a review clones from
     cover(rig, sha)
     rig.sub.fetch = lambda *a: sha
+    return sha
+
+
+def conf_trial(rig, wd=None, files=None, overrides=(), **kw):
+    """Commit ``conf/`` (:func:`conf_commit`) and submit a trial of that commit whose program wrote ``wd`` (``kw``: see :func:`trial`)."""
+    conf_commit(rig, wd, files)
     return trial(
         rig,
         overrides,
@@ -673,6 +680,98 @@ def test_a_compose_child_that_fails_is_logged_and_every_unset_key_is_unread(
         kinds_of(got) == ["config_unread", "config_unread"]
         and "no hydra here" in caplog.text
     )
+
+
+# ------------------------------------------------------------------------------------------ overrides that do not compose (D-213)
+
+
+def submit(rig, *overrides, comparison=False):
+    """Call ``submit_trial`` as the student, in process; return its answer (a refusal raises)."""
+    return rig.sub.submit_trial(rig.p.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001", overrides=list(overrides), comparison=comparison))  # fmt: skip
+
+
+def test_an_override_of_a_key_the_commit_lacks_is_refused_before_any_trial_exists(
+    conf_rig,
+):
+    """D-213: ``model.width`` is overridable but not in the committed configuration, so Hydra would fail every trial."""
+    sha, log = conf_commit(conf_rig, 0.0), conf_rig.p.events.path
+    before = (
+        log.read_text() if log.exists() else "",
+        list(conf_rig.sub.runs),
+        dict(conf_rig.sub.reservations),
+    )  # the rig holds a run of its own
+    with pytest.raises(Refusal) as refused:
+        submit(conf_rig, "model.width=8")
+    assert refused.value.code == "invalid" and "model.width" in refused.value.reason
+    assert (
+        sha[:12] in refused.value.reason and "conf/config.yaml" in refused.value.reason
+    )
+    assert (
+        "+" not in refused.value.reason
+    )  # Hydra's second line suggests ``+key``, which a student may not use
+    assert (
+        log.read_text() if log.exists() else "",
+        list(conf_rig.sub.runs),
+        dict(conf_rig.sub.reservations),
+    ) == before
+
+
+def test_the_same_override_at_a_commit_that_defines_the_key_is_accepted(conf_rig):
+    conf_commit(
+        conf_rig,
+        files={"conf/config.yaml": CONF.format(wd=0.0) + "model: {width: 4}\n"},
+    )
+    assert len(submit(conf_rig, "model.width=8", "optim.lr=0.5")["trials"]) == 1
+
+
+def test_no_compose_child_starts_without_a_config_or_without_overrides(
+    conf_rig, rig, monkeypatch
+):
+    def refuse(*args, **kw):
+        raise AssertionError("a compose child started")
+
+    monkeypatch.setattr(rread, "Child", refuse)
+    trial(rig, ["optim.lr=0.5"])  # the template names no ``config``
+    conf_commit(conf_rig, 0.0)
+    assert (
+        len(submit(conf_rig)["trials"]) == 1
+    )  # no override: nothing the call's own overrides could break (a comparison batch takes none)
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        "import sys; sys.exit('no hydra here')",
+        "import time; time.sleep(30)",
+        f"import json; print(json.dumps({{'trial': 'with', 'error': {rread.COMPOSE_NO_HYDRA!r}}}))",
+        f"import json; print(json.dumps({{'trial': 'with', 'error': {rread.COMPOSE_HYDRA!r}, 'detail': 'x', 'option_missing': True}})); print(json.dumps({{'trial': 'without', 'values': {{}}}}))",
+    ],
+    ids=[
+        "child crashes",
+        "child times out",
+        "no Hydra",
+        "a group option the child cannot find (ConfigStore, search path)",
+    ],
+)
+def test_a_check_that_cannot_run_does_not_block_the_call(conf_rig, monkeypatch, child):
+    conf_commit(conf_rig, 0.0)
+    monkeypatch.setattr(rread, "CHILD", [sys.executable, "-I", "-c", child])
+    monkeypatch.setattr(
+        rread, "COMPOSE_BASE_S", 0.5
+    )  # a deadline far below the sleeping child's 30 s
+    assert len(submit(conf_rig, "model.width=8")["trials"]) == 1
+
+
+def test_a_base_configuration_that_fails_on_its_own_does_not_block_the_call(conf_rig):
+    conf_commit(
+        conf_rig,
+        files={
+            "conf/config.yaml": "defaults:\n  - missing_group: none\n  - _self_\nseed: 0\n"
+        },
+    )
+    assert (
+        len(submit(conf_rig, "model.width=8")["trials"]) == 1
+    )  # Hydra fails with and without the override: not the override's fault
 
 
 # ------------------------------------------------------------------------------------------ the number check
@@ -1573,3 +1672,20 @@ def test_nothing_a_trigger_writes_or_says_names_a_hidden_run_or_its_timing(rig):
         "skeptic-C-P-001-01",
         "skeptic-RP-001",
     ]  # the candidate's audit started at its release, the report's at its submission
+
+
+def test_a_paused_agent_holds_the_lock_for_no_compose_child(conf_rig, monkeypatch):
+    """Review of D-213: a committed 1 MiB ``conf/config.yaml`` keeps the child busy to its 11 s deadline (measured on a login node),
+    all under the lab's lock; a call that a later cheap gate (pause, budget) refuses must not pay that hold each time."""
+    conf_commit(conf_rig, 0.0)
+
+    def refuse(*args, **kw):
+        raise AssertionError(
+            "a compose child started for a call the pause gate refuses"
+        )
+
+    monkeypatch.setattr(rread, "Child", refuse)
+    monkeypatch.setattr(conf_rig.sub, "agent_state", lambda agent: "paused")
+    with pytest.raises(Refusal) as refused:
+        submit(conf_rig, "optim.lr=0.5")
+    assert refused.value.code == "paused"
