@@ -55,7 +55,8 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    (only keys the template allows), `seeds`, and your `approach`. Check a trial with `get_trial` and cancel one with
    `cancel_trial`. Never `git push`: `/lab/mirror.git` is read-only for you, and the lab fetches your branch from `/work` when a
    tool needs it (`submit_trial`). *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
-   reproduced from a commit.
+   reproduced from a commit. A commit that changes a default, a baseline configuration value, a model size or a constant names that
+   setting in its message: the reviewer does not see your approach note, and fails a review whose commits hide such a change.
    Your own container is for editing code, not for running it: it has 4 GB of memory and 1 GB of `/tmp`, so packages
    such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a trial with one seed (its
    steps are your approach's `trial_steps`). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a

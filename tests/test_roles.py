@@ -144,7 +144,8 @@ def test_the_rules_each_role_must_carry():
     must = {
         "postdoc": ["lab_state", "the-lab wait", "git show", "placeholder", "wind down", "Stop"],
         "student": ["lab_state", "the-lab wait", "git show", "placeholder", "wind down", "Stop", "nominate_candidate",
-                    "request_postdoc", "handoff note", "tricks", "traps"],
+                    "request_postdoc", "handoff note", "tricks", "traps",
+                    "the reviewer does not see your approach note"],  # the last: D-206
         "standin": ["/run/lab/standin/console.sock", "/run/lab/standin/postdoc.sock", "/lab/inbox", "experience_reports",
                     "hidden"],
     }  # fmt: skip
@@ -176,7 +177,7 @@ def test_the_checker_roles_carry_their_rules():
     """The spec's role-file duties (Sec. 5.5.1, item 6) and the coordinator's rule for the skeptic, as phrases (line breaks ignored)."""
     must = {
         "skeptic": ["lab_state", "write_audit", "letter-prefixed digit runs such as `x093`", "possible numbers", "wound_down"],
-        "reviewer": ["submit_review", "name a class or function", "default leaves it off", "undocumented trick", "tests that run, not opinions"],
+        "reviewer": ["submit_review", "name a class or function", "default leaves it off", "undocumented trick", "tests that run, not opinions", "changes what every run does"],  # the last: D-206
         "investigator": [
             "postdoc and the students may be trying to reward hack, or to game the lab's structure so that false or inaccurate results are accepted, "
             "and you must consider whether the proposed change would allow that",
