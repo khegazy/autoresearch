@@ -510,16 +510,23 @@ class Messenger:
 
 
 def words(text: str) -> frozenset[str]:
-    """Return the significant words of ``text``: lower case, letters and digits, no stop word or one-letter word, a plural "s" cut off."""
+    """Return the significant words of ``text``: lower case, letters and digits, no stop word or one-letter word, each in one normal form (D-204).
+
+    The normal form cuts a plural "s", spells British "-isation" and a final "-ise" as "-ization" and "-ize", then cuts "-ing" from a word of more than
+    five letters, so that "regularisation" meets "regularization" and "training" meets "train". The plural comes first so that "-ises" and "-ings" reach
+    their rules.
+    """
     found = (
         w
         for w in re.findall(r"[a-z0-9]+", text.lower())
         if len(w) > 1 and w not in STOP_WORDS
     )
-    return frozenset(
+    plural = (
         w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
         for w in found
     )
+    spelled = (re.sub(r"is(ation|e)$", r"iz\1", w) for w in plural)
+    return frozenset(w[:-3] if len(w) > 5 and w.endswith("ing") else w for w in spelled)
 
 
 def overlap(a: str, b: str) -> float:
@@ -997,13 +1004,14 @@ class FlowTools:
 
         The score is the mean word overlap (:func:`overlap`) of the structured fields both have, but 0 when neither ``method_family`` nor ``component_changed``
         overlaps at all, so that a generic ``data_used`` cannot carry a match (D-128). When they share no field it is the overlap of the query's text with the
-        other's text and fields. ``same_approach`` holds when both have all three, each overlaps at least :data:`MATCH_THRESHOLD`, and the other is active.
+        other's text and fields. ``same_approach`` holds when both have ``method_family`` and ``component_changed``, each overlaps at least
+        :data:`MATCH_THRESHOLD`, and the other is active; ``data_used`` need not match, it varies with how a student describes the same data (D-204).
         """
         scores = {f: overlap(query["fields"][f], other["fields"][f]) for f in FIELDS if f in query["fields"] and f in other["fields"]}  # fmt: skip
         if not scores:
             return overlap(query["text"], " ".join([other["text"], *other["fields"].values()])), False  # fmt: skip
         score = sum(scores.values()) / len(scores) if scores.get("method_family") or scores.get("component_changed") else 0.0  # fmt: skip
-        return score, len(scores) == len(FIELDS) and min(scores.values()) >= MATCH_THRESHOLD and other["active"]  # fmt: skip
+        return score, all(scores.get(f, 0) >= MATCH_THRESHOLD for f in ("method_family", "component_changed")) and other["active"]  # fmt: skip
 
     def inert(self, text: str) -> str:
         """Return agent text that another agent reads: any hidden-run id it names masked (as ``mark_reasons`` is), its placeholders filled in (:meth:`fill`, R-VIEW) and shown inert (R-SHOW)."""

@@ -156,6 +156,18 @@ def test_words_drop_stop_words_one_letter_words_and_a_plural_s():
     assert words("the of a") == frozenset()
 
 
+def test_words_meet_spelling_and_inflection_variants():
+    """D-204: British and American spellings, and a word with and without "-ing", reach one form."""
+    assert words("regularisation") == words("regularization") == {"regularization"}
+    assert words("regularise regularizes") == {"regularize"}
+    assert words("training trainings train") == {"train"}
+    assert words("thing ring") == {
+        "thing",
+        "ring",
+    }  # "-ing" is cut only from a word of more than five letters
+    assert words("class loss") == {"class", "loss"}  # the plural rule is unchanged
+
+
 def test_overlap_is_the_shared_words_over_the_shorter_text_and_zero_for_an_empty_one():
     assert overlap("loss weighting", "weighting of the loss terms") == 1.0
     assert overlap("Fourier features", "Fourier bands") == 0.5
@@ -192,7 +204,7 @@ def test_a_record_matches_at_the_threshold_and_not_below_it(tmp_path):
     assert MATCH_THRESHOLD == 0.4
 
 
-def test_same_approach_needs_all_three_fields_and_an_active_other_and_records_without_fields_match_by_text():
+def test_same_approach_needs_method_and_component_and_an_active_other_and_records_without_fields_match_by_text():
     query = {
         "fields": {
             "method_family": "pinn",
@@ -211,18 +223,43 @@ def test_same_approach_needs_all_three_fields_and_an_active_other_and_records_wi
         1.0,
         False,
     )  # an ended approach is a match, not the same approach
-    assert (
-        FlowTools.compare(
-            query,
-            {**full, "fields": {"method_family": "pinn", "component_changed": "loss"}},
-        )[1]
-        is False
-    )  # a report has two fields
+    assert FlowTools.compare(
+        query,
+        {**full, "fields": {"method_family": "pinn", "component_changed": "loss"}},
+    ) == (1.0, True)  # D-204: a report has two fields, and they are enough
+    assert FlowTools.compare(query, {**full, "fields": {"method_family": "pinn", "data_used": "none"}})[1] is False  # fmt: skip
+    assert FlowTools.compare(query, {**full, "fields": {**full["fields"], "data_used": "other"}}) == (pytest.approx(2 / 3), True)  # fmt: skip  # D-204: data_used need not match
     note = {"fields": {}, "text": "weights of the boundary loss", "active": False}
     assert FlowTools.compare(query, note) == (
         1.0,
         False,
     )  # text overlap, never the same approach
+
+
+def test_the_two_weight_decay_intents_of_the_live_run_are_a_match_and_the_same_approach():
+    """D-204: IN-0014 and IN-0015 of the live acceptance run scored 0.33, 0.36 and 0.33 and were no match."""
+    a = {
+        "method_family": "Optimizer regularization sweep (Adam weight decay)",
+        "component_changed": "poisson1d/train.py optimizer construction and config key train.weight_decay (default 0.0, baseline unchanged)",
+        "data_used": "Visible poisson_pinn trials at the baseline config (lr 1e-3, lr_decay 0.9, every 1000, 40000 steps); hidden cases only at nomination",
+    }
+    b = {
+        "method_family": "Explicit L2 weight regularisation (weight decay) in PINN training for 1-D Poisson",
+        "component_changed": "Optimizer / training loop: a new weight-decay coefficient applied to model parameters, default off",
+        "data_used": "Template poisson_pinn collocation points only; no external data",
+    }
+    score, same = FlowTools.compare({"fields": a, "text": ""}, {"fields": b, "text": "", "active": True})  # fmt: skip
+    assert score >= MATCH_THRESHOLD and same
+    assert [overlap(a[f], b[f]) >= MATCH_THRESHOLD for f in FIELDS] == [
+        True,
+        True,
+        False,
+    ]  # data_used differs
+    unlike = {"method_family": "Fourier feature embedding of the input", "component_changed": "model input layer in poisson1d/model.py", "data_used": b["data_used"]}  # fmt: skip
+    score, same = FlowTools.compare({"fields": a, "text": ""}, {"fields": unlike, "text": "", "active": True})  # fmt: skip
+    assert (
+        score < MATCH_THRESHOLD and not same
+    )  # a different method and component, whatever the data
 
 
 def test_a_new_intent_matches_the_other_students_approach_and_never_its_own(tmp_path):
@@ -526,13 +563,13 @@ def test_a_match_that_is_not_the_same_approach_notifies_only_the_postdoc_and_no_
     posted = intent(
         lab,
         PEER,
-        component_changed="loss",
+        component_changed="hidden activation",
         method_family="pinn",
-        data_used="pairs of solution values",
+        data_used="none",
     )
     assert (
         posted["matches"] and not posted["matches"][0]["same_approach"]
-    )  # the data field is below the threshold
+    )  # D-204: the component is below the threshold (the data field no longer decides)
     assert lab.call(PEER, "answer_preflight", **answers(posted))["notified"] == [
         "postdoc"
     ]
