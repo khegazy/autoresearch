@@ -934,6 +934,24 @@ def test_a_hidden_run_waits_for_the_scorer_behind_every_visible_run(tmp_path):
     )  # "H-" sorts before "T-": the order of ids would have picked a hidden run
 
 
+def test_a_noise_run_waits_for_the_scorer_behind_an_agents_or_a_reviews_run(tmp_path):
+    """D-205: opening four problems at once queued 80 noise runs, and a review's test run waited behind them for over an hour."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    [visible] = [t for t in lab.sub.runs if t.startswith("T-")]
+    lab.sub.step()
+    noise = (
+        "T-000000"  # sorts before every other trial id: the order of ids would pick it
+    )
+    lab.sub.runs[noise] = lab.sub.runs[visible].model_copy(
+        update={"trial": noise, "kind": "noise"}
+    )
+    lab.sub.last[noise] = {**lab.sub.last[visible], "state": "finished"}
+    lab.sub.last[visible] = {**lab.sub.last[visible], "state": "finished"}
+    lab.sub.step()
+    assert lab.sub.scorer[0] == visible
+
+
 def test_nothing_an_agent_can_read_shows_a_hidden_id_a_score_before_release_or_a_rerun(
     tmp_path,
 ):
