@@ -1683,7 +1683,10 @@ class Submission:
                 [p for sizes, _ in quotes for p in sizes],
                 sum(t for _, t in quotes),
             )
-            large = max(per_trial) > limits.per_trial or total > limits.per_batch
+            job = sum(self.quote(template, steps, seeds, ("agent", agent.lab_id, c, arguments.template, steps), pack, observed_s=self.observed_s(c, arguments.template, steps), whole=True)[1] for c, _ in arms) if pack else total  # fmt: skip
+            large = (
+                max(per_trial) > limits.per_trial or job > limits.per_batch
+            )  # the whole job a packed call joins, not its growth: small calls packed together must not pass ``per_batch`` unasked (D-214)
             if not large:
                 break
         self.check_budgets(
@@ -1695,7 +1698,7 @@ class Submission:
         rounds = {r.comparison.round for r in self.runs.values() if r.approach == approach.id and r.comparison} if approach.refines else set()  # fmt: skip
         if approach.refines and (len(rounds) >= self.lab.refinement.max_rounds or self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours):  # fmt: skip
             raise Refusal("budget_refinement", f"{approach.id} has used its {self.lab.refinement.max_rounds} rounds or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}")  # fmt: skip
-        # Gate 9: large compute. Above per_trial for a trial, per_batch for the call: a request, the trials wait.
+        # Gate 9: large compute. Above per_trial for a trial, per_batch for the whole job the call ends up in (D-214): a request, the trials wait.
         if large and any(r.requested_by == agent.lab_id and r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # fmt: skip
             raise Refusal(
                 "duplicate_open",
@@ -1868,8 +1871,12 @@ class Submission:
         pack: bool = False,
         one_job: bool = False,
         observed_s: float | None = None,
+        whole: bool = False,
     ) -> tuple[list[int], int]:
         """Return the reserved sizes of a call, in milli-node-hours: ``([one trial's size in each batch], what the call adds to the reservations)``.
+
+        With ``whole``, the second value is instead the whole size of the jobs the call ends up in, the trials it joins included:
+        what ``budget.approval.per_batch`` bounds (spec Sec. 2.3, "bounds the money of the whole job", owner Q-BUDGET-1 (a); D-214).
 
         The one arithmetic for a student's ``submit_trial`` (with its ``key`` and ``pack``, see
         :meth:`lanes`) and for a candidate's hidden runs (``nominate_candidate``: no packing, and
@@ -1883,7 +1890,7 @@ class Submission:
         old = [max((o for t in batches[b] if (o := self.runs[t].observed_s)), default=None) if b else None for b, _, _ in lanes]  # fmt: skip
         secs = [self.job_walltime(template, steps, before + len(new), max((o for o in (observed_s, was) if o), default=None)) for (_, before, new), was in zip(lanes, old, strict=True)]  # fmt: skip
         per_trial = [reserved_milli(s, before + len(new), self.node_share(before + len(new))) for s, (_, before, new) in zip(secs, lanes, strict=True)]  # fmt: skip
-        total = sum(max(self.job_milli(s, before + len(new)) - self.job_milli(self.job_walltime(template, steps, before, was), before), 0) for s, (_, before, new), was in zip(secs, lanes, old, strict=True))  # fmt: skip
+        total = sum(max(self.job_milli(s, before + len(new)) - (0 if whole else self.job_milli(self.job_walltime(template, steps, before, was), before)), 0) for s, (_, before, new), was in zip(secs, lanes, old, strict=True))  # fmt: skip
         return per_trial, total
 
     def node_share(self, trials: int) -> Fraction:
