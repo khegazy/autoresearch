@@ -155,6 +155,23 @@ def test_the_rules_each_role_must_carry():
         )
 
 
+def test_the_roles_carry_the_duplicate_duty_of_d204():
+    """D-204: a student reads the ``active`` lists and opens an overlap request before its first trial; the postdoc settles a duplicate that an ``addresses`` notice shows (line breaks ignored)."""
+    student, postdoc = (
+        " ".join((ROLES / f"{r}.md").read_text().split())
+        for r in ("student", "postdoc")
+    )
+    assert (
+        "`active` lists" in student
+        and "`request_postdoc` with reason `overlap` before your first trial" in student
+    )
+    assert "An `addresses` answer alone is not an overlap" in student
+    assert (
+        "When an `addresses` notice shows that a student's intent repeats work that another student has active, settle who continues"
+        in postdoc
+    )
+
+
 def test_the_checker_roles_carry_their_rules():
     """The spec's role-file duties (Sec. 5.5.1, item 6) and the coordinator's rule for the skeptic, as phrases (line breaks ignored)."""
     must = {

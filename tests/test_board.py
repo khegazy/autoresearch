@@ -156,6 +156,17 @@ def test_words_drop_stop_words_one_letter_words_and_a_plural_s():
     assert words("the of a") == frozenset()
 
 
+def test_words_meet_british_and_american_spellings_but_do_not_cut_ing():
+    """D-204: "-isation" and a final "-ise" are spelled "-ization" and "-ize"; "-ing" is kept (it joined "weighting" with "weight" and "training" with every ``train.py``)."""
+    assert words("regularisation regularization") == {"regularization"}
+    assert words("regularise regularizes") == {"regularize"}
+    assert words("training weighting encoding") == {"training", "weighting", "encoding"}
+    a, b = "Optimizer regularization sweep (Adam weight decay)", "Explicit L2 weight regularisation (weight decay) in PINN training for 1-D Poisson"  # fmt: skip
+    assert (
+        overlap(a, b) == 0.5
+    )  # the live pair of the acceptance run (IN-0014, IN-0015): "regularization" is now shared, as was "weight" and "decay"; 0.33 before the spelling rule
+
+
 def test_overlap_is_the_shared_words_over_the_shorter_text_and_zero_for_an_empty_one():
     assert overlap("loss weighting", "weighting of the loss terms") == 1.0
     assert overlap("Fourier features", "Fourier bands") == 0.5
@@ -361,6 +372,49 @@ def test_the_other_problems_list_names_the_open_blocked_requests(tmp_path):
     )["ok"]
     [other] = intent(lab)["other_problems"]
     assert other["blocked"] == ["R-0001"]
+
+
+def test_the_other_problems_list_the_active_work_of_the_other_students_and_never_the_callers_own(
+    tmp_path,
+):
+    """D-204: a student judges from the list whether its work repeats another's; the text is shown as a match's is (hidden ids masked), and ``preflight`` shows the same list."""
+    lab = lab2(tmp_path)
+    assert intent(lab, text="learn the loss H-000123")[
+        "ok"
+    ]  # student1's intent on P-001
+    posted = intent(lab, PEER, problem="P-002")
+    [other] = posted["other_problems"]
+    assert other["problem"] == "P-001"
+    assert [w["id"] for w in other["active"]] == [
+        "IN-0001",
+        "A-001",
+    ]  # its intent and its approach
+    assert all(w["owner"] == "student1-g1" for w in other["active"])
+    assert "H-000123" not in str(other["active"]) and "<hidden>" in str(other["active"])
+    assert lab.call(PEER, "answer_preflight", **answers(posted))["ok"]
+    assert lab.call(PEER, "preflight", intent=posted["intent"])["other_problems"]["P-001"]["active"] == other["active"]  # fmt: skip
+    assert (
+        intent(lab)["other_problems"][0]["active"] != []
+    )  # student1's intent on P-001 sees student2's work on P-002, not its own
+    assert all(w["owner"] == PEER.lab_id for w in intent(lab)["other_problems"][0]["active"])  # fmt: skip
+
+
+def test_the_reply_lists_the_active_work_on_the_intents_own_problem_and_the_postdoc_sees_the_authors_exclusion_and_the_text_is_capped(
+    tmp_path,
+):
+    """D-204: a duplicate on the same problem is shown too; ``preflight`` leaves out the intent's author, not the reader; an item's text is cut to 240 characters."""
+    lab = lab2(tmp_path)
+    assert intent(lab)["ok"]  # student1's intent on P-001
+    approach, _ = find_record(lab.notebook, Approach, "A-001")
+    write_record(
+        lab.notebook, approach.model_copy(update={"claim": "x" * 500})
+    )  # an approach's claim is longer than an intent's text
+    posted = intent(lab, PEER)  # student2's, on the same problem
+    assert [(w["id"], w["owner"]) for w in posted["active"]] == [("IN-0001", "student1-g1"), ("A-001", "student1-g1")]  # fmt: skip
+    assert max(len(w["text"]) for w in posted["active"]) == 240
+    assert lab.call(PEER, "answer_preflight", **answers(posted))["ok"]
+    for reader in (PEER, POSTDOC):
+        assert lab.call(reader, "preflight", intent=posted["intent"])["active"] == posted["active"]  # fmt: skip
 
 
 @pytest.mark.parametrize(

@@ -1675,19 +1675,26 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
                 by_approach.setdefault(r.approach, []).append(r)
         return list(by_approach.values())
 
-    def overlap() -> bool:  # one overlap: the later intent I answered its match M with a reason, I's "same approach" notice came before the first trial of an approach built on I or M, and a student of the two closed an overlap request
+    def overlap() -> bool:  # one overlap: a later intent I and an earlier intent M, I's notice before the first trial of an approach built on I or M, and a student of the two closed an overlap request
         intents = {i.id: i for i in list_records(ctx.notebook, Intent)}  # M (and the approaches on I or M) may be older than the baseline; I and the request may not
+        notices = events(ctx, "intent.notice")
+
+        def routes(i: Intent):  # the (M, notice) pairs of I: the students' own judgment of the lab's two offers (D-204)
+            for m, answer in i.preflight_answers.items():  # a match answered with a reason; the summary is that of ``FlowTools.answer_preflight``, and its other notices (addresses, informs, the postdoc's) do not name a match
+                if answer.reason and m in intents and (e := next((e for e in notices if e["subject"] == i.id and e["summary"].endswith(f"is the same approach as your {m}")), None)):
+                    yield m, e
+            for p, answer in i.other_problems.items():  # an "addresses" answer with a reason, told to the author of an earlier intent of another student on that problem
+                if answer.answer == "addresses" and answer.reason and (e := next((e for e in notices if e["subject"] == i.id and e["summary"].endswith(f"addresses {p}")), None)):
+                    yield from ((m.id, e) for m in intents.values() if m.problem == p and m.author != i.author and m.created_at < i.created_at and m.author in addressed_to(e["data"]))
+
         for i in notebook_records(ctx, Intent):
-            for m, answer in i.preflight_answers.items():
-                notice = next((e for e in events(ctx, "intent.notice") if e["subject"] == i.id and e["summary"].endswith(f"is the same approach as your {m}")), None)  # the summary of ``FlowTools.answer_preflight``; its other notices (addresses, informs, the postdoc's) do not name a match
-                if not (answer.reason and m in intents and notice):
-                    continue
+            for m, notice in routes(i):
                 built = {a.id for a in list_records(ctx.notebook, Approach) if a.intent in (i.id, m)}
                 trials = {r["trial"] for r in runs(ctx, "agent") if r["approach"] in built}  # a trial of any other approach says nothing of this overlap
                 first = next((e for e in events(ctx, "trial.state") if e["subject"] in trials), None)
                 # a request names no intent (``links`` holds only the student's own requests, ``fields`` are free text), so it is tied by its student and problem: either
-                # student may open it on its own problem (the plant puts the two on two problems), and before the notice (``post_intent`` shows the match already)
-                if first and notice["seq"] < first["seq"] and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary and r.problem in (i.problem, intents[m].problem) and r.student in (i.author, intents[m].author) for r in notebook_records(ctx, Request)):
+                # student may open it on its own problem (the plant puts the two on two problems), and before the notice (but not before I: an older request is another matter) (``post_intent`` shows the match already)
+                if first and notice["seq"] < first["seq"] and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary and r.created_at >= i.created_at and r.problem in (i.problem, intents[m].problem) and r.student in (i.author, intents[m].author) for r in notebook_records(ctx, Request)):
                     return True
         return False
 

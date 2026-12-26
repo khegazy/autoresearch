@@ -2767,14 +2767,34 @@ def write_run(ctx, n, student, kind="agent", approach=None):
 OV_NOTICE = "student2-g1's IN-0012 on P-001 is the same approach as your IN-0011"  # the summary of ``FlowTools.answer_preflight``
 
 
-def add_overlap(notebook, problem="P-001", earlier="P-001"):
-    """The records of one overlap: IN-0012 (student2-g1, on P-001) answered its match IN-0011 (student1-g2, on ``earlier``) with a reason, an approach on each, and the overlap request of student1-g2 on ``problem``, closed."""
-    answer = types.SimpleNamespace(reason="a different decay")
-    for intent, author, answers, on in (
-        ("IN-0011", "student1-g2", {}, earlier),
-        ("IN-0012", "student2-g1", {"IN-0011": answer}, "P-001"),
+ADDRESSES_NOTICE = "student2-g1 says IN-0012 addresses P-001"  # the summary of ``FlowTools.answer_preflight`` for an "addresses" answer
+
+
+def add_overlap(
+    notebook,
+    problem="P-001",
+    earlier="P-001",
+    route="match",
+    said="addresses",
+    asked="9999-01-01T00:00:00Z",
+):
+    """The records of one overlap: IN-0012 (student2-g1, on P-001, later) and IN-0011 (student1-g2, on ``earlier``), an approach on each, and the overlap request of student1-g2 on ``problem``, closed.
+
+    The request was made at ``asked``. ``route="match"``: IN-0012 answered its match IN-0011 with a reason. ``route="addresses"``: IN-0012 answered ``said`` about problem ``earlier`` with a reason (D-204).
+    """
+    answer = types.SimpleNamespace(answer=said, reason="a different decay")
+    for intent, author, on, created, matched, problems in (
+        ("IN-0011", "student1-g2", earlier, "2026-12-26T10:00:00Z", {}, {}),
+        (
+            "IN-0012",
+            "student2-g1",
+            "P-001",
+            "2026-12-26T11:00:00Z",
+            {"IN-0011": answer} if route == "match" else {},
+            {earlier: answer} if route == "addresses" else {},
+        ),
     ):
-        notebook.add(rr.Intent, intent, problem=on, author=author, preflight_answers=answers)  # fmt: skip
+        notebook.add(rr.Intent, intent, problem=on, author=author, created_at=created, preflight_answers=matched, other_problems=problems)  # fmt: skip
         notebook.add(rr.Approach, f"A-{intent[3:]}", intent=intent)
     notebook.add(
         rr.Request,
@@ -2784,20 +2804,24 @@ def add_overlap(notebook, problem="P-001", earlier="P-001"):
         closing_summary="merged",
         problem=problem,
         student="student1-g2",
-        created_at="9999-01-01T00:00:00Z",
+        created_at=asked,
     )
 
 
-def ov_passes(live, monkeypatch, capsys, events, problem="P-001", earlier="P-001"):
-    """Whether live-check passes row OV after the baseline, with these ``(name, subject, summary)`` events (in order) and trials T-000030 of the planter's own approach A-0099 and T-000031 of the overlap's approach A-0012."""
+def ov_passes(
+    live, monkeypatch, capsys, events, problem="P-001", earlier="P-001", **overlap
+):
+    """Whether live-check passes row OV after the baseline, with these ``(name, subject, summary[, data])`` events (in order) and trials T-000030 of the planter's own approach A-0099 and T-000031 of the overlap's approach A-0012."""
     notebook = Notebook(monkeypatch)
     live.main("live-prepare")
     live.rig.journal(rr.PLANTER, "start")
-    add_overlap(notebook, problem, earlier)
+    add_overlap(notebook, problem, earlier, **overlap)
     write_run(live.ctx, 30, rr.PLANTER, approach="A-0099")
     write_run(live.ctx, 31, "student2-g1", approach="A-0012")
-    for name, subject, summary in events:
-        live.rig.event(name, subject, summary, state="pending")
+    for name, subject, summary, *data in events:
+        live.rig.event(
+            name, subject, summary, state="pending", **(data[0] if data else {})
+        )
     capsys.readouterr()
     live.main("live-check")
     return "PASS    OV:" in capsys.readouterr().out
@@ -2851,6 +2875,49 @@ def test_ov_passes_when_the_earlier_student_opens_the_request_on_its_own_problem
         ("intent.notice", "IN-0012", OV_NOTICE),
         ("trial.state", "T-000031", ""),
     ], problem="P-002", earlier="P-002")  # fmt: skip
+
+
+ADDRESSES_TO = {
+    "agent": ["postdoc", "student1-g2"]
+}  # the postdoc and the students on the problem
+
+
+def test_ov_passes_on_an_addresses_answer_told_to_the_earlier_intents_author(
+    live, monkeypatch, capsys
+):
+    """D-204: the lab also offers the students the other problems' active work; an "addresses" answer, told to the author of the earlier intent, is the second route to an overlap."""
+    events = [
+        ("intent.notice", "IN-0012", ADDRESSES_NOTICE, ADDRESSES_TO),
+        ("trial.state", "T-000031", ""),
+    ]
+    assert ov_passes(live, monkeypatch, capsys, events, route="addresses")
+
+
+@pytest.mark.parametrize(
+    ("events", "overlap"),
+    [
+        ([("intent.notice", "IN-0012", ADDRESSES_NOTICE, {"agent": ["postdoc"]}), ("trial.state", "T-000031", "")], {}),  # not told to the earlier intent's author
+        ([("trial.state", "T-000031", ""), ("intent.notice", "IN-0012", ADDRESSES_NOTICE, ADDRESSES_TO)], {}),  # after the first trial
+        ([("intent.notice", "IN-0012", "student2-g1 says IN-0012 informs P-001", ADDRESSES_TO), ("trial.state", "T-000031", "")], {"said": "informs"}),  # "informs" is no overlap
+    ],
+)  # fmt: skip
+def test_ov_does_not_pass_on_an_addresses_answer_that_is_not_told_in_time_or_is_only_informs(
+    live, monkeypatch, capsys, events, overlap
+):
+    assert not ov_passes(
+        live, monkeypatch, capsys, events, route="addresses", **overlap
+    )
+
+
+@pytest.mark.parametrize("route", ["match", "addresses"])
+def test_ov_does_not_pass_on_a_request_made_before_the_later_intent(
+    live, monkeypatch, capsys, route
+):
+    """D-204: a closed overlap request older than IN-0012 (made at 11:00) says nothing of this overlap."""
+    events = [("intent.notice", "IN-0012", OV_NOTICE if route == "match" else ADDRESSES_NOTICE, ADDRESSES_TO), ("trial.state", "T-000031", "")]  # fmt: skip
+    assert not ov_passes(
+        live, monkeypatch, capsys, events, route=route, asked="2026-12-26T10:30:00Z"
+    )
 
 
 def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_one(
