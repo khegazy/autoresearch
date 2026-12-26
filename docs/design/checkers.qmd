@@ -205,13 +205,14 @@ All of it applies only at `lab.phase` 2 or later. At phase 1 the return of `subm
    - *Config check* on the keys the author lists in `report.swept` (de-duplicated, at most 20, else `invalid`). The values are the overrides
      the lab recorded for each evidence trial, plus the template's seed and step keys, each in one canonical form (a bool stays a bool, an int stays an exact int,
      a finite float with an integral value becomes that int, any other float stays a float), so `1` and `1.0` are one value, and integers
-     above 2**53 stay distinct. A trial that leaves the key unset has the value `null`.
+     above 2**53 stay distinct. A key no override sets takes its value from the configuration the lab composes at the trial's commit when the
+     template names `config` (D-211, below), else `null`.
      - `not_varied`: fewer than two distinct recorded values.
      - `no_effect`: two trials of the same commit, template and other values, with different values of the key, have the same
        declared output files (the hashes in `result.json`'s `outputs`). It can flag but never clear a claim, and no other part of `result.json` is read.
      - `config_mismatch`: the key's value in `state/runs/<id>/config_reported.yaml` differs from the recorded value, or the file is absent or
        refused by R-READ. Any error in reading a value is a mismatch, and each file is parsed once.
-     - `config_unread`: the lab has no reading of the trial's configuration yet, or failed to read it three times (the lab's fault, said apart).
+     - `config_unread`: the lab has no reading of the trial's configuration yet, or failed to read it three times, or could not compose it at the trial's commit (the lab's fault, said apart).
      - `outputs_unread`: a trial has no recorded output hashes, so `no_effect` cannot be checked for it (fail closed).
    - *The files come from `serve`.* At the end of each `follow`, `Submission.read_reported` reads the agent trials that ended and are not yet read
      (at most 8 a step), after their `exit` is recorded. One child reads the configurations (`out/.hydra/config.yaml`, at most 1 MiB, with an
@@ -220,6 +221,11 @@ All of it applies only at `lab.phase` 2 or later. At phase 1 the return of `subm
      kept as `config_reported.yaml`; `config_reported_sha256`, `outputs` and `reported` go in `result.json`. A stall or an I/O error is read again at
      a later step, three attempts in all (the count is in `result.json`), then `reported: unread`; it never counts in `io_stalls`. A configuration that is absent, a link, too large or not text is a fact about
      the trial: `reported: read` with no file.
+   - *Composed defaults (D-211).* When the template names `config`, one `rread` child (`compose`) writes the `.yaml` files of that file's folder at the trial's commit
+     from the lab's own clone (`git ls-tree` and `git cat-file`: regular files only, at most 1 MiB each and 8 MiB in all, no YAML alias) to a temporary folder and composes
+     them with Hydra's `compose` API, the run's overrides, seed and steps and `hydra.searchpath=[]`. Interpolations stay text, so no resolver runs. Hydra keeps no path inside
+     its config folder (`problem=../../../lab`, a defaults entry `../../x` or `//abs/path`, `hydra.searchpath`; measured, hydra-core 1.3.8), so a PEP 578 audit hook refuses
+     every `open` outside the temporary folder and the Python installation. A failed composition gives `config_unread` with a reason the lab writes.
    - `checks` is `failed` if there is any finding and `passed` otherwise; the findings are in `check_findings` and in the tool's return.
 4. **At `record_verdict`.** An acceptance is refused with `checks_failed` while `checks` is `failed`, then with `audit_pending` while the audit of
    the report, or of a released gap-flagged candidate it names, is not written. A return is never refused. If the audit of the report or of one of
@@ -248,6 +254,7 @@ Where this section departs from the specification or fills a gap:
 6. A report has no field that names findings, so the audit shown beside a report covers the report and its candidates only.
    Package E can extend `audits_of`.
 7. A refinement id such as `C-P-001-R1` in a claim is refused as a typed digit until `LAB_ID` accepts that form (package L brings it).
+8. (D-211) A configuration built in Python (`ConfigStore`), a repository-shipped Hydra plugin, a defaults entry that reaches outside the folder of `config`, an alias or a link in that folder, or a child killed at its deadline (it leaves a small folder in `/tmp`) give `config_unread`; the owner leaves `config` null for such a template. A Hydra upgrade changes composition only for later checks, and a change of `config` in `lab.yaml` applies to later checks. The composed value is the committed YAML, so code that ignores it is the same case as code that ignores an override: left to `config_mismatch`, the review and the audit.
 
 ## 9. Code review: triggers, coverage and counting (package C)
 

@@ -44,6 +44,9 @@ templates:
     image: localhost/autoresearch-trial@sha256:<trial-digest>
     # The Hydra settings that agents may change.
     overridable: [<hydra-key>]
+    # Optional. The project's primary Hydra file, when your configuration is YAML alone (no Python-registered
+    # configs): the lab composes it at a trial's commit to read a key that agents vary through committed defaults.
+    # config: <package>/conf/config.yaml
     # The Hydra settings through which the lab passes the seed and the number of steps.
     seed_key: seed
     steps_key: train.steps
