@@ -1167,6 +1167,44 @@ def test_policy_refusals_past_the_hourly_threshold_raise_one_event(env, monitor)
     assert EVENTS["agent.policy_refusals"][2] == "security"
 
 
+def test_identical_policy_refusals_within_a_minute_count_once(env, monitor):
+    # D-198: 40 parallel calls with the same wrong argument are one mistake.
+    mon, _ = monitor
+    for _ in range(40):
+        mon("a", "bad_query", "unknown argument id")
+        env.clock.advance(0.02)
+    assert not env.journal("agent.policy_refusals")
+    for i in range(20):  # 1 counted so far; 20 more with other text pass 20
+        mon("a", "bad_query", f"other text {i}")
+    assert len(env.journal("agent.policy_refusals")) == 1
+    mon("b", "bad_query", "unknown argument id")  # another agent counts apart
+    mon("b", "route", "unknown argument id")  # another rule counts apart
+    assert len(mon._windows[("b", False)]) == 2
+
+
+def test_distinct_policy_refusals_still_fire(env, monitor):
+    mon, _ = monitor
+    for i in range(21):
+        mon("a", "bad_query", f"unknown argument {i}")
+    assert len(env.journal("agent.policy_refusals")) == 1
+
+
+def test_identical_policy_refusals_a_minute_apart_each_count(env, monitor):
+    mon, _ = monitor
+    for _ in range(21):
+        mon("a", "bad_query", "same text")
+        env.clock.advance(61)  # 21 in 21 minutes
+    assert len(env.journal("agent.policy_refusals")) == 1
+    assert len(mon._counted) == 1  # older entries are dropped
+
+
+def test_identical_attack_refusals_each_count_and_pause_at_the_threshold(env, monitor):
+    mon, paused = monitor
+    for _ in range(5):
+        mon("a", "auth", "same text")
+    assert len(env.journal("security.refused")) == 5 and paused == ["a"]
+
+
 def test_policy_refusals_spread_over_more_than_an_hour_never_cross(env, monitor):
     mon, _ = monitor
     for _ in range(100):
