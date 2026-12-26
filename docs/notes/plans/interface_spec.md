@@ -587,7 +587,7 @@ measured in the Claude site tests (turn and time limits) and in package Z's rehe
 | `pings.routes` | map event → {audience: `professor`\|`owner`, urgent: bool} | Overrides of Section 8's defaults; empty means the defaults. Naming an unknown event is refused | |
 | `pings.batch_minutes` | 15 | At most one email and one Slack message per audience per this many minutes; the first goes at once, later ones are batched, at most 50 events to a message (Section 8; reviews W3, R3-7; ruling of the lead agent, 13 Dec 2026) | |
 | `pings.slack_code_spans` | `false` | Send Slack text inside code spans, the fallback of Section 7 if the webhook parses text anyway. It was `true` until a real webhook test showed that `parse: none` keeps bare URLs and mentions as text (review R5-7; Q-PING-1, the owner's option (a)); that test passed on 24 Dec 2026 (D-159). Turn it on if a later Slack change makes links or mentions of agent text. Proposed by package 10 (`docs/design/records.qmd` Section 6) | |
-| `pings.policy_refusals_per_hour` | 20 | One agent's policy refusals in an hour above this raise `agent.policy_refusals` to the owner; identical refusals of a rule in `pings.REPEAT_RULES` (`invalid`, `unreviewed`, `audit_pending`; same text) within 60 s count once (`pings.POLICY_REPEAT_SECONDS`, D-198, D-208) (Section 6; **Proposed**, review R3-6) | |
+| `pings.policy_refusals_per_hour` | 20 | One agent's policy refusals in an hour above this raise `agent.policy_refusals` to the owner; identical refusals (same agent, rule and text) of a rule in `pings.POLICY_REPEAT_SECONDS` count once within that rule's window: `invalid` 60 s, `review_pending` and `audit_pending` 3600 s (D-198, D-208) (Section 6; **Proposed**, review R3-6) | |
 | `pings.attack_refusals_pause` | 5 | Attack-class refusals from one agent in an hour that pause that agent (Section 6; **Proposed**, review R3-7) | |
 | `claude_token.created`, `.lifetime_days`, `.warn_days` | —, 365, 30 | Expiry computed from the creation date (C-43) | |
 | `github` | {repo, token_file, merge_token_file, poll_minutes} or null | Phase 2 (C-32: a token of the owner's own account limited to the project repository, with `main` protected so only the owner merges; a machine account for the lab is a possible later change). `repo` is `<owner>/<name>` on github.com; the lab pushes to `https://github.com/<owner>/<name>.git` and calls GitHub's REST API (Section 5.5.6). `token_file` (`secrets/github_token`) and `merge_token_file` are relative to the private repository and must pass `agent.check_private`, as `wandb.key_file`. `merge_token_file` (`secrets/github_merge_token`, default null) is the second, merge-capable token of the test repository, used only by the stand-in's test-only merge button; it is refused at the start unless `lab.professor` is `stand_in` (owner, Q-TRUST-2 (a); D-125). `poll_minutes` (default 5) spaces `serve`'s reads of open pull requests (Section 5.5.6) | 2 |
@@ -1389,7 +1389,7 @@ record it touches so Phase 1 results stay recognizable later.
   `full_evals_exhausted`, `paused`, `not_offered`, `round_cap`, `too_long`,
   `unverified_reference`, `unresolved_placeholder`, `duplicate_open`, `too_many_open`,
   `rate_limited`, `fetch_refused`; from Phase 2 (revision 6, Section 5.5) also `unreviewed` (no passed
-  review covers the commit; the refusal names the review the lab started), `review_failed` (the
+  review covers the commit, and none is running for it), `review_pending` (a review of the commit is running or not yet submitted; the refusal names it, and the agent tries again after `review.submitted`; D-208), `review_failed` (the
   commit lies in a failed review's range and no later review passed; the refusal names the failed
   review, and only `request_review` with `recheck_of` follows; revision 6 review, finding 11),
   `checks_failed` and `audit_pending` (`record_verdict`), and `github_unavailable` (a push or a call to GitHub failed; the call changed nothing and may be repeated; package F, D-143).
@@ -1840,7 +1840,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 5. **What blocks acceptance** (owner, Q-TRUST-1 (c)). `record_verdict` with `accept: true` is
    refused with `checks_failed` while `checks` is `failed`, with `audit_pending` until the audit of the
    report and of each released gap-flagged candidate it names is written (the limits of Section 5.5.1 make
-   sure it is), and with `review_failed` or `unreviewed`
+   sure it is), and with `review_failed`, `review_pending` or `unreviewed`
    until every trial commit of the report is covered by a passed review (owner, Q-TRUST-7 (b);
    Section 5.5.3, item 2). It fails closed from phase 2: a lab without checkers refuses with
    `not_offered`, and a report that names no trials with `unreviewed` (the acceptance claims a
@@ -1874,7 +1874,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
       smallest `b..commit` range (a head of a passed review, a commit it vouched for, an exempt change, or
       `baseline_commit`; the earliest journal position on a tie; D-135, seventh addendum, C1, widened to every
       covered commit by the D-134 addendum, so a reviewer reads only new code); the
-      nomination is refused with `unreviewed`, naming the review, and nothing is reserved (the
+      nomination is refused with `review_pending`, naming the review, and nothing is reserved (the
       assignment names the one commit);
    3. at an `open_pull_request` whose head is not covered, over `b..head` with `b` chosen as for a
       nomination, with the same refusal;
@@ -1981,7 +1981,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    log (`review_voided`). What the failure caused outside the review rules is not undone.
 6. **Early review and the hold** (Q-REVIEW-1, option (e); D-134 addendum). From phase 2 the first `submit_trial` call on a commit that is not
    covered runs, and starts that commit's review (kind `first_batch`, over the change since the covered commit that leaves the smallest range; its assignment names the one commit).
-   Further `submit_trial` calls on that commit are refused with `unreviewed` until the review passes (and with `review_failed` if it fails): the refusals
+   Further `submit_trial` calls on that commit are refused with `review_pending` until the review passes (and with `review_failed` if it fails): the refusals
    are those of `require`. At most one early review is open for an approach, so while one is open a call on any other uncovered commit of that approach also waits.
    A review before a hidden evaluation (item 1.2) and at a report (item 1.1, Q-TRUST-7) stays as built. A call given `minor: true` skips the early review and the hold if
    no failed commit or tree that nothing settles lies at or below its commit (the batch is then refused with `review_failed`, as
@@ -2567,7 +2567,7 @@ window only after the pause succeeded, so a failing pause is tried again at the 
 | Class | Rules | Effect |
 | --- | --- | --- |
 | Attack: what a confused agent cannot cause | `auth` (another agent's token, or none), `framing`; from lab tools, `fetch_attack`: the `fetch_refused` of a tree entry named `.the_lab` or of an R-READ refusal of the bundle, reported under its own rule name (Section 5.1) | `security.refused` to the owner, urgent (Plan L1081). `pings.attack_refusals_pause` of them from one agent within an hour pause that agent (`agent.paused`, cause `security`); the owner resumes it with `resume <agent>` |
-| Policy | `route`, `bad_path` (the proxy's path rule is a character allowlist that a trailing slash already breaks), `bad_json`, `bad_query`, `body_too_large`, `no_humans`, `postdoc_unreachable`, `lab_thread`, `bad_reference`, `unknown_recipient`, `message_size`, `rate_limit`, `concurrency`; every other tool refusal, `role`, `not_offered` and the other gate-3 fixed paths included | Counted per agent and rule; the counts appear in the digest and on the agents page. When one agent's policy refusals in the last hour pass `pings.policy_refusals_per_hour`, `agent.policy_refusals` goes to the owner. A lab tool's refusal of a rule in `pings.REPEAT_RULES` (`invalid`, a wrong argument; `unreviewed` and `audit_pending`, the lab's "not yet, try again after the review or audit is submitted") with the same agent and text as one counted in the last 60 seconds counts once toward this alarm (the digest and agents-page counts are unchanged); every other refusal counts, because the boundary rules (`bad_path`, `route`, `role`, ...) carry fixed text that distinct probes share (D-198) |
+| Policy | `route`, `bad_path` (the proxy's path rule is a character allowlist that a trailing slash already breaks), `bad_json`, `bad_query`, `body_too_large`, `no_humans`, `postdoc_unreachable`, `lab_thread`, `bad_reference`, `unknown_recipient`, `message_size`, `rate_limit`, `concurrency`; every other tool refusal, `role`, `not_offered` and the other gate-3 fixed paths included | Counted per agent and rule; the counts appear in the digest and on the agents page. When one agent's policy refusals in the last hour pass `pings.policy_refusals_per_hour`, `agent.policy_refusals` goes to the owner. A lab tool's refusal of a rule in `pings.POLICY_REPEAT_SECONDS` (`invalid`, a wrong argument, 60 s; `review_pending` and `audit_pending`, the lab's "not yet, try again after the review or audit is submitted", 3600 s) with the same agent, rule and text as one counted within that rule's window counts once toward this alarm (the digest and agents-page counts are unchanged); every other refusal counts, because the boundary rules (`bad_path`, `route`, `role`, ...) carry fixed text that distinct probes share (D-198) |
 
 ## 7. Console, approvals and commands [WP2b; the commands row is WP2a]
 
@@ -2662,7 +2662,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `alert.cleared` | professor | no | research | Review W9 |
 | `lab.paused` (`usage`, `site_ceiling`, `command`, `stalled`) | owner | yes, at most once an hour per cause | usage | Plan L1080; review R3-4 |
 | `agent.paused` (`usage_dispute`, `security`) | owner | yes | security | Sections 2.3, 6; reviews R3-4, R3-7 |
-| `agent.policy_refusals` (one agent past `pings.policy_refusals_per_hour`, identical `REPEAT_RULES` refusals within 60 s counted once) | owner | no | security | Section 6; review R3-6; D-198; D-208 |
+| `agent.policy_refusals` (one agent past `pings.policy_refusals_per_hour`, identical `POLICY_REPEAT_SECONDS` refusals counted once per window) | owner | no | security | Section 6; review R3-6; D-198; D-208 |
 | `security.refused`, `security.console_login`, `lab_manager.takeover` | owner | yes | security | Plan L1081; Sections 6, 7, 9 |
 | `lab_manager.restarted` | owner | yes | operations | Plan L1082; Section 9. "Could not be restarted" needs an outside watchdog, which Perlmutter does not allow today (Plan L724), so it is not sent |
 | `scorer.failed` | owner | yes | operations (or `hidden`, by the rule above); grouped per student | Section 4; review R3-7 |
@@ -3198,7 +3198,7 @@ Items 27 to 34 are new in revision 5, items 35 to 40 in revision 6, and item 41 
     the lab writes the record itself: an audit `concerns`, a review `fail`, an investigation
     `not_finished`. One session per role at a time.
 37. **Review triggers refuse and start** (Section 5.5.3; D-122): a nomination or a pull request on
-    unreviewed code is refused with `unreviewed` while the lab starts the review, rather than held,
+    unreviewed code is refused with `review_pending` while the lab starts the review, rather than held,
     so nothing is reserved while a review waits. A commit is covered only if a passed review's
     range holds it and no failed range does; a failed range is only what no earlier passed review
     of the approach covered, so a failed review never takes coverage away, and a fault found in
@@ -3684,7 +3684,7 @@ agent's rulings D-119 to D-126. Each row names the plan's open point it settles.
 | Q-TRUST-4 (c) | No interface change: both readings of "an over-budget job" are planted in the acceptance test (phase2 Sec. 6.2, F3) | — |
 | Q-TRUST-5 (a); phase2 Sec. 2.2; round counting (Section 5.5.4; D-133) | Round counting: `submit_trial(comparison: true)`, a lab-added reference arm, `comparison` in the run record, rounds counted at submission and refused past `refinement.max_rounds`; `approach.refines: baseline`; the final hidden evaluation as a `refinement` candidate with no number and verdict `adopted` or `not_adopted`; `problem.reference`; `refinement.*` read from Phase 2 for the baseline only (D-124) | 2.3, 2.4, 3.3, 3.4, 5.2, 5.3 gate 8a, 5.5.4 |
 | Q-TRUST-6 (c); phase2 Sec. 2.6, item 1 | `what_if` may run the fault report's patch on working cases in the scorer's container, and on hidden cases after a `hidden_patch_run` approval that only the owner decides; hidden results go to the owner-only section alone; what-if records live in `state/what_if/`, never in `state/runs/<id>/scores/` (D-126) | 1.2, 1.3, 3.4, 5.2, 5.5.7, 8, 12 |
-| Q-TRUST-7 (b); phase2 Sec. 2.4, item 1 | The lab starts a review at each report, at each nomination of an unreviewed commit and at each pull request; the latter two are refused with `unreviewed` while it does; `record_verdict`'s acceptance needs the report's review passed; trials before a review are exploratory and count once covered. Plan L945's trigger is dropped (D-122) | 4, 5.1, 5.2, 5.5.3 |
+| Q-TRUST-7 (b); phase2 Sec. 2.4, item 1 | The lab starts a review at each report, at each nomination of an unreviewed commit and at each pull request; the latter two are refused with `review_pending` while it does; `record_verdict`'s acceptance needs the report's review passed; trials before a review are exploratory and count once covered. Plan L945's trigger is dropped (D-122) | 4, 5.1, 5.2, 5.5.3 |
 | phase2 Sec. 2.3, items 2, 3 (*mine*) | Checker sessions: one per role at a time, queued as `created` agents through the cold start's path; limits `checkers.<role>.max_tool_calls` and `.max_minutes` (the plan's "turn limit", renamed because "turn" already means a `Stop` firing); at the limit the lab writes the record; `assignment.json` (D-119) | 0, 1.2, 2.3, 2.4, 5.4, 5.5.1, 8 |
 | phase2 Sec. 2.3, item 4 (*mine*) | The gap flag is computed at release from the released rounded score and the visible working score, and starts an audit of the candidate (`skeptic-C-<P>-<i>`, audit target `C-id`) (D-120) | 0, 3.3, 3.4, 5.5.2 |
 | phase2 Sec. 2.4, item 2 | `SETTLED` gains `scored` and `reviewed`; a trial settles its batch only on its first move into a settled state (D-123) | 4 rule 9, 5.3 gate 6, 5.5.3 |

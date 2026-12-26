@@ -33,7 +33,7 @@ def rewritten(gh):
     h2 = gh.commit("other.py")  # pushed to the approach branch on the mirror
     with pytest.raises(Refusal) as refused:
         gh.open()
-    assert refused.value.code == "unreviewed"
+    assert refused.value.code == "review_pending"
     gh.review()
     assert not gh.checkers.ancestor(h1, h2)
     return h1, h2

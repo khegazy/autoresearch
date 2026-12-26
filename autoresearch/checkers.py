@@ -347,7 +347,7 @@ def not_covered(head: str, review: str | None, status: str) -> Refusal:
             if status == "started"
             else f"review {review} of it has not been submitted yet"
         )
-        return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
+        return Refusal("review_pending", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
     return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: no review of it has passed and none is named for it. Ask for one with request_review")  # fmt: skip
 
 
@@ -957,7 +957,7 @@ class Checkers:
     ) -> None:
         """Refuse unless every commit is covered by a passed review (the nomination, the pull request and ``record_verdict``; spec Sec. 5.5.3, item 1).
 
-        ``review_failed`` names the failed review; ``unreviewed`` names the review that is pending or that this call started (see
+        ``review_failed`` names the failed review; ``review_pending`` names the review that is pending or that this call started (see
         :meth:`review_of` for ``start``). Both texts name only a review and a commit of the caller's own approach: nothing about a hidden run.
         """
         if (found := self.review_of(approach, commits, start))[2] != "covered":
@@ -977,7 +977,7 @@ class Checkers:
            from the last flagged commit, stops a large change from being split into small flagged commits. The commit stays uncovered, and the batch
            goes to the journal (``trial.minor``) for the postdoc and the reviewer. A ``minor`` batch over the cap is refused (``unreviewed``).
         4. **First batch on new code:** the batch runs and starts the commit's review (kind ``first_batch``), if the approach has no other early review open.
-        5. **Anything else is held** until the review passes: the commit's review is pending (``unreviewed``), or another early review of the approach is open.
+        5. **Anything else is held** until the review passes: the commit's review is pending (``review_pending``), or another early review of the approach is open.
         """
         sub, repo = self.sub, self.sub.root / "project"
         found = self.review_of(approach, [commit])
@@ -1021,7 +1021,7 @@ class Checkers:
         agents = sub.state_dir / "agents"
         open_ = [p.parent.name for p in sorted(agents.glob("reviewer-*/assignment.json")) if (a := self.assignment(p.parent.name)) and a.kind == "first_batch" and a.detail.get("approach") == approach.id and self.written(p.parent.name) is None]  # fmt: skip
         if open_:
-            raise Refusal("unreviewed", f"commit {commit[:12]} is new code, and {open_[0].removeprefix('reviewer-')}, the early review of {approach.id}, is still open: a submit_trial call at another new commit waits for it. Try again after it is submitted (you are told with review.submitted)")  # fmt: skip
+            raise Refusal("review_pending", f"commit {commit[:12]} is new code, and {open_[0].removeprefix('reviewer-')}, the early review of {approach.id}, is still open: a submit_trial call at another new commit waits for it. Try again after it is submitted (you are told with review.submitted)")  # fmt: skip
         found = self.review_of(approach, [commit], {"kind": "first_batch", "requested_by": "lab_manager", "purpose": f"The first batch of {approach.id} at {commit[:12]}, code the lab has not reviewed yet."})  # fmt: skip
         if (
             found[2] != "started"
@@ -1468,7 +1468,7 @@ class Checkers:
         return assignment
 
     def store(self, record: Record, body: str, assignment: Assignment) -> None:
-        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the postdoc (who waits for it, ``audit_pending`` and ``unreviewed``) and, for an audit or a review, the author of the checked work (and a review's requester).
+        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the postdoc (who waits for it, ``audit_pending`` and ``review_pending``) and, for an audit or a review, the author of the checked work (and a review's requester).
 
         A failed audit of a candidate that a report names, which the postdoc accepted already (or the professor approved), emits
         ``report.accepted_by_postdoc`` again with ``audit_failed``, so the professor is pinged as for a report accepted after a failed audit.

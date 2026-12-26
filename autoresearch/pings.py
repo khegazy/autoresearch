@@ -170,12 +170,14 @@ SECRET_URL = re.compile(
 )  # a URL that is a secret (the Slack webhook, the heartbeat address): https, or loopback http for a test's local server
 GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
 GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
-POLICY_REPEAT_SECONDS = 60  # an identical refusal of a rule in REPEAT_RULES this soon after a counted one is not counted again (D-198, D-208)
-# Lab-tool rules whose text names the attempt (the arguments' errors, the commit and review, the report and audit), so one
-# repeated key is one mistake or one wait, never distinct probes: ``invalid`` (a wrong argument, D-198); ``unreviewed``
-# ("the review is not submitted yet, try again", polled by an agent, D-208); ``audit_pending`` (the same wait for a skeptic's audit).
-# Not in it: the boundary rules (``bad_path``, ``route``, ``role``, ...), whose fixed text distinct probes share, and the attack rules.
-REPEAT_RULES = frozenset({"invalid", "unreviewed", "audit_pending"})
+# Lab-tool rules whose repeats are not counted again: seconds within which a refusal with the same agent, rule and detail as a counted one is dropped
+# (D-198, D-208). Each rule's detail must name what the call is about, so one repeated key is one mistake or one wait and distinct attempts differ:
+# ``invalid`` (a wrong argument; the detail names the arguments' errors, 60 s: a parallel batch of one mistake); ``review_pending`` (the review of
+# the commit named in the detail is still running and the agent was told to try again after ``review.submitted``; one count an hour for a wait that
+# can last longer); ``audit_pending`` (the detail names the report and the audits owed; the same hour). Not in it: the boundary rules
+# (``bad_path``, ``route``, ``role``, ...), whose fixed text distinct probes share, the attack rules, and ``unreviewed`` (no review exists or
+# the call is not a minor change: an attempt at unreviewed code counts every time).
+POLICY_REPEAT_SECONDS = {"invalid": 60, "review_pending": 3600, "audit_pending": 3600}
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
 MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); the rest go in the next window
 # A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
@@ -372,8 +374,8 @@ class RefusalMonitor:
     them from one agent within an hour pause that agent (``agent.paused``, cause
     ``security``). Policy refusals are counted per agent; past
     ``pings.policy_refusals_per_hour`` in an hour, ``agent.policy_refusals`` is raised. A
-    lab tool's refusal of a rule in ``REPEAT_RULES`` (a wrong argument, or "not yet": a review or audit still to come) with the same agent and detail as one
-    already counted in the last ``POLICY_REPEAT_SECONDS`` is not counted again (a batch of
+    lab tool's refusal of a rule in ``POLICY_REPEAT_SECONDS`` (a wrong argument, or "not yet": a review or audit still to come) with the same agent, rule and detail as one
+    already counted within that rule's number of seconds is not counted again (a batch of
     identical calls is one mistake, a poll of a pending review is one wait, D-198, D-208). Every other refusal counts: the boundary rules
     (``bad_path``, ``route``, ``role``, ...) carry fixed text, so a repeat rule would hide
     distinct probes behind one key. A
@@ -407,8 +409,8 @@ class RefusalMonitor:
         )
         self._windows: dict[tuple[str, bool], deque[float]] = {}
         self._counted: dict[
-            str, dict[str, float]
-        ] = {}  # per agent: the REPEAT_RULES details counted in the last POLICY_REPEAT_SECONDS, oldest first
+            tuple[str, str], dict[str, float]
+        ] = {}  # per (agent, rule): the details counted within that rule's POLICY_REPEAT_SECONDS, oldest first (one window per table, so insertion order is expiry order)
         self._lock = threading.Lock()  # the proxy calls from worker threads
 
     def __call__(self, agent: str, rule: str, detail: str) -> None:
@@ -419,11 +421,12 @@ class RefusalMonitor:
         """
         with self._lock:
             now, attack = self._clock(), rule in ATTACK_RULES
-            if rule in REPEAT_RULES:
-                counted = self._counted.setdefault(agent, {})
+            if rule in POLICY_REPEAT_SECONDS:
+                counted = self._counted.setdefault((agent, rule), {})
                 while (
                     counted
-                    and next(iter(counted.values())) <= now - POLICY_REPEAT_SECONDS
+                    and next(iter(counted.values()))
+                    <= now - POLICY_REPEAT_SECONDS[rule]
                 ):
                     del counted[
                         next(iter(counted))

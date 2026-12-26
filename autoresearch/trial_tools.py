@@ -396,7 +396,7 @@ class TrialTools:
         ------
         Refusal
             ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the case set is
-            incomplete, or two job slots exceed ``jobs.total_max``, or, at phase 2, the commit is new and fails the lab's tree check against ``main`` so no review can start, D-184), ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered``,
+            incomplete, or two job slots exceed ``jobs.total_max``, or, at phase 2, the commit is new and fails the lab's tree check against ``main`` so no review can start, D-184), ``review_pending``, ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered``,
             ``full_evals_exhausted``, ``budget_problem`` or ``budget_site``.
         """
         sub, lab = self.sub, self.sub.lab

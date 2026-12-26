@@ -108,7 +108,7 @@ def test_a_failed_review_with_a_recheck_still_pending_is_refused_until_the_reche
     rv.nominate(rv.head)
     rv.review("fail")  # RV-001
     assert (
-        rv.nominate(rv.commit("fix"))["code"] == "unreviewed"
+        rv.nominate(rv.commit("fix"))["code"] == "review_pending"
     )  # RV-002, its recheck, pending
     got = void("RV-001")
     assert (
@@ -157,7 +157,7 @@ def test_a_recheck_that_failed_on_its_merits_after_its_original_was_voided_is_a_
     )  # RV-002 is a first failure now: not dead
     second = rv.commit("fix thrice")
     assert (
-        rv.nominate(second)["code"] == "unreviewed"
+        rv.nominate(second)["code"] == "review_pending"
     )  # a recheck of RV-002 starts, not review_failed
     again = rv.assignment("reviewer-RV-003")
     assert (
@@ -317,7 +317,7 @@ def test_a_recheck_started_after_the_void_starts_where_a_first_review_does_and_i
     rv.review("fail")  # RV-002, first..second
     assert void("RV-001")["ok"]
     third = rv.commit("fix thrice")
-    assert rv.nominate(third)["code"] == "unreviewed"
+    assert rv.nominate(third)["code"] == "review_pending"
     again = rv.assignment("reviewer-RV-003")
     assert again.detail["recheck_of"] == ["RV-002"] and again.target == f"{rv.base}..{third}"  # fmt: skip
     rv.review("pass")
@@ -455,7 +455,7 @@ def test_two_owed_failures_one_with_a_sound_base_and_one_without_are_rechecked_f
     rv.review("fail")  # RV-002, A-001's recheck
     assert void("RV-001")["ok"]
     nominate_two = second_approach(rv, c1)
-    assert nominate_two()["code"] == "unreviewed"
+    assert nominate_two()["code"] == "review_pending"
     rv.review("fail")  # RV-003, A-002 over base..c1
     c3 = rv.commit("fix thrice")
     rv.scored(c3)
@@ -480,7 +480,7 @@ def test_a_voided_failed_recheck_leaves_its_failure_open_for_a_new_recheck(rv, v
     assert void("RV-002")["ok"]
     fix = rv.commit("fix thrice")
     assert (
-        rv.nominate(fix)["code"] == "unreviewed"
+        rv.nominate(fix)["code"] == "review_pending"
     )  # RV-001 is open for its one recheck again
     again = rv.assignment("reviewer-RV-003")
     assert (

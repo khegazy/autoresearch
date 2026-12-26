@@ -67,7 +67,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    `run.batch` and `result.started_at` (`get_trial`), never from how you submitted them.
    *Review of new code (from phase 2).*
    - **A new commit starts its review.** The first `submit_trial` call on new code (a commit no passed review covers) runs, and it also starts
-     that code's review by a reviewer. Until the review passes, the lab refuses every further `submit_trial` call on that code with `unreviewed`, and it names
+     that code's review by a reviewer. Until the review passes, the lab refuses every further `submit_trial` call on that code with `review_pending`, and it names
      the review: use the wait to write your notes, or work on code that is already covered. This is the early-review wait: while an early review of your new code is open, further calls wait. You have at most one review of this kind open per approach. You may also ask for a review yourself with `request_review`: give the `commit_range` (`base..head`, both full commit ids; `base` is the problem's baseline commit or the head of a passed review, and for the recheck of a failed review the head of that review), a `purpose` and, for the one recheck of a failed review, `recheck_of`. It answers with the review and a `status` of `started`, `covered` or `pending`.
    - **A failed review** refuses the code, and `lab_state` shows its findings. Fix it in a new commit that builds on it (its review is then the recheck,
      allowed once), or abandon it: reset your branch to a covered commit and write new code that holds neither the failed commit nor its tree, and the
@@ -114,7 +114,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
 7. **Propose a change to the project's shared code** with `open_pull_request` (only if the lab offers it): give a
    `description` of what the change does and why. The lab pushes your approach branch and opens the pull request for
    the owner, and writes its title and body itself; your description appears there as plain text. The branch head must
-   be covered by a passed review: otherwise the call is refused with `unreviewed` and the lab starts the review, or
+   be covered by a passed review: otherwise the call is refused with `review_pending` (the lab starts the review) or `unreviewed`, or
    because a review of it failed. Call it again after you commit more and the new head is reviewed; the same pull request is
    updated. If the change fixes a bug that every problem's reference should be free of (for example a fault in code that several
    approaches share), set `bug_fix` and name your own `finding` that announces it: the lab then merges it
