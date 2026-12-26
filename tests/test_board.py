@@ -20,6 +20,7 @@ from autoresearch.flow_tools import (
     overlap,
     words,
 )
+from autoresearch.pings import addressed_to
 from autoresearch.records import (
     Approach,
     Finding,
@@ -84,7 +85,7 @@ def answers(posted, answer="unrelated", problem_answer="unrelated"):
 
 def notices(lab, agent):
     """The ``intent.notice`` events addressed to ``agent``: ``(summary, text)``."""
-    return [(e["summary"], e["data"]["text"]) for e in read_jsonl(lab.events.path) if e["event"] == "intent.notice" and e["data"]["agent"] == agent.lab_id]  # fmt: skip
+    return [(e["summary"], e["data"]["text"]) for e in read_jsonl(lab.events.path) if e["event"] == "intent.notice" and agent.lab_id in addressed_to(e["data"])]  # fmt: skip
 
 
 def news(lab, agent):
@@ -567,6 +568,14 @@ def test_an_addresses_or_informs_answer_notifies_the_postdoc_and_the_students_on
     assert notices(lab, PEER) == notices(lab, POSTDOC) and not notices(
         lab, lab.agent
     )  # the answerer is not told of its own answer
+    told = [
+        e["data"]["agent"]
+        for e in read_jsonl(lab.events.path)
+        if e["event"] == "intent.notice"
+    ]
+    assert told == [["postdoc", PEER.lab_id]] or told == [
+        [PEER.lab_id, "postdoc"]
+    ]  # one event for one text, to both (D-196)
     assert "intent.notice" in news(lab, POSTDOC)
 
 

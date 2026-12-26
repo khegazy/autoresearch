@@ -100,6 +100,7 @@ from autoresearch.records import (
 from autoresearch.sessions import (
     CHECKER_ROLES,
     MIRROR_MOUNT,
+    NOTEBOOK_MOUNT,
     STALL_PAUSE_HOURS,
     AgentsConfig,
     LabManagerConfig,
@@ -815,7 +816,7 @@ async def serve(
         private / "standin_materials"
     )  # copied into the stand-in's home at the first start (step 8)
     claude_token = private.parent / "secrets" / "claude_token"
-    mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
+    mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, NOTEBOOK_MOUNT: lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
     if site.site_hook:
         mounts[str(site.site_hook)] = site.site_hook
     read_claude_token(

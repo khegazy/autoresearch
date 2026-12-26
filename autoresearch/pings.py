@@ -132,17 +132,17 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a student was replaced, that its open requests were closed, and that the successor needs a share (D-081) (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
     "request.replied": ("journal", False, "research"),  # a reply in a request's thread: the postdoc's wakes the idle student that asked, a student's wakes the idle postdoc; also the postdoc's agreement or objection (``FlowTools.reply_request``, ``agree_approach``; D-078)
     "request.opened": ("journal", False, "research"),  # a student's request, report or approach note reached the postdoc: wakes an idle postdoc (``FlowTools.open_request``; ``lab_view.ADDRESSED``; D-078)
-    "citation.flagged": ("journal", False, "research"),  # a fetched commit cites a key the library lacks or has not verified in a ``# Ref:`` comment: news for its author and, as a second event, the postdoc (``Library.flag_citations``; ``lab_view.ADDRESSED``)
+    "citation.flagged": ("journal", False, "research"),  # a fetched commit cites a key the library lacks or has not verified in a ``# Ref:`` comment: news for its author and the postdoc, one event with ``data.agent`` a list (``Library.flag_citations``; ``lab_view.ADDRESSED``; D-196)
     "relay.sent": ("journal", False, "research"),
     "checker.limit_reached": ("owner", False, "operations"),  # a checker reached ``max_tool_calls`` or ``max_minutes`` and the lab wrote its record; with ``data.reason: budget_review`` it wrote none and keeps the assignment open, and ``data.agent: postdoc`` makes it news for the postdoc (``Control.end_checkers``; spec Sec. 5.5.1)
     "audit.refused": ("journal", False, "research"),  # the skeptic's audit of a report cannot start (``Checkers.start_audits``): news for the postdoc in ``data.agent``, once; ``lab_view.ADDRESSED``
     "audit.start_failed": ("owner", True, "operations"),  # a skeptic could not be made for a target for a reason that is not a refusal (the server's registration cap, a failed clone; ``Checkers.start_audits``): once for each target; the audit waits and is tried again at every step (D-192)
     "audit.submitted": ("journal", False, "research"),  # a checker's record (or the lab's, at a limit) reached its addressee ``data.agent`` (``Checkers.store``; ``lab_view.ADDRESSED``)
     "review.submitted": ("journal", False, "research"),
-    "review.voided": ("journal", False, "research"),  # the owner voided a failed review that the lab failed, not the code: news for its author and, as a second event, the postdoc (``data.agent``; ``Checkers.void_review``; ``lab_view.ADDRESSED``; D-180)
+    "review.voided": ("journal", False, "research"),  # the owner voided a failed review that the lab failed, not the code: news for its author and the postdoc, one event with ``data.agent`` a list (``Checkers.void_review``; ``lab_view.ADDRESSED``; D-180, D-196)
     "trial.minor": ("journal", False, "research"),  # a batch was flagged ``minor`` or changed only configuration files, so it ran without an early review (``Checkers.hold``): news for the postdoc and, in ``lab_state``, for the reviewer of a range that holds the commit
     "investigation.submitted": ("journal", False, "research"),
-    "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receiver (``data.agent``; ``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2)
+    "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receivers, one event with ``data.agent`` a list for each notice text (``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2, D-196)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip
 # Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
@@ -210,6 +210,12 @@ class Event(Strict):
         ]
     ] = Field(default_factory=list)
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+def addressed_to(data: dict[str, Any]) -> list[str]:
+    """Return the agents an event is for: ``data["agent"]`` is one id (older journals, and every event for one agent) or a list of ids (D-186, D-196); none if absent."""
+    to = data.get("agent")
+    return [to] if isinstance(to, str) else list(to or ())
 
 
 class Channels(Strict):
@@ -666,7 +672,7 @@ class Pinger:
             elif routing.owner_event:
                 group = (
                     event.event,
-                    event.data.get("agent", ""),
+                    tuple(addressed_to(event.data)),  # a list is not hashable
                     event.data.get("rule") or event.data.get("cause") or "",
                     routing.audience,  # a hidden event never shares a group with an agent-visible one
                 )

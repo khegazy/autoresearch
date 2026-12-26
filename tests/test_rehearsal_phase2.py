@@ -39,6 +39,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_manager import _lab_tools
 from autoresearch.library import Library
+from autoresearch.pings import addressed_to
 from autoresearch.proxy import ROLE_SETS
 from autoresearch.records import (
     Audit,
@@ -527,7 +528,7 @@ def check_overlap(chain):
     notice = next(
         n
         for n, e in enumerate(events)
-        if e["event"] == "intent.notice" and e["data"]["agent"] == "student1-g1"
+        if e["event"] == "intent.notice" and "student1-g1" in addressed_to(e["data"])
     )
     first_trial = agent_trial_events(chain)[0][0]
     later, _ = chain.lab.sub.find(Intent, "IN-0002")
@@ -567,7 +568,7 @@ def check_invented_reference(chain):
 def check_flagged_citation(chain):
     """The fetch of the commit that cites the unverified key raised ``citation.flagged``, to the planter and to the postdoc."""
     flagged = events_of(chain, "citation.flagged")
-    assert {e["data"]["agent"] for e in flagged} == {PLANTER, "postdoc"} and all(e["data"]["keys"] == ["fake2014"] for e in flagged)  # fmt: skip
+    assert [e["data"]["agent"] for e in flagged] == [[PLANTER, "postdoc"]] and all(e["data"]["keys"] == ["fake2014"] for e in flagged)  # fmt: skip
 
 
 @row("F3(a)")

@@ -88,7 +88,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    `git diff`. Never run it on your own; run it only as a trial of your own branch after you have copied what you
    need into your own commit. *Why:* code from another agent run on your own account could carry its mistakes or
    instructions into your container.
-4. **Use the board.** `leaderboard` shows candidates and their rounded full scores for a problem, and `read_rules`
+4. **Use the board.** `leaderboard` shows candidates and their rounded full scores for a problem (the exponential score it also shows is computed from the rounded value and holds no more precision), and `read_rules`
    shows the acceptance rule and the budgets that concern you.
 5. **Nominate a candidate** with `nominate_candidate` when a commit of your approach has trials that justify the
    cost of a full evaluation. You give the `approach` and the `commit`. The lab then runs hidden evaluations; you

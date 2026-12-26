@@ -302,7 +302,7 @@ class TrialTools:
     def leaderboard(
         self, agent: Agent, arguments: LeaderboardArguments
     ) -> dict[str, Any]:
-        """Return a problem's candidates in rank order, scores rounded to multiples of delta, with verdicts only once released (spec Sec. 5.2, R-VIEW)."""
+        """Return a problem's candidates in rank order, scores rounded to multiples of delta (``full_score`` is the exponential of the rounded value, so it holds no more precision), with verdicts only once released (spec Sec. 5.2, R-VIEW)."""
         if not any(
             p.id == arguments.problem for p in list_records(self.sub.notebook, Problem)
         ):

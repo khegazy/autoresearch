@@ -71,6 +71,7 @@ from autoresearch.sessions import (
     CHECKER_ROLES,
     CHECKER_WAITING,
     FUTURE_SKEW_S,
+    NOTEBOOK_MOUNT,
     STALL_PAUSE_HOURS,
     AdmissionDelayed,
     Sessions,
@@ -1059,7 +1060,11 @@ class Control:
                 if (
                     self.sessions.read_record(new).stop_reason == "created"
                 ):  # not started by a nested retry
-                    self.sessions.start(new, note and HANDOFF_PROMPT.format(note=note))
+                    self.sessions.start(
+                        new,
+                        note
+                        and HANDOFF_PROMPT.format(notebook=NOTEBOOK_MOUNT, note=note),
+                    )
             except AdmissionDelayed as delay:
                 with self._lock:
                     self.queue.append((self.clock(), new))

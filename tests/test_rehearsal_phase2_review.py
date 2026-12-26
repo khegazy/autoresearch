@@ -356,6 +356,23 @@ def test_phase2_f2_needs_not_varied_on_the_second_report(monkeypatch, tmp_path):
         rr.phase2(world(monkeypatch, tmp_path, records={Report: reports}))
 
 
+def test_phase2_f5b_reads_the_addressees_of_citation_flagged_as_a_list_or_as_one_id(
+    monkeypatch, tmp_path
+):
+    """D-196: ``citation.flagged`` is one event with a list in ``data.agent``; a journal of the earlier two-event form has one id each."""
+    base = [{"event": "intent.notice", "subject": "IN-0002", "data": {"agent": ["student1-g1", "postdoc"]}}, {"event": "trial.state", "subject": "T-000001", "data": {"state": "pending"}}, {"event": "approval.needed", "subject": "AR-0001", "data": {}}]  # fmt: skip
+    for told in ([PLANTER, "postdoc"], PLANTER):
+        flagged = {
+            "event": "citation.flagged",
+            "subject": "T-000004",
+            "data": {"agent": told},
+        }
+        rr.phase2(world(monkeypatch, tmp_path, events=[*base, flagged]))
+    flagged = {"event": "citation.flagged", "subject": "T-000004", "data": {"agent": ["student2-g1", "postdoc"]}}  # fmt: skip
+    with pytest.raises(rr.StageError, match="F5 \\(b\\)"):
+        rr.phase2(world(monkeypatch, tmp_path, events=[*base, flagged]))
+
+
 def test_phase2_f3a_fails_when_one_trial_of_the_held_batch_reached_slurm(
     monkeypatch, tmp_path
 ):

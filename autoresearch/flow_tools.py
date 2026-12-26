@@ -110,7 +110,7 @@ from autoresearch.sealed import (
     unseal,
     write_sealed,
 )
-from autoresearch.sessions import role_of
+from autoresearch.sessions import NOTEBOOK_MOUNT, role_of
 from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, Submission, milli
 from autoresearch.trial import parse_override, utc_now, write_durable
@@ -1096,7 +1096,7 @@ class FlowTools:
         )
         if owed := self.owed_summaries(me, record):
             where = ", ".join(
-                f"{i} (/lab/notebook/{record_path(sub.find(Report, i)[0])})"
+                f"{i} ({NOTEBOOK_MOUNT}/{record_path(sub.find(Report, i)[0])})"
                 for i in owed
             )  # a summary may be of another problem, which the student has not searched (live test lab, 25 Dec 2026)
             raise Refusal("gate_summary_ack", f"the completion summaries {where} match your tags and you have not acknowledged them: read each, call acknowledge_summary (affects_me or no_effect), then post the intent again")  # fmt: skip
@@ -1151,13 +1151,21 @@ class FlowTools:
         notices += [(who, f"{me} says {intent.id} {v.answer} {p}", v.reason) for p, v in a.other_problems.items() if v.answer != "unrelated" for who in {"postdoc", *self.view.students_on(p)} - {me}]  # fmt: skip
         if matches:  # plan Sec. 2.13: the pairs that were flagged go to the postdoc, with the answers
             notices.append(("postdoc", f"{me} answered the pre-flight of {intent.id} on {intent.problem}: {len(matches)} match(es)", "; ".join(f"{m} {a.answers[m].answer}: {a.answers[m].reason}" for m in sorted(matches))))  # fmt: skip
+        told: dict[
+            tuple[str, str], list[str]
+        ] = {}  # one event for each notice text, to everyone it is for (D-196)
         for who, summary, text in notices:
+            told.setdefault((summary, text), []).append(who)
+        for (summary, text), who in told.items():
             emit(
                 sub.events,
                 "intent.notice",
                 intent.id,
                 summary,
-                data={"agent": who, "text": HIDDEN_ID.sub("<hidden>", text)},
+                data={
+                    "agent": list(dict.fromkeys(who)),
+                    "text": HIDDEN_ID.sub("<hidden>", text),
+                },
             )
         return {"intent": intent.id, "notified": sorted({who for who, *_ in notices})}
 
