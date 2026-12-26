@@ -837,7 +837,10 @@ class Sessions:
                 folder / "resume.json", record.model_dump_json(indent=2) + "\n"
             )
         except BaseException:  # whatever fails before the record: no registration is left that no record names
-            self.deregister(api_id, best_effort=True)
+            if not (
+                folder / "resume.json"
+            ).exists():  # a record that was written keeps its id; the next start re-registers it if need be
+                self.deregister(api_id, best_effort=True)
             raise
         return record
 
@@ -1640,6 +1643,8 @@ class Sessions:
                 record.state != "replaced" or self.wind_down_file(agent_id).exists()
             ):  # not yet, or a crash left the wind-down pending
                 self.stop(agent_id, reason="replaced", state="replaced", wind_down=wind_down)  # fmt: skip
+            else:  # replaced already: an earlier stop may have failed before its deregistration
+                self.deregister(record.lab_api_agent_id, best_effort=True)
         self.create(new_id)
         return new_id
 
