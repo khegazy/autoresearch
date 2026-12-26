@@ -57,12 +57,16 @@ def test_the_scripted_program_prints_no_step_name_to_its_pane(tmp_path, capsys):
     assert "F4-nominate" not in pane and "FAILED" not in pane, pane
 
 
-def test_the_successor_of_a_scripted_slot_finds_a_scenario_in_its_role_file():
-    """D-147 keys ``lab_manager.scripted`` by slot so that ``student3-g2`` stays scripted; the role file built by
-    ``build_private_role_file`` is keyed by agent id (``student3-g1``), and ``scenario_of`` then raises ``KeyError`` for the successor: its
-    program dies at its first line with a traceback naming ``SCENARIO``, which the pane (and so ``agent.died``) shows."""
-    steps = agent.scenario_of({PLANTER: [{"name": "a", "idle": True}]}, "student3-g2")
-    assert isinstance(steps, list)
+def test_the_successor_of_a_scripted_slot_finds_the_slots_scenario_in_its_role_file():
+    """D-147 keys ``lab_manager.scripted`` by slot so that the slot's successors stay scripted; the role file built by
+    ``build_private_role_file`` is keyed by the id of the agent it was built for, and ``scenario_of`` (D-190) finds the scenario of the slot
+    for a later generation instead of raising ``KeyError`` or idling."""
+    steps = [{"name": "a", "idle": True}]
+    assert agent.scenario_of({PLANTER: steps}, PLANTER) == steps
+    assert agent.scenario_of({PLANTER: steps}, "student3-g2") == steps
+    assert agent.scenario_of({PLANTER: steps}, "student4-g1") == [
+        {"name": "quiet", "idle": True}
+    ]
 
 
 def test_build_private_role_file_refuses_the_repository_when_imported_through_a_symlink(
