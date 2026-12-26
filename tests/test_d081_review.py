@@ -78,6 +78,7 @@ def test_read_rules_templates_name_nothing_the_lab_keeps(tmp_path):
                 "max_steps",
                 "seconds_per_step",
                 "data",
+                "config",  # D-211: which Hydra file the config check composes
             }
         text = json.dumps(got)
         for word in (

@@ -343,7 +343,13 @@ class TrialTools:
             "templates": {
                 name: t.model_dump(
                     mode="json",
-                    include={"overridable", "max_steps", "seconds_per_step", "data"},
+                    include={
+                        "overridable",
+                        "max_steps",
+                        "seconds_per_step",
+                        "data",
+                        "config",
+                    },
                 )
                 for name, t in lab.templates.items()
             },

@@ -24,6 +24,7 @@ dependencies = [
   "ruamel-yaml>=0.18",
   "pybtex>=0.24",  # the library's BibTeX entries and author names (``autoresearch/library.py``; docs/design/library.qmd Section 7)
   "defusedxml>=0.7",  # arXiv's Atom reply is untrusted XML
+  "hydra-core>=1.3,<1.4",  # the config check composes a trial's committed YAML in an ``rread`` child (D-211); the trial image has the same version, from this lock
 ]
 
 [project.scripts]
@@ -34,7 +35,7 @@ autoresearch = "autoresearch.lab_manager:main"  # `autoresearch start <private r
 docs = ["quartodoc>=0.11", "griffe<2"]
 # The test problem in examples/poisson1d/ (WP6). Kept out of the core dependencies so the
 # lab package stays light; CI installs CPU torch for it (see .github/workflows/ci.yaml).
-examples = ["torch>=2.4", "hydra-core>=1.3"]
+examples = ["torch>=2.4"]
 
 [dependency-groups]
 dev = [

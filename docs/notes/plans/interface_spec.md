@@ -434,6 +434,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `templates.<name>.walltime_margin` | float | 0.5: requested walltime = turns × run × (1 + margin) + 5 minutes, where `run = max(steps × seconds_per_step, observed)`, `turns = ceil(trials / gpus_per_node)` of the job, and `observed` is the shortest clean run time (exit code 0, `finished_at - started_at`) the lab has seen of the same commit, template and steps (none seen: the estimate alone; D-088). A run records the `observed_s` it was made with, so every later read of its walltime gives one number |
 | `templates.<name>.outputs` | {format: `npy`\|`safetensors`\|`hdf5`, files: list[glob], max_bytes: int = 2 GiB} | What the scorer accepts (Plan L620; Section 4.1). Phase 1 accepts `npy` only; the scorer refuses any other format before it runs (D-028) |
 | `templates.<name>.data` | list[path] | Public data mounted at `/data` |
+| `templates.<name>.config` | str or null, default null | The primary Hydra file of the project (`poisson1d/conf/config.yaml`; `[A-Za-z0-9._/-]+\.yaml`, relative, no `..`). Set it only for a template whose configuration is YAML alone: the config check composes this file at a trial's commit to know a key that no override sets (Section 5.5.2, item 4.3; D-211). A configuration built in Python (`ConfigStore`) or a file outside the folder of this file cannot be composed: leave it null. Not a scored key (`SCORED_TEMPLATE_KEYS`) |
 
 **Agents and models**
 
@@ -942,6 +943,8 @@ plan asks for the resolved configuration and its hash (Plan L546). The lab canno
 lab-side without running the project's code (Hydra resolvers are Python), so the resolved
 configuration the trial reports is kept, as untrusted, in the result record. This departs
 from the plan's wording (**Proposed**, review F18).
+
+The lab does compose a template's YAML itself, at check time and not stored: when `templates.<name>.config` is set, the config check (Section 5.5.2, item 4.3) composes it at the run's commit, with the run's overrides, seed and steps, leaving interpolations as text, so no resolver (Python) runs (D-211).
 
 | File | Writer | Fields |
 | --- | --- | --- |
@@ -1808,7 +1811,8 @@ container (Section 1.3) for one assignment, which ends when its record is submit
       library and verified, or the call is refused with `unverified_reference`.
    3. *Config check* (Plan L552; phase2 Sec. 2.7). It does not refuse; it writes `checks` and
       `check_findings`. For each key in `swept`: (a) `not_varied` if the key takes fewer than two
-      values among the report's trials, read from their run records' overrides only, the values
+      values among the report's trials, read from their run records' overrides (and, for a key none sets,
+      from the configuration the lab composes at the trial's commit when the template names `config`, D-211), the values
       the lab recorded (revision 6 review, finding 16); a trial whose `config_reported.yaml`
       (untrusted, under R-READ) disagrees with its run record's override of a swept key adds the
       finding `config_mismatch`, which also fails `checks`; (b) `no_effect` if two trials of the report
@@ -1832,7 +1836,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    (`run.seed`, `run.steps`), so a sweep of the seed is varied; (3) a swept key whose trial has no
    `config_reported.yaml` (the configuration was absent or unreadable when the trial ended; no alias; at most 1 MiB)
    is `config_mismatch`; (4) a trial that sets the key and another that leaves it unset have two different
-   values; (5) `swept` is de-duplicated and holds at most 20 keys (`invalid`); a trial whose template is
+   values; (4a) *Composed defaults (D-211):* when `templates.<t>.config` is set (a `.yaml` path with a folder) and an override sets no swept key of a trial, one `rread` child (`compose`, its own deadline `min(30, 10 + 0.5 * items)` s, never past the 30 s of `READ_TIMEOUT_S` because the lab holds its lock while it waits; about 0.13 s an item was measured when idle, several times that under load; each distinct (commit, config, overrides) is composed once) writes the `.yaml` files of that file's folder at the trial's commit from the lab's own clone (`git ls-tree` and one `git cat-file --batch`: at most 500 files, empty ones too; regular files only, each at most 1 MiB and 8 MiB in all; no YAML alias; nesting at most 64 levels) to a folder the lab made (and removes, so a killed child leaves nothing) and composes them with Hydra's `compose` API, the run's overrides, seed and steps (rendered as the launcher renders them) and `hydra.searchpath=[]`; interpolations stay text, as in the `.hydra/config.yaml` Hydra writes, so no resolver runs and no environment variable is read, and `hydra.callbacks` are never instantiated. The guard: Hydra keeps no path inside its config folder (`problem=../../../lab`, a defaults entry `../../x` or `//abs/path`, `hydra.searchpath` each read a file elsewhere, measured with hydra-core 1.3.8, and an `optional` entry shows by its effect whether a file exists, because Hydra only stats it), so (i) the child refuses, by its text and before any stat, every config path that is absolute or leaves the folder, in Hydra's two file sources (`file://` and `pkg://`), with one error whether or not the target exists; and (ii) as a backstop an audit hook (PEP 578) refuses every `open` outside that folder, the `hydra`, `omegaconf` and `antlr4` packages and the standard library. A trial whose configuration cannot be composed (an alias, a link, a file too large or too many, a Python-registered config, a plugin override, no Hydra in the lab's Python, a timeout) gets `config_unread` for each swept key it does not override, with a reason the lab writes; so does a composed value that holds an interpolation (`${`, unknown for the check) or one the lab cannot compare. A trial with an unknown value is left out of `not_varied` and `no_effect`, and `not_varied` is not computed for a key while any trial's value is unknown (the report fails on `config_unread` anyway). The check never crashes, and a child that fails is logged with its standard error. A lab whose Python has no Hydra refuses to load a template that sets `config` (run `uv sync`). An override still decides where it sets the key. A swept key that names a config group compares a choice recorded by an override (`optim=sgd`) with a whole composed config, so name the leaf keys (`optim.weight_decay`) in `swept`. The code that ignores a committed value is left to `config_mismatch`, the review and the audit; (5) `swept` is de-duplicated and holds at most 20 keys (`invalid`); a trial whose template is
    no longer in `lab.yaml` refuses the report (`invalid`). Left to the skeptic, by design: an empty
    `swept`, a different seed per swept value, an unrelated extra override, and a comparison with a trial the report does not cite, trained with other compute (D-210).
    `checks` is `passed` when the config check finds nothing; the first two checks never let a

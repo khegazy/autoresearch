@@ -29,8 +29,10 @@ from __future__ import annotations
 import fnmatch
 import itertools
 import json
+import logging
 import math
 import re
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import reduce
@@ -41,6 +43,7 @@ import httpx
 import yaml
 from pydantic import Field, ValidationError
 
+from autoresearch import rread
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
@@ -113,8 +116,10 @@ from autoresearch.sealed import (
 from autoresearch.sessions import NOTEBOOK_MOUNT, role_of
 from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, Submission, milli
-from autoresearch.trial import parse_override, utc_now, write_durable
+from autoresearch.trial import override_arg, parse_override, utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
+
+logger = logging.getLogger(__name__)
 
 BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
 # Spec Sec. 3.3 and Plan L410-420: what a student supplies for each reason it may give (judged ones count against the allowance from phase 3).
@@ -2386,7 +2391,9 @@ class FlowTools:
         """Return the findings of the config check of a report's ``swept`` keys over its trials (spec Sec. 5.5.2, item 4.3; D-121, D-136).
 
         A key's value in a trial is what the lab recorded (:func:`canonical`): its override in the run record, and for the template's seed and
-        step keys the run's ``seed`` and ``steps``. A trial that does not set the key has the value ``null``. For each key:
+        step keys the run's ``seed`` and ``steps``; else, if the template names a Hydra file (``templates.<t>.config``), the value in the
+        configuration the lab composes at the trial's commit (an ``rread`` ``compose`` child: the YAML at that commit and the run record's
+        overrides, seed and steps, interpolations left as text; D-211); else ``null``. For each key:
 
         1. ``not_varied``: fewer than two different values among the trials.
         2. ``no_effect``: two trials with one commit, template, seed, step count and every other value, differing only in this key, whose
@@ -2397,7 +2404,8 @@ class FlowTools:
            does not show the value the lab recorded for the key, or has none (the trial's ``out/.hydra/config.yaml`` was absent, refused by
            R-READ or not YAML). Any error in reading a value is a mismatch, never a crash. Each file is parsed once.
         4. ``config_unread``: the lab has no reading of the trial's configuration (``result.json`` ``reported`` is not ``read``: not yet, or
-           the lab failed to read it :data:`~autoresearch.records.REPORTED_ATTEMPTS` times). The lab's fault, said apart from a mismatch.
+           the lab failed to read it :data:`~autoresearch.records.REPORTED_ATTEMPTS` times), or could not compose it at the trial's commit
+           (the key is not set by an override; the reason is one of the child's phrases). The lab's fault, said apart from a mismatch.
         5. ``outputs_unread``: a trial has no recorded output hashes, so ``no_effect`` cannot be checked for it (fail closed).
 
         Parameters
@@ -2414,20 +2422,72 @@ class FlowTools:
         """
         sub, findings = self.sub, []
         values: dict[str, dict[str, str]] = {}
+        templates = {}  # trial -> its template
         for t in trial_ids:
             run = sub.runs[t]
             if (template := sub.lab.templates.get(run.template)) is None:
                 raise Refusal("invalid", f"{t} ran template {run.template!r}, which is not in lab.yaml any more, so the config check cannot read its seed and step keys")  # fmt: skip
             recorded = {k.removeprefix("+"): v for k, v in map(parse_override, run.overrides)}  # fmt: skip
+            templates[t] = template
             values[t] = {k: canonical(v) for k, v in {**recorded, template.seed_key: run.seed, template.steps_key: run.steps}.items()}  # fmt: skip
+        composing = [t for t in values if templates[t].config and any(k not in values[t] for k in swept)]  # fmt: skip
+        unknown: dict[
+            tuple[str, str], str
+        ] = {}  # (trial, key) -> why the lab does not know the value
+        if composing:  # one child for all: Hydra's import is the cost, each composition is short (D-211)
+            asked: dict[tuple, list[str]] = defaultdict(
+                list
+            )  # (commit, config, overrides) -> its trials: each is composed once
+            for t in (
+                composing
+            ):  # the overrides are the arguments the launcher passes (``trial.launch``)
+                asked[sub.runs[t].commit, templates[t].config, (*sub.runs[t].overrides, override_arg(templates[t].seed_key, sub.runs[t].seed), override_arg(templates[t].steps_key, sub.runs[t].steps))].append(t)  # fmt: skip
+            items = [{"trial": group[0], "commit": c, "config": f, "overrides": list(o)} for (c, f, o), group in asked.items()]  # fmt: skip
+            with (
+                tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work
+            ):  # the child writes the YAML here; removed here, so also after a kill
+                child = rread.Child({"op": "compose", "repo": str(sub.root / "project"), "work": work, "keys": swept, "items": items}, min(rread.READ_TIMEOUT_S, rread.COMPOSE_BASE_S + rread.COMPOSE_ITEM_S * len(items)), output_cap=rread.CONFIG_LINE_BYTES * len(items))  # fmt: skip
+                child.wait()
+                child.close()  # a child killed at its deadline is reaped before the folder goes
+            if child.timed_out or child.returncode:
+                logger.error("the compose child ended with code %s (killed: %s): %r", child.returncode, child.timed_out, child.stderr)  # fmt: skip
+            lines = {line["trial"]: line for line in child.lines}
+            ended = "its answer was larger than the lab reads" if len(child.buffer) > child.output_cap else "the lab's child gave no answer before its deadline"  # fmt: skip
+            for t in composing:
+                for key in (
+                    k for k in swept if k not in values[t]
+                ):  # a recorded value (an override) still wins over the composed one
+                    line = lines.get(next(g[0] for g in asked.values() if t in g), {})
+                    if "values" not in line:
+                        unknown[t, key] = line.get("error", ended)
+                    elif (
+                        key in line["values"]
+                    ):  # a key the configuration lacks stays unset: ``null``
+                        try:
+                            text = canonical(line["values"][key])
+                        except ValueError:
+                            unknown[t, key] = "its value cannot be compared"
+                        else:
+                            if "${" in text:
+                                unknown[t, key] = (
+                                    "the value is an interpolation, which the lab does not resolve"
+                                )
+                            else:
+                                values[t][key] = text
         runs = {t: sub.results.get(t) for t in values}
         outputs = {t: {o.path: o.sha256 for o in r.outputs} if r else {} for t, r in runs.items()}  # fmt: skip
         reported = {t: read_reported_config(sub.state_dir / "runs" / t / "config_reported.yaml") for t in values} if swept else {}  # each file parsed once, whatever the number of keys  # fmt: skip
         for key in swept:
-            if len({v.get(key, "null") for v in values.values()}) < 2:
+            known = {
+                t: v for t, v in values.items() if (t, key) not in unknown
+            }  # a trial whose value the lab does not know says nothing about variation or effect
+            if (
+                len(known) == len(values)
+                and len({v.get(key, "null") for v in known.values()}) < 2
+            ):
                 findings.append(CheckFinding(check="not_varied", key=key, detail=f"no two of the report's trials differ in {key} among the values the lab recorded"))  # fmt: skip
             groups = defaultdict(list)  # trials that match in everything but the key
-            for t, v in values.items():
+            for t, v in known.items():
                 groups[sub.runs[t].commit, sub.runs[t].template, json.dumps({k: x for k, x in v.items() if k != key}, sort_keys=True)].append(t)  # fmt: skip
             if unread := [
                 t for t in values if not outputs[t]
@@ -2436,6 +2496,9 @@ class FlowTools:
             if any(outputs[x] and outputs[x] == outputs[y] and values[x].get(key, "null") != values[y].get(key, "null") for g in groups.values() for x, y in itertools.combinations(g, 2)):  # fmt: skip
                 findings.append(CheckFinding(check="no_effect", key=key, detail=f"two trials that differ only in {key} wrote identical output files: the key may have had no effect"))  # fmt: skip
             for t, v in values.items():
+                if (t, key) in unknown:
+                    findings.append(CheckFinding(check="config_unread", key=key, detail=f"the value of {key} is not known for {t}: the configuration the lab composes from {templates[t].config} at its commit gives no usable value ({unknown[t, key]})"))  # fmt: skip
+                    continue
                 if key not in v:
                     continue
                 if (

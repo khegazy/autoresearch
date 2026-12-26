@@ -13,12 +13,14 @@ import os
 import subprocess
 import sys
 import time
+from functools import reduce
 
 import pytest
+import yaml
 from autoresearch import rread
 
+from helpers import GIT_IDENTITY, wait_for
 from helpers import REAL_CHILD as REAL
-from helpers import wait_for
 
 
 def python(code: str) -> list[str]:
@@ -699,3 +701,335 @@ def test_a_mode_that_does_not_exist_is_the_callers_fault_and_ends_the_child_with
     child = rread.Child(request, 30)
     child.wait()
     assert child.returncode != 0 and "no such read mode" in child.stderr
+
+
+# ------------------------------------------------------------------------------------------ compose (D-211)
+
+CONFIG = "conf/config.yaml"
+KEYS = ["optim.weight_decay", "optim.lr", "seed", "trainer.steps", "note"]
+
+
+def commit_files(repo, files, message="c"):
+    """Commit ``files`` (``{path: text or bytes}``; a path may be a link ``(target,)``) on top of the repository's last commit; return the sha."""
+    for path, content in files.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).unlink(missing_ok=True)
+        if isinstance(content, tuple):
+            (repo / path).symlink_to(content[0])
+        else:
+            (repo / path).write_bytes(
+                content if isinstance(content, bytes) else content.encode()
+            )
+    for args in (["add", "-A"], ["commit", "-qm", message]):
+        subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, env={**os.environ, **GIT_IDENTITY})  # fmt: skip
+    return subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()  # fmt: skip
+
+
+def conf_repo(tmp_path, decay=("0.0", "1.0e-4")):
+    """A repository whose ``conf/config.yaml`` takes its optimizer from a group; one commit per value of ``weight_decay`` in ``decay``. Return ``(repo, [sha, ...])``."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env={**os.environ, **GIT_IDENTITY})  # fmt: skip
+    shas = []
+    for value in decay:
+        shas.append(commit_files(repo, {
+            CONFIG: "defaults:\n  - optim: adamw\n  - _self_\nseed: 0\ntrainer:\n  steps: 1\nnote: ${oc.env:MARK}\n",
+            "conf/optim/adamw.yaml": f"lr: 0.001\nweight_decay: {value}\n",
+            "conf/optim/sgd.yaml": "lr: 0.1\nweight_decay: 0.5\n",
+            "app.py": 'import hydra\n\n\n@hydra.main(config_path="conf", config_name="config", version_base="1.3")\ndef main(cfg):\n    pass\n\n\nmain()\n',
+        }))  # fmt: skip
+    return repo, shas
+
+
+def run_compose(
+    monkeypatch,
+    repo,
+    items,
+    env=None,
+    child_command=None,
+    timeout=None,
+):
+    """Run the ``compose`` child (the real one, or ``child_command``) on ``items`` (``(trial, commit, overrides)``) with the lab's deadline; return the child after it ended."""
+    monkeypatch.setattr(rread, "CHILD", child_command or REAL)
+    (repo.parent / "work").mkdir(
+        exist_ok=True
+    )  # the caller's folder: the child writes the YAML there
+    deadline = timeout or min(
+        rread.READ_TIMEOUT_S, rread.COMPOSE_BASE_S + rread.COMPOSE_ITEM_S * len(items)
+    )  # the lab's, as ``config_findings`` computes it
+    child = rread.Child(
+        {"op": "compose", "repo": str(repo), "work": str(repo.parent / "work"), "keys": KEYS, "items": [{"trial": t, "commit": c, "config": CONFIG, "overrides": o} for t, c, o in items]},
+        deadline, env=env,
+    )  # fmt: skip
+    child.wait()
+    assert child.returncode == 0, child.stderr
+    return child
+
+
+def test_compose_reads_each_commits_default_and_the_overrides_seed_and_steps_win(
+    tmp_path, monkeypatch
+):
+    repo, (a, b) = conf_repo(tmp_path)
+    child = run_compose(monkeypatch, repo, [("T-1", a, []), ("T-2", b, []), ("T-3", b, ["optim=sgd", "trainer.steps=7", "seed=3"])])  # fmt: skip
+    first, second, third = (line["values"] for line in child.lines)
+    assert [x["optim.weight_decay"] for x in (first, second, third)] == [0.0, 1e-4, 0.5]
+    assert (first["seed"], first["trainer.steps"], first["optim.lr"]) == (0, 1, 0.001)
+    assert (third["seed"], third["trainer.steps"], third["optim.lr"]) == (3, 7, 0.1)
+    assert [line["trial"] for line in child.lines] == ["T-1", "T-2", "T-3"]
+
+
+def test_compose_leaves_an_interpolation_as_text_and_runs_no_resolver(
+    tmp_path, monkeypatch
+):
+    repo, (a, _) = conf_repo(tmp_path)
+    child = run_compose(
+        monkeypatch, repo, [("T-1", a, [])], env={"MARK": "SECRET-VALUE"}
+    )
+    assert (
+        child.lines[0]["values"]["note"] == "${oc.env:MARK}"
+        and b"SECRET-VALUE" not in child.buffer
+    )
+
+
+def test_compose_leaves_out_a_key_the_configuration_does_not_hold(
+    tmp_path, monkeypatch
+):
+    repo, (a, _) = conf_repo(tmp_path)
+    child = run_compose(monkeypatch, repo, [("T-1", a, ["+extra=1"])])
+    assert child.lines == [{"trial": "T-1", "values": {"optim.weight_decay": 0.0, "optim.lr": 0.001, "seed": 0, "trainer.steps": 1, "note": "${oc.env:MARK}"}}]  # fmt: skip
+
+
+LEAK = "LEAKED-FROM-OUTSIDE"
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["group-override", "defaults-relative", "defaults-double-slash", "searchpath"],
+)
+def test_compose_never_reads_a_file_outside_its_folder_that_hydra_would_follow(
+    tmp_path, monkeypatch, how
+):
+    """Hydra keeps no path inside its config folder (measured, hydra-core 1.3.8): ``..`` in a group override or in a defaults entry, a defaults entry
+    ``//abs/path`` and ``hydra.searchpath`` each read a YAML file elsewhere. The audit hook refuses them: the marker file is never read."""
+    repo, (a, _) = conf_repo(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "outside.yaml").write_text(f"weight_decay: {LEAK}\nlr: {LEAK}\n")
+    up = (
+        "../" * 40 + str(outside).lstrip("/") + "/outside"
+    )  # beyond any depth of the child's temporary folder
+    overrides = [f"optim={up}"] if how == "group-override" else []
+    defaults = {
+        "defaults-relative": f"defaults:\n  - {up}@optim\n  - _self_\n",
+        "defaults-double-slash": f"defaults:\n  - /{outside}/outside@optim\n  - _self_\n",
+        "searchpath": f"hydra:\n  searchpath: [file://{outside}]\ndefaults:\n  - outside@optim\n  - _self_\n",
+    }.get(how)  # fmt: skip
+    sha = commit_files(repo, {CONFIG: defaults + "seed: 0\n"}) if defaults else a
+    # The same case without the hook reads the marker (checked by hand for this commit: see the report of D-211); here the child must not.
+    child = run_compose(monkeypatch, repo, [("T-1", sha, overrides), ("T-2", a, [])])
+    assert child.lines[0] == {"trial": "T-1", "error": rread.COMPOSE_HYDRA}
+    assert (
+        LEAK.encode() not in child.buffer and "values" in child.lines[1]
+    )  # the next trial is still composed
+
+
+@pytest.mark.parametrize("what", ["link", "large", "alias", "folder", "not-text"])
+def test_compose_refuses_a_folder_it_cannot_trust_and_goes_on_with_the_next_commit(
+    tmp_path, monkeypatch, what
+):
+    repo, (a, _) = conf_repo(tmp_path)
+    (tmp_path / "target.yaml").write_text("lr: 1\n")
+    files = {
+        "link": {"conf/optim/adamw.yaml": (str(tmp_path / "target.yaml"),)},
+        "large": {"conf/big.yaml": b"#" * ((1 << 20) + 1)},
+        "alias": {"conf/optim/adamw.yaml": "lr: &x 1\nweight_decay: *x\n"},
+        "not-text": {"conf/optim/adamw.yaml": b"\xff\xfe\x00"},
+    }.get(what)  # fmt: skip
+    if not files:  # the folder is gone at this commit
+        subprocess.run(["git", "-C", repo, "rm", "-rq", "conf"], check=True)
+    bad = commit_files(repo, files or {"other.txt": "x"})
+    child = run_compose(monkeypatch, repo, [("T-1", bad, []), ("T-2", a, [])])
+    expected = {"alias": rread.COMPOSE_YAML}.get(what, rread.COMPOSE_FILES)
+    assert child.lines[0] == {"trial": "T-1", "error": expected}
+    assert child.lines[1]["values"]["optim.weight_decay"] == 0.0
+
+
+def test_compose_says_hydra_could_not_for_a_plugin_override_and_a_commit_that_is_not_there(
+    tmp_path, monkeypatch
+):
+    repo, (a, _) = conf_repo(tmp_path)
+    child = run_compose(monkeypatch, repo, [("T-1", a, ["hydra/launcher=submitit_local"]), ("T-2", "0" * 40, []), ("T-3", a, [])])  # fmt: skip
+    assert [line.get("error") for line in child.lines] == [
+        rread.COMPOSE_HYDRA,
+        rread.COMPOSE_FILES,
+        None,
+    ]
+
+
+@pytest.mark.parametrize("overrides", [[], ["optim=sgd", "seed=3", "trainer.steps=9"]])
+def test_compose_shows_the_values_hydra_writes_for_the_same_commit_and_overrides(
+    tmp_path, monkeypatch, overrides
+):
+    """Parity with a real ``@hydra.main`` run at the commit: its ``.hydra/config.yaml`` holds the same values, unresolved."""
+    repo, (_, b) = conf_repo(tmp_path)
+    app = tmp_path / "app"
+    app.mkdir()
+    archive = subprocess.run(
+        ["git", "-C", repo, "archive", b], check=True, capture_output=True
+    ).stdout
+    subprocess.run(["tar", "-xf", "-", "-C", app], input=archive, check=True)
+    run = subprocess.run([sys.executable, "app.py", *overrides, f"hydra.run.dir={tmp_path / 'run'}"], cwd=app, capture_output=True, text=True, env={**os.environ, "MARK": "x"})  # fmt: skip
+    assert run.returncode == 0, run.stderr
+    written = yaml.safe_load((tmp_path / "run" / ".hydra" / "config.yaml").read_text())
+    child = run_compose(monkeypatch, repo, [("T-1", b, overrides)])
+    for key, value in child.lines[0]["values"].items():
+        assert value == reduce(
+            lambda node, part: node[part], key.split("."), written
+        ), key
+
+
+def test_compose_is_no_oracle_for_the_existence_of_a_file_outside_its_folder(
+    tmp_path, monkeypatch
+):
+    """Hydra only stats an ``optional`` entry: with the hook alone, an existing outside file gave an error and a missing one a skip, so a
+    student could learn which files exist on the host. The sources refuse the path by its text, so the answer is one error either way
+    (D-211 review, M1). The four forms reach the ``file`` source by an absolute path, by ``..`` and by a group, and the ``pkg`` source of
+    Hydra's own folder by ``..``."""
+    repo, _ = conf_repo(tmp_path)
+    outside = tmp_path / "elsewhere"
+    (outside / "grp").mkdir(parents=True)
+    for name in ("exists.yaml", "grp/exists.yaml"):
+        (outside / name).write_text(f"weight_decay: {LEAK}\n")
+    up = "../" * 40 + str(outside).lstrip("/")
+    forms = [
+        f"optional /{outside}/{{n}}@probe",
+        f"optional {up}/{{n}}@probe",
+        f"optional {up}/grp@probe: {{n}}",
+        f"optional /{outside}/grp@probe: {{n}}",
+    ]
+    for form in forms:
+        shas = [commit_files(repo, {CONFIG: f"defaults:\n  - {form.format(n=name)}\n  - _self_\nseed: 0\n"}, name) for name in ("exists", "absent")]  # fmt: skip
+        child = run_compose(
+            monkeypatch, repo, [("T-1", shas[0], []), ("T-2", shas[1], [])]
+        )
+        assert [x.get("error") for x in child.lines[:2]] == [rread.COMPOSE_HYDRA] * 2, (
+            form,
+            child.lines,
+        )
+        assert LEAK.encode() not in child.buffer
+
+
+def test_compose_stages_at_most_500_files_and_empty_ones_count(tmp_path, monkeypatch):
+    repo, (a, _) = conf_repo(tmp_path)
+    many = commit_files(
+        repo, {f"conf/junk/f{i}.yaml": "" for i in range(rread.COMPOSE_FILES_MAX)}
+    )  # with the 3 of conf_repo: 503
+    child = run_compose(monkeypatch, repo, [("T-1", many, []), ("T-2", a, [])])
+    assert (
+        child.lines[0] == {"trial": "T-1", "error": rread.COMPOSE_FILES}
+        and "values" in child.lines[1]
+    )
+
+
+def test_compose_refuses_a_file_nested_deeper_than_the_cap_without_recursing(
+    tmp_path, monkeypatch
+):
+    repo, _ = conf_repo(tmp_path)
+    sha = commit_files(
+        repo, {"conf/optim/adamw.yaml": "lr: " + "[" * 50000 + "]" * 50000 + "\n"}
+    )
+    assert run_compose(monkeypatch, repo, [("T-1", sha, [])]).lines == [
+        {"trial": "T-1", "error": rread.COMPOSE_YAML}
+    ]
+
+
+def test_compose_without_hydra_says_so_for_every_trial_and_never_a_traceback(
+    tmp_path, monkeypatch
+):
+    """The live venv lacks Hydra until ``uv sync`` (D-211 review, M3): the child's import of it fails."""
+    repo, (a, b) = conf_repo(tmp_path)
+    code = "import sys; sys.modules['hydra'] = None; sys.path.insert(0, sys.argv[1]); from autoresearch.rread import main; main()"
+    child = run_compose(
+        monkeypatch,
+        repo,
+        [("T-1", a, []), ("T-2", b, [])],
+        child_command=[sys.executable, "-I", "-c", code, REAL[-1]],
+    )
+    assert child.lines == [
+        {"trial": t, "error": rread.COMPOSE_NO_HYDRA} for t in ("T-1", "T-2")
+    ]
+
+
+def test_compose_composes_but_never_runs_what_a_hydra_callback_names(
+    tmp_path, monkeypatch
+):
+    """``hydra.callbacks`` are instantiated only when an app runs (D-211 review, L5): the lab's ``compose`` never calls ``os.system``."""
+    repo, _ = conf_repo(tmp_path)
+    marker = tmp_path / "ran"
+    sha = commit_files(repo, {CONFIG: f'defaults:\n  - optim: adamw\n  - _self_\nseed: 0\nhydra:\n  callbacks:\n    x:\n      _target_: os.system\n      command: touch {marker}\n'})  # fmt: skip
+    child = run_compose(monkeypatch, repo, [("T-1", sha, [])])
+    assert not marker.exists() and (
+        child.lines[0].get("values") or child.lines[0].get("error")
+    )
+
+
+def test_compose_with_an_exponential_defaults_tree_ends_at_the_labs_deadline(
+    tmp_path, monkeypatch
+):
+    """Each level names the next twice, with no alias: 2**16 configurations. The child is killed at its deadline (D-211 review, M2)."""
+    repo, _ = conf_repo(tmp_path)
+    files = {
+        CONFIG: "defaults:\n  - l0@a\n  - _self_\nseed: 0\n",
+        "conf/l16.yaml": "leaf: 1\n",
+    }
+    files |= {
+        f"conf/l{i}.yaml": f"defaults:\n  - l{i + 1}@x\n  - l{i + 1}@y\n  - _self_\npad: {'z' * 200}\n"
+        for i in range(16)
+    }
+    sha = commit_files(repo, files)
+    monkeypatch.setattr(rread, "CHILD", REAL)
+    (tmp_path / "work").mkdir()
+    started = time.monotonic()
+    child = rread.Child({"op": "compose", "repo": str(repo), "work": str(tmp_path / "work"), "keys": ["seed"], "items": [{"trial": "T-1", "commit": sha, "config": CONFIG, "overrides": []}]}, rread.COMPOSE_BASE_S)  # fmt: skip
+    child.wait()
+    assert (
+        time.monotonic() - started < rread.COMPOSE_BASE_S + 5
+    )  # the bound on the lab's lock for one item
+    assert child.timed_out or child.lines
+
+
+@pytest.mark.parametrize("where", ["primary", "override"])
+def test_compose_never_imports_a_module_a_structured_or_pkg_search_path_names(
+    tmp_path, monkeypatch, where
+):
+    """``structured://<module>`` and ``pkg://<module>`` import the module when Hydra makes the source; the lab's ``hydra.searchpath=[]``
+    goes first, so neither the primary file's nor a later override's search path is used. ``this`` prints to standard output on import."""
+    repo, (a, _) = conf_repo(tmp_path)
+    paths = "[structured://this,pkg://this]"
+    sha = (
+        commit_files(
+            repo,
+            {
+                CONFIG: f"hydra:\n  searchpath: {paths}\ndefaults:\n  - optim: adamw\n  - _self_\nseed: 0\n"
+            },
+        )
+        if where == "primary"
+        else a
+    )
+    overrides = [f"hydra.searchpath={paths}"] if where == "override" else []
+    child = run_compose(monkeypatch, repo, [("T-1", sha, overrides)])
+    assert b"Beautiful is better" not in child.buffer
+    assert "values" in child.lines[0]  # composed, from the staged folder alone
+
+
+def test_compose_answers_for_every_trial_of_a_large_report_before_its_deadline(
+    tmp_path, monkeypatch
+):
+    """A report may hold many trials, each at its own commit; about 0.13 s each was measured on two cores (D-211 re-review). The
+    deadline must grow with the number of items, or the last trials of an honest report always get ``config_unread``."""
+    repo, _ = conf_repo(tmp_path)
+    shas = [commit_files(repo, {"conf/optim/adamw.yaml": f"lr: 0.001\nweight_decay: {i}.0\n"}) for i in range(100)]  # fmt: skip
+    child = run_compose(monkeypatch, repo, [(f"T-{i}", s, []) for i, s in enumerate(shas)])  # fmt: skip
+    assert [line["values"]["optim.weight_decay"] for line in child.lines] == [
+        float(i) for i in range(100)
+    ]

@@ -59,6 +59,42 @@ TEMPLATE = Template.model_validate(SUBMISSION_LAB["templates"]["poisson"])
 
 
 @pytest.mark.parametrize(
+    "config",
+    [None, "conf/config.yaml", "poisson1d/conf/config.yaml", "a.b/c-d_e/config.yaml"],
+)
+def test_a_template_config_is_a_relative_yaml_path_or_null(config):
+    template = SUBMISSION_LAB["templates"]["poisson"]
+    assert Template.model_validate({**template, "config": config}).config == config
+    assert Template.model_validate(template).config is None  # optional
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "/abs.yaml",
+        "../c.yaml",
+        "a/../../c.yaml",
+        "c.yaml",  # no folder
+        "config.yaml",
+        "c.json",
+        "c.yml",
+        "c.yaml/",
+        "a b.yaml",
+        "a/$x.yaml",
+        "",
+        "conf",
+    ],
+)
+def test_a_template_config_that_leaves_the_project_or_is_not_a_yaml_path_is_refused(
+    config,
+):
+    with pytest.raises(ValueError, match="config"):
+        Template.model_validate(
+            {**SUBMISSION_LAB["templates"]["poisson"], "config": config}
+        )
+
+
+@pytest.mark.parametrize(
     ("hours", "expected"),
     [
         (0.5, 500),
@@ -2039,3 +2075,17 @@ def test_a_run_record_carries_the_hash_of_the_template_as_the_lab_read_it(tmp_pa
     old = lab.sub.runs[first].model_dump()
     del old["template_sha256"]  # a record written before D-073
     assert RunRecord.model_validate(old).template_sha256 is None
+
+
+def test_a_lab_whose_python_has_no_hydra_refuses_a_template_that_names_a_config(
+    monkeypatch,
+):
+    """D-211 review, M3: the lab does not start rather than fail every report's config check."""
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    with pytest.raises(ValueError, match="uv sync"):
+        Template.model_validate(
+            {**SUBMISSION_LAB["templates"]["poisson"], "config": "conf/config.yaml"}
+        )
+    assert (
+        Template.model_validate(SUBMISSION_LAB["templates"]["poisson"]).config is None
+    )  # a template with no config needs no Hydra

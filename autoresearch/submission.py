@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import logging
 import math
@@ -171,7 +172,13 @@ class Keys(BaseModel):
 
 
 class Template(Keys):
-    """``templates.<name>`` of ``lab.yaml`` (Sec. 2.3)."""
+    """``templates.<name>`` of ``lab.yaml`` (Sec. 2.3).
+
+    ``config`` (optional) is the path, in the project, of the primary Hydra file (for example ``poisson1d/conf/config.yaml``). Set it
+    only for a template whose configuration is YAML alone: the config check then composes that file at a trial's commit to know a key
+    that no override sets (D-211). A configuration built in Python (``ConfigStore``) cannot be composed, so leave it ``null``. The check at load (is Hydra importable?) uses the Python that runs ``serve``, while the child runs the lab's Python with ``-I``; both are the lab's environment. Only
+    ``.yaml`` is allowed: Hydra 1.3 looks for ``name.yaml`` and reads ``.yml`` only in its 1.1 compatibility mode.
+    """
 
     entry: list[str]
     image: str
@@ -185,6 +192,26 @@ class Template(Keys):
     walltime_margin: float = Field(0.5, ge=0)
     outputs: dict[str, Any]
     data: list[AbsPath] = []
+    config: str | None = None
+
+    @field_validator("config")
+    @classmethod
+    def config_stays_in_the_project(cls, config: str | None) -> str | None:
+        """Refuse a ``config`` that is not a ``.yaml`` path of plain characters with a folder, below the project (the style of the ``workdir`` check, :func:`autoresearch.trial.write_inputs`), and one that the lab's Python could not compose (no Hydra)."""
+        if config is not None and (
+            not re.fullmatch(r"[A-Za-z0-9._/-]+\.yaml", config)
+            or "/" not in config
+            or config.startswith("/")
+            or ".." in config.split("/")
+        ):
+            raise ValueError(
+                f"config must be a .yaml path with a folder, below the project, got {config!r}"
+            )
+        if config is not None and importlib.util.find_spec("hydra") is None:
+            raise ValueError(
+                "config is set but the lab's Python has no Hydra: run `uv sync` in the autoresearch repository, then start the lab again"
+            )
+        return config
 
     @field_validator("outputs")
     @classmethod
