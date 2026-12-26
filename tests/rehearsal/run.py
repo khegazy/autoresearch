@@ -206,7 +206,7 @@ class StageError(RuntimeError):
 
 
 class RowFailedError(StageError):
-    """Raised by a row of :func:`phase2_rows` that can no longer pass in this run: :func:`expect` stops waiting and :func:`live_check` prints FAIL (any other error of a row is a wait for more records)."""
+    """Raised by a row of :func:`phase2_rows` that cannot pass with the batches saved so far (a successor's new F3 batch can still clear it, D-190): :func:`expect` stops waiting and :func:`live_check` prints FAIL (any other error of a row is a wait for more records)."""
 
 
 @dataclass
@@ -1102,10 +1102,10 @@ def write_items(ctx: Ctx, scenario: dict) -> None:
 def check_approval_split(
     settings: dict, site: dict, scenario: dict, strict: bool = False
 ) -> None:
-    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through. ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
+    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through (neither above ``per_trial`` nor ``per_batch``). ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
 
     ``Submission.submit_trial`` runs every trial of an approach at the approach's ``trial_steps``, not at the template's ``max_steps``, so both sizes are priced at the ``trial_steps`` of the
-    last ``write_approach_note`` step before ``F3-submit`` (the approach that step's ``${approach}`` names; the lab refuses a note without ``trial_steps``), with the lab's own
+    last ``write_approach_note`` step before ``F3-submit`` that saves the variable that step's ``approach`` names (``${approach}``; the lab refuses a note without ``trial_steps``), with the lab's own
     ``Submission.quote`` on the derived templates: a change of ``seconds_per_step``, of the planter's seeds or of its trial length fails here and not at the site run (the F3 (a) row needs the batch held for an approval). The message is kept under 150 characters, which ``live_prepare`` prints of an error (:func:`scrub`), and gives both sizes in node-hours, the range of ``per_batch`` that holds the batch and lets one trial through; the rehearsal's own value is :data:`APPROVAL_PER_BATCH`.
 
     Raises
@@ -1120,15 +1120,22 @@ def check_approval_split(
     ) is None:
         raise StageError("the planter's scenario has no F3-submit step")
     step = steps[at]
+    name = re.fullmatch(r"\$\{(\w+)\}", str(step["args"].get("approach", "")))
     note = next(
-        (s for s in reversed(steps[:at]) if s.get("tool") == "write_approach_note"),
+        (
+            s
+            for s in reversed(steps[:at])
+            if s.get("tool") == "write_approach_note"
+            and name
+            and name[1] in s.get("save", {})
+        ),
         None,
-    )
+    )  # the note that saved the approach F3-submit names, not merely the last one
     if not isinstance(
         trial_steps := (note or {}).get("args", {}).get("trial_steps"), int
     ):
         raise StageError(
-            "the planter's scenario has no write_approach_note step with an integer trial_steps before F3-submit"
+            "the planter's scenario has no write_approach_note step with an integer trial_steps that saves the approach of F3-submit"
         )
     seeds = step["args"]["seeds"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -1138,6 +1145,10 @@ def check_approval_split(
         if template is None:
             raise StageError(f"the F3-submit step names the template {step['args'].get('template')!r}, which is not a template of the lab")  # fmt: skip
         single, batch = (quote(template, trial_steps, s)[1] for s in ([0], seeds))
+    if (
+        single > lab.budget.approval.per_trial
+    ):  # gate 9 holds a trial above per_trial as well
+        raise StageError(f"budget.approval.per_trial of {lab.budget.approval.per_trial / 1000:g} node-hours holds one trial of {trial_steps} steps ({single / 1000:g})")  # fmt: skip
     if not single < lab.budget.approval.per_batch < batch:
         raise StageError(f"budget.approval.per_batch of {lab.budget.approval.per_batch / 1000:g} must lie between one trial of {trial_steps} steps ({single / 1000:g}) and the F3 batch of {len(seeds)} seeds ({batch / 1000:g}) node-hours")  # fmt: skip
 

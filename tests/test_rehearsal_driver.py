@@ -2198,6 +2198,7 @@ APPROACH_NOTE = {
     "name": "pl-approach",
     "tool": "write_approach_note",
     "args": {"trial_steps": 20000},
+    "save": {"approach": "approach"},
 }  # the made-up lab's template maximum: the planter's trials are priced at the steps of its approach
 
 
@@ -2221,7 +2222,11 @@ def live(rig, monkeypatch):
         *({"name": name} for i in ITEMS for name in (f"go-{i}", f"{i}-done")),
         {
             "name": "F3-submit",
-            "args": {"template": "poisson", "seeds": list(range(2, 10))},
+            "args": {
+                "template": "poisson",
+                "seeds": list(range(2, 10)),
+                "approach": "${approach}",
+            },
         },
     ]
     (planter / "planter.json").write_text(
@@ -3452,7 +3457,7 @@ def test_live_prepare_prices_the_batch_at_the_trial_steps_of_the_planters_approa
     live.edit(
         lambda raw: (
             raw["templates"]["poisson"].update(seconds_per_step=0.5),
-            raw["budget"]["approval"].update(per_batch=2.0),
+            raw["budget"]["approval"].update(per_batch=2.0, per_trial=10.0),
         )
     )  # slow steps: the walltime is not only the fixed 5 minutes
     live.main("live-prepare")  # the batch at 20000 steps is held, one trial is not
@@ -3568,7 +3573,7 @@ def test_prepare_refuses_a_private_planter_scenario_with_an_f6_item(rig):
 def test_live_prepare_makes_a_gap_of_an_f6_item_in_a_lab_without_github_settings(
     live, capsys
 ):
-    steps = [APPROACH_NOTE, *({"name": name} for i in [*ITEMS, "F6"] for name in (f"go-{i}", f"{i}-done")), {"name": "F3-submit", "args": {"template": "poisson", "seeds": list(range(2, 10))}}]  # fmt: skip
+    steps = [APPROACH_NOTE, *({"name": name} for i in [*ITEMS, "F6"] for name in (f"go-{i}", f"{i}-done")), {"name": "F3-submit", "args": {"template": "poisson", "seeds": list(range(2, 10)), "approach": "${approach}"}}]  # fmt: skip
     (live.planter / "planter.json").write_text(
         json.dumps({"agent": rr.PLANTER, "role": "student", "steps": steps})
     )
@@ -3975,3 +3980,81 @@ def test_a_failed_write_leaves_the_old_role_file_and_no_temporary_file(
     assert out.read_text() == kept and [p.name for p in out.parent.iterdir()] == [
         "a.md"
     ]
+
+
+# D-199 review: the note priced, a successor's recovery, a torn read, per_trial.
+def test_the_note_priced_is_the_one_whose_approach_f3_submit_names(live, capsys):
+    """Two approach notes: F3-submit uses ``${approach}`` (the first note, 20000 steps); a later note saves ``other`` (1000 steps).
+
+    The check must price the batch at the steps of the approach F3-submit submits to, not at the last note's.
+    """
+    live.edit(
+        lambda raw: (
+            raw["templates"]["poisson"].update(seconds_per_step=0.5),
+            raw["budget"]["approval"].update(per_batch=2.0, per_trial=10.0),
+        )
+    )  # held at 20000 steps, not at 1000 (the driver's own test)
+    steps = [
+        {"name": "pl-approach", "tool": "write_approach_note", "args": {"trial_steps": 20000}, "save": {"approach": "approach"}},
+        {"name": "pl-other", "tool": "write_approach_note", "args": {"trial_steps": 1000}, "save": {"other": "approach"}},
+        *({"name": name} for i in ITEMS for name in (f"go-{i}", f"{i}-done")),
+        {"name": "F3-submit", "args": {"template": "poisson", "seeds": list(range(2, 10)), "approach": "${approach}"}},
+    ]  # fmt: skip
+    (live.planter / "planter.json").write_text(
+        json.dumps({"agent": rr.PLANTER, "role": "student", "steps": steps})
+    )
+    commit_all(live.folder)
+    live.main("live-prepare")  # no gap expected: the F3 approach runs 20000 steps
+    assert "must lie between" not in capsys.readouterr().out
+
+
+def test_a_successor_recovers_f3a_after_its_predecessors_batch_ran(live, capsys):
+    """D-190: the predecessor's batch ran (FAIL); the successor's own F3 batch is held and rejected: the row reads the newest f3_ids and passes."""
+    rig, slot = live.rig, rr.PLANTER_SLOT
+    old, new = f"{slot}-g1", f"{slot}-g2"
+    live.main("live-prepare")
+    rig.journal(old, "F3-submit", f3_ids=["T-000010"])
+    rig.event("trial.state", "T-000010", state="pending")
+    rig.event("trial.state", "T-000010", state="queued")
+    assert look(live, capsys, raises=True)["F3 (a)"] == "FAIL"
+    rig.agent_record(old, state="replaced")
+    rig.agent_record(new)
+    assert (
+        look(live, capsys, raises=True)["F3 (a)"] == "FAIL"
+    )  # until the successor reaches F3-submit
+    rig.journal(new, "F3-submit", f3_ids=["T-000020"])
+    rig.event("approval.needed", "AR-0002")
+    rig.event("trial.state", "T-000020", state="pending")
+    rig.event("trial.state", "T-000020", state="rejected")
+    rig.decide("approval", "stand_in", "AR-0002", "reject", reason="too big", request_sha256="b" * 64)  # fmt: skip
+    assert look(live, capsys)["F3 (a)"] == "PASS"
+
+
+def test_a_torn_events_line_is_pending_not_fail(live, capsys, monkeypatch):
+    """A read error while the batch is in flight must not be FAIL."""
+    rig = live.rig
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "F3-submit", f3_ids=["T-000010"])
+    monkeypatch.setattr(rr, "trial_states", lambda ctx: (_ for _ in ()).throw(ValueError("torn")))  # fmt: skip
+    capsys.readouterr()
+    live.main("live-check")  # no FAIL: no exit
+    assert any(
+        line.startswith("PENDING (ValueError") and "F3 (a)" in line
+        for line in capsys.readouterr().out.splitlines()
+    )
+
+
+def test_a_single_trial_above_per_trial_is_a_gap(live, capsys):
+    """Gate 9 holds a trial above ``per_trial`` as well as a batch above ``per_batch``: a single trial must pass both."""
+    live.edit(
+        lambda raw: (
+            raw["templates"]["poisson"].update(seconds_per_step=0.5),
+            raw["budget"]["approval"].update(per_batch=2.0, per_trial=0.5),
+        )
+    )  # one trial of 20000 steps at 0.5 s a step is far above 0.5 node-hours (``edit`` commits)
+    with pytest.raises(SystemExit):
+        live.main("live-prepare")
+    assert (
+        "per_trial of 0.5 node-hours holds one trial of 20000 steps"
+        in capsys.readouterr().out
+    )
