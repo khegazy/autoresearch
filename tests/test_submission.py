@@ -74,6 +74,8 @@ def test_a_template_config_is_a_relative_yaml_path_or_null(config):
         "/abs.yaml",
         "../c.yaml",
         "a/../../c.yaml",
+        "c.yaml",  # no folder
+        "config.yaml",
         "c.json",
         "c.yml",
         "c.yaml/",
@@ -2073,3 +2075,17 @@ def test_a_run_record_carries_the_hash_of_the_template_as_the_lab_read_it(tmp_pa
     old = lab.sub.runs[first].model_dump()
     del old["template_sha256"]  # a record written before D-073
     assert RunRecord.model_validate(old).template_sha256 is None
+
+
+def test_a_lab_whose_python_has_no_hydra_refuses_a_template_that_names_a_config(
+    monkeypatch,
+):
+    """D-211 review, M3: the lab does not start rather than fail every report's config check."""
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    with pytest.raises(ValueError, match="uv sync"):
+        Template.model_validate(
+            {**SUBMISSION_LAB["templates"]["poisson"], "config": "conf/config.yaml"}
+        )
+    assert (
+        Template.model_validate(SUBMISSION_LAB["templates"]["poisson"]).config is None
+    )  # a template with no config needs no Hydra

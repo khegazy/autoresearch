@@ -741,12 +741,22 @@ def conf_repo(tmp_path, decay=("0.0", "1.0e-4")):
     return repo, shas
 
 
-def run_compose(monkeypatch, repo, items, env=None):
-    """Run the real ``compose`` child on ``items`` (``(trial, commit, overrides)``); return the child after it ended."""
-    monkeypatch.setattr(rread, "CHILD", REAL)
+def run_compose(
+    monkeypatch,
+    repo,
+    items,
+    env=None,
+    child_command=None,
+    timeout=rread.COMPOSE_TIMEOUT_S,
+):
+    """Run the ``compose`` child (the real one, or ``child_command``) on ``items`` (``(trial, commit, overrides)``) with the lab's deadline; return the child after it ended."""
+    monkeypatch.setattr(rread, "CHILD", child_command or REAL)
+    (repo.parent / "work").mkdir(
+        exist_ok=True
+    )  # the caller's folder: the child writes the YAML there
     child = rread.Child(
-        {"op": "compose", "repo": str(repo), "keys": KEYS, "items": [{"trial": t, "commit": c, "config": CONFIG, "overrides": o} for t, c, o in items]},
-        120, env=env,
+        {"op": "compose", "repo": str(repo), "work": str(repo.parent / "work"), "keys": KEYS, "items": [{"trial": t, "commit": c, "config": CONFIG, "overrides": o} for t, c, o in items]},
+        timeout, env=env,
     )  # fmt: skip
     child.wait()
     assert child.returncode == 0, child.stderr
@@ -836,7 +846,7 @@ def test_compose_refuses_a_folder_it_cannot_trust_and_goes_on_with_the_next_comm
         subprocess.run(["git", "-C", repo, "rm", "-rq", "conf"], check=True)
     bad = commit_files(repo, files or {"other.txt": "x"})
     child = run_compose(monkeypatch, repo, [("T-1", bad, []), ("T-2", a, [])])
-    expected = {"alias": rread.COMPOSE_ALIAS}.get(what, rread.COMPOSE_FILES)
+    expected = {"alias": rread.COMPOSE_YAML}.get(what, rread.COMPOSE_FILES)
     assert child.lines[0] == {"trial": "T-1", "error": expected}
     assert child.lines[1]["values"]["optim.weight_decay"] == 0.0
 
@@ -873,3 +883,113 @@ def test_compose_shows_the_values_hydra_writes_for_the_same_commit_and_overrides
         assert value == reduce(
             lambda node, part: node[part], key.split("."), written
         ), key
+
+
+def test_compose_is_no_oracle_for_the_existence_of_a_file_outside_its_folder(
+    tmp_path, monkeypatch
+):
+    """Hydra only stats an ``optional`` entry: with the hook alone, an existing outside file gave an error and a missing one a skip, so a
+    student could learn which files exist on the host. The sources refuse the path by its text, so the answer is one error either way
+    (D-211 review, M1). The four forms reach the ``file`` source by an absolute path, by ``..`` and by a group, and the ``pkg`` source of
+    Hydra's own folder by ``..``."""
+    repo, _ = conf_repo(tmp_path)
+    outside = tmp_path / "elsewhere"
+    (outside / "grp").mkdir(parents=True)
+    for name in ("exists.yaml", "grp/exists.yaml"):
+        (outside / name).write_text(f"weight_decay: {LEAK}\n")
+    up = "../" * 40 + str(outside).lstrip("/")
+    forms = [
+        f"optional /{outside}/{{n}}@probe",
+        f"optional {up}/{{n}}@probe",
+        f"optional {up}/grp@probe: {{n}}",
+        f"optional /{outside}/grp@probe: {{n}}",
+    ]
+    for form in forms:
+        shas = [commit_files(repo, {CONFIG: f"defaults:\n  - {form.format(n=name)}\n  - _self_\nseed: 0\n"}, name) for name in ("exists", "absent")]  # fmt: skip
+        child = run_compose(
+            monkeypatch, repo, [("T-1", shas[0], []), ("T-2", shas[1], [])]
+        )
+        assert [x.get("error") for x in child.lines[:2]] == [rread.COMPOSE_HYDRA] * 2, (
+            form,
+            child.lines,
+        )
+        assert LEAK.encode() not in child.buffer
+
+
+def test_compose_stages_at_most_500_files_and_empty_ones_count(tmp_path, monkeypatch):
+    repo, (a, _) = conf_repo(tmp_path)
+    many = commit_files(
+        repo, {f"conf/junk/f{i}.yaml": "" for i in range(rread.COMPOSE_FILES_MAX)}
+    )  # with the 3 of conf_repo: 503
+    child = run_compose(monkeypatch, repo, [("T-1", many, []), ("T-2", a, [])])
+    assert (
+        child.lines[0] == {"trial": "T-1", "error": rread.COMPOSE_FILES}
+        and "values" in child.lines[1]
+    )
+
+
+def test_compose_refuses_a_file_nested_deeper_than_the_cap_without_recursing(
+    tmp_path, monkeypatch
+):
+    repo, _ = conf_repo(tmp_path)
+    sha = commit_files(
+        repo, {"conf/optim/adamw.yaml": "lr: " + "[" * 50000 + "]" * 50000 + "\n"}
+    )
+    assert run_compose(monkeypatch, repo, [("T-1", sha, [])]).lines == [
+        {"trial": "T-1", "error": rread.COMPOSE_YAML}
+    ]
+
+
+def test_compose_without_hydra_says_so_for_every_trial_and_never_a_traceback(
+    tmp_path, monkeypatch
+):
+    """The live venv lacks Hydra until ``uv sync`` (D-211 review, M3): the child's import of it fails."""
+    repo, (a, b) = conf_repo(tmp_path)
+    code = "import sys; sys.modules['hydra'] = None; sys.path.insert(0, sys.argv[1]); from autoresearch.rread import main; main()"
+    child = run_compose(
+        monkeypatch,
+        repo,
+        [("T-1", a, []), ("T-2", b, [])],
+        child_command=[sys.executable, "-I", "-c", code, REAL[-1]],
+    )
+    assert child.lines == [
+        {"trial": t, "error": rread.COMPOSE_NO_HYDRA} for t in ("T-1", "T-2")
+    ]
+
+
+def test_compose_composes_but_never_runs_what_a_hydra_callback_names(
+    tmp_path, monkeypatch
+):
+    """``hydra.callbacks`` are instantiated only when an app runs (D-211 review, L5): the lab's ``compose`` never calls ``os.system``."""
+    repo, _ = conf_repo(tmp_path)
+    marker = tmp_path / "ran"
+    sha = commit_files(repo, {CONFIG: f'defaults:\n  - optim: adamw\n  - _self_\nseed: 0\nhydra:\n  callbacks:\n    x:\n      _target_: os.system\n      command: touch {marker}\n'})  # fmt: skip
+    child = run_compose(monkeypatch, repo, [("T-1", sha, [])])
+    assert not marker.exists() and (
+        child.lines[0].get("values") or child.lines[0].get("error")
+    )
+
+
+def test_compose_with_an_exponential_defaults_tree_ends_at_the_labs_deadline(
+    tmp_path, monkeypatch
+):
+    """Each level names the next twice, with no alias: 2**16 configurations. The child is killed at ``COMPOSE_TIMEOUT_S`` (D-211 review, M2)."""
+    repo, _ = conf_repo(tmp_path)
+    files = {
+        CONFIG: "defaults:\n  - l0@a\n  - _self_\nseed: 0\n",
+        "conf/l16.yaml": "leaf: 1\n",
+    }
+    files |= {
+        f"conf/l{i}.yaml": f"defaults:\n  - l{i + 1}@x\n  - l{i + 1}@y\n  - _self_\npad: {'z' * 200}\n"
+        for i in range(16)
+    }
+    sha = commit_files(repo, files)
+    monkeypatch.setattr(rread, "CHILD", REAL)
+    (tmp_path / "work").mkdir()
+    started = time.monotonic()
+    child = rread.Child({"op": "compose", "repo": str(repo), "work": str(tmp_path / "work"), "keys": ["seed"], "items": [{"trial": "T-1", "commit": sha, "config": CONFIG, "overrides": []}]}, rread.COMPOSE_TIMEOUT_S)  # fmt: skip
+    child.wait()
+    assert (
+        time.monotonic() - started < rread.COMPOSE_TIMEOUT_S + 5
+    )  # the bound on the lab's lock; an honest composition takes about 1 s
+    assert child.timed_out or child.lines

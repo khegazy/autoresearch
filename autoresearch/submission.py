@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import logging
 import math
@@ -196,14 +197,19 @@ class Template(Keys):
     @field_validator("config")
     @classmethod
     def config_stays_in_the_project(cls, config: str | None) -> str | None:
-        """Refuse a ``config`` that is not a relative ``.yaml`` path of plain characters below the project (the style of the ``workdir`` check, :func:`autoresearch.trial.write_inputs`)."""
+        """Refuse a ``config`` that is not a ``.yaml`` path of plain characters with a folder, below the project (the style of the ``workdir`` check, :func:`autoresearch.trial.write_inputs`), and one that the lab's Python could not compose (no Hydra)."""
         if config is not None and (
             not re.fullmatch(r"[A-Za-z0-9._/-]+\.yaml", config)
+            or "/" not in config
             or config.startswith("/")
             or ".." in config.split("/")
         ):
             raise ValueError(
-                f"config must be a relative .yaml path below the project, got {config!r}"
+                f"config must be a .yaml path with a folder, below the project, got {config!r}"
+            )
+        if config is not None and importlib.util.find_spec("hydra") is None:
+            raise ValueError(
+                "config is set but the lab's Python has no Hydra: run `uv sync` in the autoresearch repository, then start the lab again"
             )
         return config
 

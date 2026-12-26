@@ -112,7 +112,7 @@ def lab_git(
         Variables added to the fresh environment this function builds (it never inherits one): a push to GitHub gives its credential helper the token
         here (spec Sec. 5.5.6), never in an argument. A variable of the fresh environment is replaced if named here.
     stdin : str, optional
-        Text for git's standard input (``update-ref --stdin``, ``cat-file --batch-check``); not with ``raw``.
+        Text for git's standard input (``update-ref --stdin``, ``cat-file --batch-check``, ``--batch``), sent as UTF-8.
 
     Returns
     -------
@@ -147,7 +147,7 @@ def lab_git(
         if raw
         else "replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
         env=fresh,
-        input=stdin,
+        input=stdin.encode() if raw and stdin is not None else stdin,
         check=False,
         timeout=600,
     )

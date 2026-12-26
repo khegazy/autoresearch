@@ -44,8 +44,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
+from collections.abc import Callable
 from functools import reduce
 from pathlib import Path
 from typing import IO, Any
@@ -373,8 +375,14 @@ COMPOSE_BYTES = (
     8 * CONFIG_BYTES
 )  # the most YAML bytes of one commit's configuration folder that ``compose`` writes and parses
 COMPOSE_FILES = "its folder is missing, or holds a YAML file that is a link, a submodule, too large or not text"  # what ``compose`` says (the lab's words, never an exception's text, which may quote a student's file)
-COMPOSE_ALIAS = "a file holds a YAML alias"
+COMPOSE_FILES_MAX = 500  # YAML files of one configuration folder, empty ones too
+COMPOSE_DEPTH = 64  # the deepest nesting of lists and mappings in one of them
+COMPOSE_YAML = (
+    f"a YAML file holds an alias or nests more than {COMPOSE_DEPTH} levels deep"
+)
 COMPOSE_HYDRA = "Hydra could not compose it"
+COMPOSE_NO_HYDRA = "the lab's Python has no Hydra"
+COMPOSE_TIMEOUT_S = 10.0  # the deadline the lab gives ``compose`` (an honest composition takes about a second), not the 30 s of ``READ_TIMEOUT_S``: the lab holds its lock while it waits
 
 
 def read_text(folder: str, parts: list[str]) -> dict[str, Any]:
@@ -615,26 +623,31 @@ def upload(request: dict[str, Any]) -> None:
 def compose(request: dict[str, Any]) -> None:
     """Compose Hydra configurations at the commits of trials and print the value of the asked keys (D-211).
 
-    ``request`` holds ``repo`` (the lab's clone), ``keys`` (dotted Hydra keys) and ``items``, each ``{"trial", "commit", "config",
-    "overrides"}``: ``config`` is the primary file's path in the project and ``overrides`` the trial's, as the launcher passes them. One
-    line per item, in order: ``{"trial", "values"}`` (the keys the composed configuration holds, as the plain data of
+    ``request`` holds ``repo`` (the lab's clone), ``work`` (an empty folder the caller made and removes afterwards, so a killed child
+    leaves nothing behind), ``keys`` (dotted Hydra keys) and ``items``, each ``{"trial", "commit", "config", "overrides"}``: ``config``
+    is the primary file's path in the project (it has a folder) and ``overrides`` the trial's, as the launcher passes them. One line per
+    item, in order: ``{"trial", "values"}`` (the keys the composed configuration holds, as the plain data of
     ``OmegaConf.to_container(resolve=False)``: an interpolation stays its text, so no resolver runs and no environment variable is read,
     as in the ``.hydra/config.yaml`` Hydra writes) or ``{"trial", "error"}`` with one of the phrases :data:`COMPOSE_FILES`,
-    :data:`COMPOSE_ALIAS`, :data:`COMPOSE_HYDRA`.
+    :data:`COMPOSE_YAML`, :data:`COMPOSE_HYDRA`, :data:`COMPOSE_NO_HYDRA`. The caller gives it the deadline :data:`COMPOSE_TIMEOUT_S`.
 
-    For each distinct (commit, config) the ``.yaml`` files below the config's folder are written to a temporary folder from the clone
-    (``git ls-tree`` and ``git cat-file``, so no checkout filter, ``export-ignore`` or link is followed), if every one is a regular file
-    (mode 100644 or 100755; a link or a submodule is refused), each at most :data:`CONFIG_BYTES`, together at most :data:`COMPOSE_BYTES`,
-    and none holds an alias (as :func:`autoresearch.flow_tools.read_reported_config`: an alias can expand a small file very large).
-    No student code runs: Hydra's ``compose`` API only reads YAML, and ``hydra.searchpath=[]`` goes first, because Hydra takes the first
-    one of that key.
+    For each distinct (commit, config) the ``.yaml`` files below the config's folder are written to ``work`` from the clone (``git ls-tree``
+    and one ``git cat-file --batch``, so no checkout filter, ``export-ignore`` or link is followed), if there are at most
+    :data:`COMPOSE_FILES_MAX` (empty ones count), every one is a regular file (mode 100644 or 100755; a link or a submodule is refused),
+    each at most :data:`CONFIG_BYTES` and together at most :data:`COMPOSE_BYTES`, and none holds an alias (as
+    :func:`autoresearch.flow_tools.read_reported_config`: an alias can expand a small file very large) or nests deeper than
+    :data:`COMPOSE_DEPTH` (both read from the parser's events, linear in the file's size). No student code runs: Hydra's ``compose``
+    API only reads YAML, and ``hydra.searchpath=[]`` goes first, because Hydra takes the first one of that key.
 
     Hydra does not keep a path inside its config folder: a group override ``problem=../../../lab``, a defaults entry ``../../x`` or
-    ``//abs/path``, and ``hydra.searchpath: [file://...]`` (measured, hydra-core 1.3.8) read a YAML file elsewhere. An audit hook
-    installed before Hydra is imported refuses every ``open`` outside the temporary folder and the Python installation (``sys.prefix``
-    and ``sys.base_prefix``, where the imports come from), so such a file is never read. Ref: PEP 578 (https://peps.python.org/pep-0578/),
-    ``sys.addaudithook`` and the ``open`` event of the audit events table (https://docs.python.org/3/library/audit_events.html); a hook
-    cannot be removed, so this one only stops checking for the cleanup of the temporary folder. ``serve`` never imports Hydra: this runs only in the child.
+    ``//abs/path``, and ``hydra.searchpath: [file://...]`` (measured, hydra-core 1.3.8) read a YAML file elsewhere, and an ``optional``
+    entry shows by its effect whether a file exists, because Hydra only stats it. Two guards, in this order. (1) Every config path that
+    reaches one of Hydra's two file sources (``file://`` and ``pkg://``) is refused, by its text and before any stat, if it is absolute or
+    leaves the source's folder (the staged folder holds no link, so the text decides); the answer is the same error whether or not the
+    target exists. (2) A backstop, an audit hook (PEP 578, https://peps.python.org/pep-0578/, ``sys.addaudithook`` and the ``open`` event
+    of https://docs.python.org/3/library/audit_events.html; a hook cannot be removed) installed after Hydra is imported: it refuses every
+    ``open`` outside ``work``, the folders of ``hydra``, ``omegaconf`` and ``antlr4``, and the standard library. ``serve`` never imports
+    Hydra: this runs only in the child.
     """
     import yaml
 
@@ -642,102 +655,121 @@ def compose(request: dict[str, Any]) -> None:
         lab_git,  # imported before the hook: the package is not under sys.prefix when run from a checkout
     )
 
-    repo, staged = Path(request["repo"]), {}
-    with tempfile.TemporaryDirectory() as made:
-        tmp = Path(made).resolve()
-        allowed = (
-            tmp,
-            Path(sys.prefix).resolve(),
-            Path(sys.base_prefix).resolve(),
-            Path(os.devnull),
-        )
-
-        armed = [
-            True
-        ]  # the hook is off for the cleanup of the temporary folder, which opens names relative to a folder descriptor
-
-        def refuse_other_files(event: str, args: tuple) -> None:
-            if armed[0] and event == "open" and not isinstance(args[0], int) and not any(Path(os.path.realpath(os.fsdecode(args[0]))).is_relative_to(a) for a in allowed):  # fmt: skip
-                raise PermissionError(
-                    "the lab's configuration check reads no file outside its own folder"
-                )
-
-        sys.addaudithook(refuse_other_files)
+    repo, work, staged = Path(request["repo"]), Path(request["work"]).resolve(), {}
+    try:
+        import antlr4
+        import hydra
+        import omegaconf
         from hydra import compose as hydra_compose
         from hydra import initialize_config_dir
-        from omegaconf import OmegaConf
+        from hydra._internal.config_repository import SourcesRegistry
+        from hydra.core.plugins import Plugins
+    except ImportError:  # the lab's Python lacks Hydra (``uv sync`` was not run): say so for every trial, never a traceback
+        for item in request["items"]:
+            print(
+                json.dumps({"trial": item["trial"], "error": COMPOSE_NO_HYDRA}),
+                flush=True,
+            )
+        return
 
+    def guarded(original: Callable) -> Callable:
+        def source_method(
+            self: object, config_path: str, *args: object, **kwargs: object
+        ) -> object:  # Hydra's repository passes ``config_path=``
+            if Path(config_path).is_absolute() or os.path.normpath(config_path).split("/")[0] == "..":  # the text decides: nothing is statted  # fmt: skip
+                raise PermissionError("the lab's configuration check reads no file outside the folder of its configuration")  # fmt: skip
+            return original(self, config_path, *args, **kwargs)
+
+        return source_method
+
+    Plugins.instance()  # Hydra scans its plugins once and re-imports its core ones then, so the classes to patch are those it registers afterwards
+    for source in (
+        SourcesRegistry.instance().resolve("file"),
+        SourcesRegistry.instance().resolve("pkg"),
+    ):
+        for name in ("load_config", "is_group", "is_config", "list"):
+            setattr(source, name, guarded(getattr(source, name)))
+    allowed = (work, *(Path(m.__file__).resolve().parent for m in (hydra, omegaconf, antlr4)), *(Path(sysconfig.get_path(n)).resolve() for n in ("stdlib", "platstdlib")), Path(os.devnull))  # fmt: skip
+
+    def refuse_other_files(event: str, args: tuple) -> None:
+        if event == "open" and not isinstance(args[0], int) and not any(Path(os.path.realpath(os.fsdecode(args[0]))).is_relative_to(a) for a in allowed):  # fmt: skip
+            raise PermissionError(
+                "the lab's configuration check reads no file outside its own folder"
+            )
+
+    sys.addaudithook(refuse_other_files)
+    for item in request["items"]:
+        where = item["commit"], item["config"]
+        folder = Path(item["config"]).parent
+        if where not in staged:
+            try:
+                listing = lab_git(
+                    repo, "ls-tree", "-r", "-l", "-z", item["commit"], "--", str(folder)
+                )
+                files = [(head.split(), path) for head, _, path in (e.partition("\t") for e in listing.split("\0") if e) if path.endswith(".yaml")]  # fmt: skip
+                # ``-l`` prints ``<mode> <type> <sha> <size>``; a file of mode 100644 or 100755 is a regular blob
+                problem = COMPOSE_FILES if not files or len(files) > COMPOSE_FILES_MAX or any(h[0] not in ("100644", "100755") or int(h[3]) > CONFIG_BYTES or not path.startswith(f"{folder}/") or {".", ".."} & set(path.split("/")) for h, path in files) or sum(int(h[3]) for h, _ in files) > COMPOSE_BYTES else None  # fmt: skip
+                data, pos = (b"", 0) if problem else (lab_git(repo, "cat-file", "--batch", raw=True, stdin="".join(f"{h[2]}\n" for h, _ in files)), 0)  # fmt: skip
+                for head, path in [] if problem else files:
+                    header = data[pos : pos + 100].partition(b"\n")[
+                        0
+                    ]  # ``<sha> blob <size>``, then the content and a newline
+                    sha, kind, size = header.decode().split()
+                    if (sha, kind, int(size)) != (head[2], "blob", int(head[3])):
+                        raise ValueError("git answered with another object")
+                    start, pos = (
+                        pos + len(header) + 1,
+                        pos + len(header) + 2 + int(size),
+                    )
+                    depth = 0
+                    for event in yaml.parse(
+                        data[start : start + int(size)].decode()
+                    ):  # lazily: a hostile file is dropped at the first level too deep
+                        depth += isinstance(event, yaml.SequenceStartEvent | yaml.MappingStartEvent) - isinstance(event, yaml.SequenceEndEvent | yaml.MappingEndEvent)  # fmt: skip
+                        if isinstance(event, yaml.AliasEvent) or depth > COMPOSE_DEPTH:
+                            problem = COMPOSE_YAML
+                            break
+                    if problem:
+                        break
+                    (work / item["commit"] / path).parent.mkdir(
+                        parents=True, exist_ok=True
+                    )
+                    (work / item["commit"] / path).write_bytes(
+                        data[start : start + int(size)]
+                    )
+                staged[where] = problem or work / item["commit"] / folder
+            except Exception:
+                staged[where] = COMPOSE_FILES
+        if isinstance(staged[where], str):
+            print(
+                json.dumps({"trial": item["trial"], "error": staged[where]}), flush=True
+            )
+            continue
         try:
-            for item in request["items"]:
-                where = item["commit"], item["config"]
-                folder = Path(item["config"]).parent
-                if where not in staged:
-                    try:
-                        listing = lab_git(
-                            repo,
-                            "ls-tree",
-                            "-r",
-                            "-l",
-                            "-z",
-                            item["commit"],
-                            "--",
-                            str(folder),
-                        )
-                        files = [(head.split(), path) for head, _, path in (e.partition("\t") for e in listing.split("\0") if e) if path.endswith(".yaml")]  # fmt: skip
-                        # ``-l`` prints ``<mode> <type> <sha> <size>``; a file of mode 100644 or 100755 is a regular blob
-                        problem = COMPOSE_FILES if not files or any(h[0] not in ("100644", "100755") or int(h[3]) > CONFIG_BYTES for h, _ in files) or sum(int(h[3]) for h, _ in files) > COMPOSE_BYTES else None  # fmt: skip
-                        for head, path in [] if problem else files:
-                            blob = lab_git(repo, "cat-file", "blob", head[2], raw=True)
-                            if any(
-                                isinstance(e, yaml.AliasEvent)
-                                for e in yaml.parse(blob.decode())
-                            ):
-                                problem = COMPOSE_ALIAS
-                                break
-                            (tmp / item["commit"] / path).parent.mkdir(
-                                parents=True, exist_ok=True
-                            )
-                            (tmp / item["commit"] / path).write_bytes(blob)
-                        staged[where] = problem or tmp / item["commit"] / folder
-                    except Exception:
-                        staged[where] = COMPOSE_FILES
-                if isinstance(staged[where], str):
-                    print(
-                        json.dumps({"trial": item["trial"], "error": staged[where]}),
-                        flush=True,
-                    )
-                    continue
+            with initialize_config_dir(
+                config_dir=str(staged[where]), version_base="1.3"
+            ):
+                cfg = hydra_compose(
+                    Path(item["config"]).name,
+                    overrides=["hydra.searchpath=[]", *item["overrides"]],
+                )
+            tree, values = omegaconf.OmegaConf.to_container(cfg, resolve=False), {}
+            for key in request["keys"]:
                 try:
-                    with initialize_config_dir(
-                        config_dir=str(staged[where]), version_base="1.3"
-                    ):
-                        cfg = hydra_compose(
-                            Path(item["config"]).name,
-                            overrides=["hydra.searchpath=[]", *item["overrides"]],
-                        )
-                    tree, values = OmegaConf.to_container(cfg, resolve=False), {}
-                    for key in request["keys"]:
-                        try:
-                            values[key] = reduce(
-                                lambda node, part: node[part], key.split("."), tree
-                            )
-                        except (
-                            KeyError,
-                            TypeError,
-                            IndexError,
-                        ):  # not there: left out, as the lab's reading of a reported file does
-                            pass
-                    print(
-                        json.dumps({"trial": item["trial"], "values": values}),
-                        flush=True,
+                    values[key] = reduce(
+                        lambda node, part: node[part], key.split("."), tree
                     )
-                except Exception:
-                    print(
-                        json.dumps({"trial": item["trial"], "error": COMPOSE_HYDRA}),
-                        flush=True,
-                    )
-        finally:
-            armed[0] = False
+                except (
+                    KeyError,
+                    TypeError,
+                    IndexError,
+                ):  # not there: left out, as the lab's reading of a reported file does
+                    pass
+            print(json.dumps({"trial": item["trial"], "values": values}), flush=True)
+        except Exception:
+            print(
+                json.dumps({"trial": item["trial"], "error": COMPOSE_HYDRA}), flush=True
+            )
 
 
 OPS = {

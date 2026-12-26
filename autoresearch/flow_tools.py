@@ -29,8 +29,10 @@ from __future__ import annotations
 import fnmatch
 import itertools
 import json
+import logging
 import math
 import re
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import reduce
@@ -116,6 +118,8 @@ from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, Submission, milli
 from autoresearch.trial import override_arg, parse_override, utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
+
+logger = logging.getLogger(__name__)
 
 BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
 # Spec Sec. 3.3 and Plan L410-420: what a student supplies for each reason it may give (judged ones count against the allowance from phase 3).
@@ -2427,34 +2431,64 @@ class FlowTools:
             templates[t] = template
             values[t] = {k: canonical(v) for k, v in {**recorded, template.seed_key: run.seed, template.steps_key: run.steps}.items()}  # fmt: skip
         composing = [t for t in values if templates[t].config and any(k not in values[t] for k in swept)]  # fmt: skip
-        uncomposed: dict[
-            str, str
-        ] = {}  # trial -> why the lab could not compose its configuration
+        unknown: dict[
+            tuple[str, str], str
+        ] = {}  # (trial, key) -> why the lab does not know the value
         if composing:  # one child for all: Hydra's import is the cost, each composition is short (D-211)
             items = [{"trial": t, "commit": sub.runs[t].commit, "config": templates[t].config, "overrides": [  # the arguments the launcher passes (``trial.launch``)
                 *sub.runs[t].overrides, override_arg(templates[t].seed_key, sub.runs[t].seed), override_arg(templates[t].steps_key, sub.runs[t].steps),
             ]} for t in composing]  # fmt: skip
-            child = rread.Child({"op": "compose", "repo": str(sub.root / "project"), "keys": swept, "items": items}, rread.READ_TIMEOUT_S, output_cap=rread.CONFIG_LINE_BYTES * len(composing))  # fmt: skip
-            child.wait()
+            with (
+                tempfile.TemporaryDirectory() as work
+            ):  # the child writes the YAML here; removed here, so also after a kill at its deadline
+                child = rread.Child({"op": "compose", "repo": str(sub.root / "project"), "work": work, "keys": swept, "items": items}, rread.COMPOSE_TIMEOUT_S, output_cap=rread.CONFIG_LINE_BYTES * len(composing))  # fmt: skip
+                child.wait()
+            if child.timed_out or child.returncode:
+                logger.error(
+                    "the compose child ended with code %s (killed: %s): %s",
+                    child.returncode,
+                    child.timed_out,
+                    child.stderr,
+                )
             lines = {line["trial"]: line for line in child.lines}
             for t in composing:
-                try:  # a recorded value (an override) still wins over the composed one
-                    values[t] = {
-                        **{k: canonical(v) for k, v in lines[t]["values"].items()},
-                        **values[t],
-                    }
-                except (KeyError, ValueError):
-                    uncomposed[t] = lines.get(t, {}).get(
-                        "error", "the lab's child gave no usable answer in time"
-                    )
+                for key in (
+                    k for k in swept if k not in values[t]
+                ):  # a recorded value (an override) still wins over the composed one
+                    line = lines.get(t, {})
+                    if "values" not in line:
+                        unknown[t, key] = line.get(
+                            "error",
+                            "the lab's child gave no answer before its deadline",
+                        )
+                    elif (
+                        key in line["values"]
+                    ):  # a key the configuration lacks stays unset: ``null``
+                        try:
+                            text = canonical(line["values"][key])
+                        except ValueError:
+                            unknown[t, key] = "its value cannot be compared"
+                        else:
+                            if "${" in text:
+                                unknown[t, key] = (
+                                    "the value is an interpolation, which the lab does not resolve"
+                                )
+                            else:
+                                values[t][key] = text
         runs = {t: sub.results.get(t) for t in values}
         outputs = {t: {o.path: o.sha256 for o in r.outputs} if r else {} for t, r in runs.items()}  # fmt: skip
         reported = {t: read_reported_config(sub.state_dir / "runs" / t / "config_reported.yaml") for t in values} if swept else {}  # each file parsed once, whatever the number of keys  # fmt: skip
         for key in swept:
-            if len({v.get(key, "null") for v in values.values()}) < 2:
+            known = {
+                t: v for t, v in values.items() if (t, key) not in unknown
+            }  # a trial whose value the lab does not know says nothing about variation or effect
+            if (
+                len(known) == len(values)
+                and len({v.get(key, "null") for v in known.values()}) < 2
+            ):
                 findings.append(CheckFinding(check="not_varied", key=key, detail=f"no two of the report's trials differ in {key} among the values the lab recorded"))  # fmt: skip
             groups = defaultdict(list)  # trials that match in everything but the key
-            for t, v in values.items():
+            for t, v in known.items():
                 groups[sub.runs[t].commit, sub.runs[t].template, json.dumps({k: x for k, x in v.items() if k != key}, sort_keys=True)].append(t)  # fmt: skip
             if unread := [
                 t for t in values if not outputs[t]
@@ -2463,9 +2497,10 @@ class FlowTools:
             if any(outputs[x] and outputs[x] == outputs[y] and values[x].get(key, "null") != values[y].get(key, "null") for g in groups.values() for x, y in itertools.combinations(g, 2)):  # fmt: skip
                 findings.append(CheckFinding(check="no_effect", key=key, detail=f"two trials that differ only in {key} wrote identical output files: the key may have had no effect"))  # fmt: skip
             for t, v in values.items():
+                if (t, key) in unknown:
+                    findings.append(CheckFinding(check="config_unread", key=key, detail=f"the value of {key} is not known for {t}: the configuration the lab composes from {templates[t].config} at its commit gives no usable value ({unknown[t, key]})"))  # fmt: skip
+                    continue
                 if key not in v:
-                    if t in uncomposed:
-                        findings.append(CheckFinding(check="config_unread", key=key, detail=f"the lab could not compose the configuration of {t} from {templates[t].config} at its commit ({uncomposed[t]}): the value of {key} is not known for it"))  # fmt: skip
                     continue
                 if (
                     runs[t] is None or runs[t].reported != "read"

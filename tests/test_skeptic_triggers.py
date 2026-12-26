@@ -9,11 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import reduce
 
 import pytest
 import yaml
+from autoresearch import rread
 from autoresearch.flow_tools import unaudited
 from autoresearch.records import (
     Audit,
@@ -578,7 +580,7 @@ def test_a_configuration_the_lab_cannot_compose_is_config_unread_with_the_labs_o
         "optim.weight_decay"
     ]
     assert (
-        f"could not compose the configuration of {b} from conf/config.yaml at its commit ("
+        f"the value of optim.weight_decay is not known for {b}: the configuration the lab composes from conf/config.yaml at its commit gives no usable value ("
         in unread[0]["detail"]
     )
     assert "Traceback" not in unread[0]["detail"]
@@ -599,6 +601,51 @@ def test_an_override_still_decides_the_value_where_it_sets_the_key(conf_rig):
     assert kinds_of(report(conf_rig, [c, d], stage="full", swept=["optim.lr"])) == [
         "not_varied"
     ]
+
+
+def test_a_composed_interpolation_is_unknown_and_never_compared_as_text(conf_rig):
+    """D-211 review, M4: ``weight_decay: ${zero}`` is not 0.0 as text, so a trial that holds it must not count as varied or as the same."""
+    a = conf_trial(conf_rig, 0.0)
+    b = conf_trial(conf_rig, files={"conf/config.yaml": "seed: 0\ntrainer: {steps: 1}\nzero: 0.0\noptim: {lr: 0.001, weight_decay: '${zero}'}\n"})  # fmt: skip
+    got = report(conf_rig, [a, b], swept=["optim.weight_decay"])
+    assert (
+        kinds_of(got) == ["config_unread"]
+        and "an interpolation, which the lab does not resolve"
+        in got["check_findings"][0]["detail"]
+    )
+
+
+def test_a_trial_with_an_unknown_value_leaves_not_varied_alone_whether_all_or_some_trials_are_unknown(
+    conf_rig,
+):
+    """D-211 review, L1: ``config_unread`` already fails the report, and ``not_varied`` over the known trials alone would be a claim about the others."""
+    alias = {"conf/config.yaml": "optim: &x {lr: 1}\nother: *x\n"}
+    a, b = conf_trial(conf_rig, 0.0), conf_trial(conf_rig, 0.0)
+    c = conf_trial(conf_rig, files=alias)
+    assert kinds_of(report(conf_rig, [a, b, c], swept=["optim.weight_decay"])) == [
+        "config_unread"
+    ]  # some unknown: the two known are the same, yet not_varied waits
+    d, e = conf_trial(conf_rig, files=alias), conf_trial(conf_rig, files={"conf/config.yaml": "optim: &y {lr: 1}\nother: *y\n"})  # fmt: skip
+    assert kinds_of(
+        report(conf_rig, [d, e], stage="full", swept=["optim.weight_decay"])
+    ) == ["config_unread", "config_unread"]  # all unknown
+
+
+def test_a_compose_child_that_fails_is_logged_and_every_unset_key_is_unread(
+    conf_rig, monkeypatch, caplog
+):
+    """D-211 review, M3: a child that exits with an error and no line costs ``config_unread``, and its standard error reaches the log."""
+    a, b = conf_trial(conf_rig, 0.0), conf_trial(conf_rig, 1e-4)
+    monkeypatch.setattr(
+        rread,
+        "CHILD",
+        [sys.executable, "-I", "-c", "import sys; sys.exit('no hydra here')"],
+    )
+    got = report(conf_rig, [a, b], swept=["optim.weight_decay"])
+    assert (
+        kinds_of(got) == ["config_unread", "config_unread"]
+        and "no hydra here" in caplog.text
+    )
 
 
 # ------------------------------------------------------------------------------------------ the number check
