@@ -46,6 +46,7 @@ usage request (:data:`USAGE_REQUEST`, the ``rate_limits`` object of Claude Code'
 once and renames ``.done``) and the go signal of student2 (:data:`GO`, read with ``"under": "folder"``).
 """
 
+import functools
 import html
 import http.client
 import importlib.machinery
@@ -153,7 +154,7 @@ class Context:
         ``THE_LAB_USER``, or ``standin`` for the stand-in (it has no proxy, clone or hooks).
     request : callable
         ``request(method, path, body=None) -> dict``: the one transport to the lab. In the container it is
-        ``lab_hook.call`` of ``/opt/lab/hooks/lab_hook`` (imported, not copied).
+        ``lab_hook.call`` of ``/opt/lab/hooks/lab_hook`` (imported, not copied), with ``lab_mcp``'s tool timeout and reply limit.
     hook : callable
         ``hook(name, event) -> str``: runs a lab hook (``post_tool``, ``stop``, ``session_start``, ``status_line``).
     roots : dict of str to pathlib.Path
@@ -203,8 +204,13 @@ class Context:
                 importlib.util.spec_from_loader("lab_hook", loader)
             )
             loader.exec_module(module)
-            module.TIMEOUT_S = 120  # submit_trial bundles the branch in a container, which takes about 10 s
-            self.request = module.call
+            # The limits of ``lab_mcp``'s tool call, as for a real agent: ``call``'s default (the hook's TIMEOUT_S, 10 s) is bound when
+            # it is defined, and a first ``submit_trial`` bundles the branch in a container and starts the early review (D-201).
+            self.request = functools.partial(
+                module.call,
+                timeout=module.TOOL_TIMEOUT_S,
+                limit=module.TOOL_REPLY_MAX_BYTES,
+            )
         self.roots["folder"] = self.folder
 
 
