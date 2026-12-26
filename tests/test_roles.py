@@ -144,7 +144,8 @@ def test_the_rules_each_role_must_carry():
     must = {
         "postdoc": ["lab_state", "the-lab wait", "git show", "placeholder", "wind down", "Stop"],
         "student": ["lab_state", "the-lab wait", "git show", "placeholder", "wind down", "Stop", "nominate_candidate",
-                    "request_postdoc", "handoff note", "tricks", "traps"],
+                    "request_postdoc", "handoff note", "tricks", "traps",
+                    "the reviewer does not see your approach note"],  # the last: D-206
         "standin": ["/run/lab/standin/console.sock", "/run/lab/standin/postdoc.sock", "/lab/inbox", "experience_reports",
                     "hidden"],
     }  # fmt: skip

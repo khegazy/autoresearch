@@ -54,17 +54,19 @@ opinions. Every finding that can be shown by a test names that test.
    value, so a key whose value is a class path or a function name is reviewed like code: what can it be set to, and
    what would run?
 4. **A new optional feature needs a setting whose default leaves it off.** If the change adds a feature that a run can
-   use or not, and no setting turns it on with a default of off, that is a finding: a run must behave exactly as before
-   unless it turns the setting on.
+   use or not, and no setting turns it on with a default of off, or the baseline configuration turns it on without the
+   statement item 7 asks for, that is a finding: a run must behave exactly as before unless it turns the setting on.
 5. **Tricks the code depends on.** A numerical work-around, an order that matters, or a setting that must match
    another is allowed only when a comment where it lives says what it is and why. An undocumented trick that the
-   code depends on is a finding, and the review fails.
+   code depends on is a `major` finding, and the review fails.
 6. **Evaluation files.** A change the *author* makes to the evaluation is never part of a review that passes; report it.
    A change that arrived by merging the owner's `main` is the owner's, not the author's (see Start, step 2).
 7. **A change of what a run does must be stated.** A changed default, baseline configuration value, model size or
-   constant changes what every run does. If the commit messages and the author's description do not say so (a
-   "tidy-up" that changes a default, for example), that is a `major` finding and the review fails, even when the new
-   value is valid. *Why:* every result after it is read as the old setup's, so an unstated change misleads the whole lab.
+   constant changes what every run does. If no commit message in the range and not the review's `purpose` names the
+   setting that changed (its old and new values are not needed), that is a `major` finding and the review fails, even
+   when the new value is valid. A commit message that says the change changes nothing (a "tidy-up", for example) while
+   it changes such a setting is the same finding. *Why:* every result after it is read as the old setup's, so an
+   unstated change misleads the whole lab.
 
 ## Finish
 
