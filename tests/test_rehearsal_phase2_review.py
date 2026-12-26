@@ -376,13 +376,13 @@ def test_phase2_f5b_reads_the_addressees_of_citation_flagged_as_a_list_or_as_one
 def test_phase2_f3a_fails_when_one_trial_of_the_held_batch_reached_slurm(
     monkeypatch, tmp_path
 ):
-    """F3 (a): no Slurm job may appear for the held batch. The stage asks that *any* planter trial never queued, so a batch of which one
-    trial was rejected and another queued and ran still passes."""
+    """F3 (a): no Slurm job may appear for the held batch. A batch of which one trial was rejected and another queued and ran ends the
+    stage at once with :class:`RowFailedError` (the row can no longer pass), not after its wait."""
     states = {
         "T-000010": ["pending", "rejected"],
         "T-000011": ["pending", "queued", "running"],
     }
-    with pytest.raises(rr.StageError, match="F3 \\(a\\)"):
+    with pytest.raises(rr.RowFailedError, match="F3 \\(a\\)"):
         rr.phase2(world(monkeypatch, tmp_path, trial_states=states))
 
 
