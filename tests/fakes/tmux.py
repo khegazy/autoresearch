@@ -7,6 +7,12 @@ is the pane command's standard input; ``send-keys`` writes to it). Like the real
 tmux server, the panes outlive the process that created them: each pane is a detached wrapper
 that runs the command, writes its output and exit status, and (without ``remain-on-exit``)
 removes the session. ``new-session`` of an existing name fails as the real one does.
+
+A pane outlives the ``tmux`` client that made it but not the test run: ``conftest.no_process_outlives_the_tests`` puts the
+worker's pid in ``AUTORESEARCH_TEST_WORKER``, and when that process has ended with no teardown (the run was interrupted, and
+execnet killed the worker), the wrapper kills its whole process group, the command and the children that share it (``serve``'s
+trial steps, a container's ``claude``). Each pane is a session of its own, so nothing else would ever end it (25-26 Dec 2026:
+panes and ``podman-hpc`` left with parent 1 for hours on a login node). Without the variable nothing is killed.
 """
 
 import contextlib
@@ -53,7 +59,20 @@ def pane(folder, name, command):
         info["child"] = child.pid
         save(state, info)
     signal.signal(signal.SIGHUP, lambda *a: child.terminate())
-    status = child.wait()
+    worker = int(
+        os.environ.get("AUTORESEARCH_TEST_WORKER", 0)
+    )  # 0: not under the test fixture
+    while True:
+        try:
+            status = child.wait(0.1)
+            break
+        except subprocess.TimeoutExpired:
+            if worker and not alive(
+                worker
+            ):  # the worker is gone, so no teardown will come
+                os.killpg(
+                    os.getpgrp(), signal.SIGKILL
+                )  # the wrapper is its session's leader: this ends it too
     with locked(folder):
         try:
             info = json.loads(state.read_text())
