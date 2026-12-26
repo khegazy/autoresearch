@@ -102,6 +102,16 @@ CHECKER_DONE = (
     "submitted",
     "limit_reached",
 )  # ``stop_reason`` of a checker whose assignment is over: never started again (spec Sec. 5.5.1, items 3 and 4)
+
+
+def is_over(record: ResumeRecord) -> bool:
+    """Say whether an agent is final: a ``replaced`` student, or a checker ``stopped`` with a reason in :data:`CHECKER_DONE`. It has no proxy socket.
+
+    Its registration on the visible server is removed when it becomes final, except while a wind-down is pending (the agent still needs it to answer) and after a best-effort deletion failed (the next cold start deletes it).
+    """
+    return record.state == "replaced" or (record.state == "stopped" and record.stop_reason in CHECKER_DONE)  # fmt: skip
+
+
 # Spec Section 0, "Agent ids": the one pattern of ``records.py``. The stand-in professor
 # (test labs) is a session too, with other mounts and no proxy socket (Section 1.3).
 _AGENT_ID = re.compile(AGENT_RE)
@@ -773,8 +783,9 @@ class Sessions:
         The stand-in professor has no proxy token and no clone (spec Section 1.3): only its
         ``standin/home`` and ``standin/inbox`` folders, a registration (unused: it holds no
         credential for it) and the record. The record is written last, in state ``stopped`` with ``stop_reason`` ``created``
-        (never started). A crash before it leaves folders that a repeated call reuses; at
-        worst one the_lab.api registration is left unused (the server allows 64).
+        (never started). A failure before it deletes the registration. A crash before it leaves folders and the proxy token, which a repeated call
+        reuses, and a clone, which it removes and makes again (at the head of the mirror of that call); at worst one the_lab.api registration is
+        left unused (the server allows 64: :meth:`deregister` and the cold start keep the registry small).
 
         Raises
         ------
@@ -796,27 +807,41 @@ class Sessions:
             path.chmod(0o700)  # an earlier folder may have been made with another mode
         if not standin and not (folder / "proxy_token").exists():
             write_durable(folder / "proxy_token", secrets.token_hex(32), 0o600)
-        # Clone beside, then rename: a crash leaves no half clone.
-        if not standin and not (work / "clone").exists():
-            partial = work / "clone.partial"
-            if partial.exists():
-                shutil.rmtree(partial)
-            # --no-hardlinks: a hard link would let the agent, who owns its clone, change an
-            # object file of the mirror. origin then names the mirror as the agent sees it.
-            lab_git(work, "clone", "--no-hardlinks", "--no-tags", str(self.mounts[MIRROR_MOUNT]), partial.name)  # fmt: skip
-            lab_git(partial, "remote", "set-url", "origin", MIRROR_MOUNT)
-            partial.chmod(0o700)  # git clone follows the umask
-            if checkout:
-                lab_git(partial, "checkout", "--quiet", *checkout)
-            partial.rename(work / "clone")
-        (work / "home").mkdir(mode=0o700, exist_ok=True)
-        record = ResumeRecord(
-            lab_api_agent_id=self._register(role_of(agent_id)), session_id=str(uuid.uuid4()),
-            image=self.agents.image, model=model.model, effort=model.effort,
-            profile=self.agents.profile, state="stopped", stopped_mid_turn=False,
-            stop_reason="created", last_event_seq=0, restarts=0, started_at=None, stopped_at=None,
-        )  # fmt: skip
-        write_durable(folder / "resume.json", record.model_dump_json(indent=2) + "\n")
+        # Registered before the clone, so a refusal (the server's cap) leaves no clone. A clone left by a crash or by an older version has no
+        # record, so it is made again at the head of the mirror of this try, never reused at an old commit.
+        api_id = self._register(role_of(agent_id))
+        try:
+            if not standin:
+                for leftover in ("clone", "clone.partial"):
+                    if (work / leftover).exists():
+                        shutil.rmtree(work / leftover)
+                partial = work / "clone.partial"
+                # --no-hardlinks: a hard link would let the agent, who owns its clone, change an
+                # object file of the mirror. origin then names the mirror as the agent sees it.
+                lab_git(work, "clone", "--no-hardlinks", "--no-tags", str(self.mounts[MIRROR_MOUNT]), partial.name)  # fmt: skip
+                lab_git(partial, "remote", "set-url", "origin", MIRROR_MOUNT)
+                partial.chmod(0o700)  # git clone follows the umask
+                if checkout:
+                    lab_git(partial, "checkout", "--quiet", *checkout)
+                partial.rename(
+                    work / "clone"
+                )  # beside, then rename: a crash leaves no half clone
+            (work / "home").mkdir(mode=0o700, exist_ok=True)
+            record = ResumeRecord(
+                lab_api_agent_id=api_id, session_id=str(uuid.uuid4()),
+                image=self.agents.image, model=model.model, effort=model.effort,
+                profile=self.agents.profile, state="stopped", stopped_mid_turn=False,
+                stop_reason="created", last_event_seq=0, restarts=0, started_at=None, stopped_at=None,
+            )  # fmt: skip
+            write_durable(
+                folder / "resume.json", record.model_dump_json(indent=2) + "\n"
+            )
+        except BaseException:  # whatever fails before the record: no registration is left that no record names
+            if not (
+                folder / "resume.json"
+            ).exists():  # a record that was written keeps its id; the next start re-registers it if need be
+                self.deregister(api_id, best_effort=True)
+            raise
         return record
 
     def _register(self, role: str, known: str | None = None) -> str:
@@ -848,6 +873,23 @@ class Sessions:
                 if api_id == record.lab_api_agent_id
                 else self._write(agent_id, record, lab_api_agent_id=api_id)
             )
+
+    def deregister(self, api_id: str, *, best_effort: bool = False) -> None:
+        """Delete a registration of the visible server (``DELETE /api/v1/agents/<id>``); an id it does not know (404) is fine.
+
+        The server keeps an agent's messages and threads (its registry holds only the live agents), so a finished agent's posts stay readable.
+        The worktree and branch that registration made are removed too, so that a deregistration leaves nothing behind.
+        ``best_effort`` logs a failure instead of raising it: the registration of a finished agent is then deleted by the next cold start (step 9).
+        """
+        try:
+            # The server keeps an agent's worktree and ``agent_init_<id>`` branch unless told not to; the lab never uses them (spec Sec. 6).
+            reply = self.api.delete(f"/api/v1/agents/{api_id}", params={"keep_worktree": "false", "keep_branch": "false"})  # fmt: skip
+            if reply.status_code != 404:
+                reply.raise_for_status()
+        except httpx.HTTPError as error:
+            if not best_effort:
+                raise
+            logger.warning("%s: its registration was not deleted (%s); the next cold start tries again", api_id, error)  # fmt: skip
 
     def lab_manager_api_id(self) -> str:
         """Register the ``lab_manager`` identity on the visible server once; return its id.
@@ -1516,11 +1558,13 @@ class Sessions:
             finally:  # a failing hook must not leave the session running under a ``stopped`` record
                 self.end(agent_id)
                 marker.unlink(missing_ok=True)
-            return (
-                self._write(agent_id, record, stopped_mid_turn=not finished)
-                if finished
-                else record
-            )
+            if finished:
+                record = self._write(agent_id, record, stopped_mid_turn=False)
+            if is_over(
+                record
+            ):  # its last stop (the grace time is over): the server's registry must not fill with finished agents
+                self.deregister(record.lab_api_agent_id, best_effort=True)
+            return record
 
     def mark_submitted(self, agent_id: str) -> None:
         """Make a stopped checker final: ``stop_reason`` ``submitted``, for one that wrote its record while it was stopped for a limit (spec Sec. 5.5.1, item 4).
@@ -1531,6 +1575,7 @@ class Sessions:
             record = self.read_record(agent_id)
             if record.state == "stopped" and record.stop_reason != "submitted":
                 self._write(agent_id, record, stop_reason="submitted")
+                self.deregister(record.lab_api_agent_id, best_effort=True)
 
     def wind_down_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/wind_down``: its deadline while a wind-down of the agent is under way (it survives a crash of the lab manager)."""
@@ -1568,7 +1613,7 @@ class Sessions:
         return f"{match[1]}-g{int(match[2]) + 1}"
 
     def replace(self, agent_id: str, *, wind_down: WindDown | None = None) -> str:
-        """Stop a student for good, deregister it, and create its successor; return the new id.
+        """Stop a student for good (:meth:`stop` deregisters it), and create its successor; return the new id.
 
         The successor is the next generation on the same slot (spec Section 7, Plan L757):
         ``student1-g1`` gives ``student1-g2``. It is created, not started, and the running
@@ -1597,10 +1642,9 @@ class Sessions:
             if (
                 record.state != "replaced" or self.wind_down_file(agent_id).exists()
             ):  # not yet, or a crash left the wind-down pending
-                record = self.stop(agent_id, reason="replaced", state="replaced", wind_down=wind_down)  # fmt: skip
-            reply = self.api.delete(f"/api/v1/agents/{record.lab_api_agent_id}")
-            if reply.status_code != 404:  # already gone is fine
-                reply.raise_for_status()
+                self.stop(agent_id, reason="replaced", state="replaced", wind_down=wind_down)  # fmt: skip
+            else:  # replaced already: an earlier stop may have failed before its deregistration
+                self.deregister(record.lab_api_agent_id, best_effort=True)
         self.create(new_id)
         return new_id
 
@@ -1704,7 +1748,7 @@ class Sessions:
                 continue
             folder = self.state / "agents" / agent_id
             reason = record.stop_reason if record.state == "stopped" else None
-            if reason in CHECKER_DONE or (
+            if is_over(record) or (
                 reason == "budget_review" and (folder / BUDGET_NEEDED).exists()
             ):
                 continue

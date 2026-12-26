@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 
 import autoresearch.sessions as sessions_module
+import httpx
 import pytest
 from autoresearch.agent import REHEARSAL_TOKEN
 from autoresearch.proxy import ROLE_SETS
@@ -33,11 +34,12 @@ from autoresearch.sessions import (
     SessionStartError,
     admission_order,
     free_memory_gib,
+    is_over,
     role_of,
     run_tmux,
 )
 
-from helpers import DUMMY_TOKEN
+from helpers import DUMMY_TOKEN, GIT_IDENTITY
 
 STUDENT = "student1-g1"
 GOOD_IDS = [
@@ -384,7 +386,9 @@ def test_create_twice_is_refused_and_changes_nothing(lab):
     assert sessions.read_record(STUDENT) == first and len(lab.registry) == 1
 
 
-def test_create_after_a_crash_before_the_record_reuses_what_exists(lab):
+def test_create_after_a_crash_before_the_record_reuses_the_token_and_makes_the_clone_again(
+    lab,
+):
     sessions = lab.sessions()
     sessions.create(STUDENT)
     token = (lab.state / "agents" / STUDENT / "proxy_token").read_text()
@@ -403,6 +407,46 @@ def test_create_after_a_crash_before_the_record_reuses_what_exists(lab):
     assert (lab.scratch / "agents" / STUDENT / "clone" / ".git").is_dir()
     assert not (lab.scratch / "agents" / STUDENT / "clone.partial").exists()
     assert sessions.read_record(STUDENT) == record
+
+
+def test_a_clone_without_a_record_is_made_again_at_the_current_head(lab):
+    """A clone left by a crash after the rename, or by the older code after a refused registration, is at an old commit."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    work = lab.scratch / "agents" / STUDENT
+    old = subprocess.run(["git", "-C", work / "clone", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+    record_file(lab).unlink()
+    mirror = lab.scratch / "mirror.git"
+    tree = subprocess.run(["git", "-C", mirror, "rev-parse", "main^{tree}"], capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+    new = subprocess.run(["git", "-C", mirror, "commit-tree", tree, "-p", old, "-m", "newer"], capture_output=True, text=True, check=True, env={**os.environ, **GIT_IDENTITY}).stdout.strip()  # fmt: skip
+    subprocess.run(
+        ["git", "-C", mirror, "update-ref", "refs/heads/main", new], check=True
+    )
+    sessions.create(STUDENT)
+    head = subprocess.run(["git", "-C", work / "clone", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+    assert new != old and head == new
+
+
+@pytest.mark.parametrize("failure", ["home", "record"])
+def test_a_failure_after_the_clone_and_before_the_record_leaves_no_registration(
+    lab, monkeypatch, failure
+):
+    sessions = lab.sessions()
+    if failure == "home":  # a file where the home folder goes
+        (work := lab.scratch / "agents" / STUDENT).mkdir(parents=True)
+        (work / "home").write_text("not a folder")
+    else:
+        write = sessions_module.write_durable
+
+        def refuse(path, *args, **kwargs):
+            if path.name == "resume.json":
+                raise OSError("disk")
+            return write(path, *args, **kwargs)
+
+        monkeypatch.setattr(sessions_module, "write_durable", refuse)
+    with pytest.raises(OSError):
+        sessions.create(STUDENT)
+    assert lab.registry == {} and not record_file(lab).exists()
 
 
 @pytest.mark.parametrize("agent_id", BAD_IDS)
@@ -1291,7 +1335,6 @@ def test_an_unreachable_server_is_an_error_not_a_new_agent(lab):
     sessions = lab.sessions()
     sessions.create(STUDENT)
     original = sessions.api
-    import httpx
 
     sessions.api = httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(500, json={})),
@@ -1343,6 +1386,105 @@ def test_a_replace_that_a_crash_interrupted_is_finished_by_calling_it_again(
     assert again.read_record("student1-g2").state == "stopped"
     assert again.read_record(STUDENT).stop_reason == "replaced"
     assert old.lab_api_agent_id not in lab.registry
+
+
+def test_deregister_deletes_a_registration_and_an_unknown_id_is_fine(lab):
+    sessions = lab.sessions()
+    record = sessions.create(STUDENT)
+    sessions.deregister(record.lab_api_agent_id)
+    assert lab.requests[-1][0] == "DELETE" and lab.requests[-1][2] == {"keep_worktree": "false", "keep_branch": "false"}  # the lab never uses the server's worktree  # fmt: skip
+    sessions.deregister(record.lab_api_agent_id)  # the server answers 404: already gone
+    assert record.lab_api_agent_id not in lab.registry
+    failing = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500, json={})), base_url="http://x")  # fmt: skip
+    sessions.api = failing
+    with pytest.raises(httpx.HTTPStatusError):
+        sessions.deregister("agent-1")
+    sessions.deregister("agent-1", best_effort=True)  # logged, not raised
+
+
+@pytest.mark.parametrize("how", ["submitted", "limit_reached", "mark_submitted"])
+def test_a_checker_is_deregistered_when_its_assignment_is_over_and_not_before(lab, how):
+    sessions = lab.sessions()
+    api_id = sessions.create("skeptic-RP-001").lab_api_agent_id
+    start(lab, sessions, "skeptic-RP-001")
+    if how == "mark_submitted":
+        sessions.stop("skeptic-RP-001", reason="budget_review")
+        assert api_id in lab.registry  # it waits for more budget and runs again
+        sessions.mark_submitted("skeptic-RP-001")
+    else:
+        sessions.stop("skeptic-RP-001", reason=how)
+    assert api_id not in lab.registry and is_over(
+        sessions.read_record("skeptic-RP-001")
+    )
+    stopped = sessions.create("skeptic-RP-002")
+    start(lab, sessions, "skeptic-RP-002")
+    sessions.stop("skeptic-RP-002", reason="owner_stop")
+    assert (
+        stopped.lab_api_agent_id in lab.registry
+    )  # stopped by the owner: it may be resumed
+
+
+def test_a_checker_stopped_for_a_limit_keeps_its_registration_during_the_grace_time(
+    lab,
+):
+    sessions = lab.sessions()
+    api_id = sessions.create("skeptic-RP-001").lab_api_agent_id
+    start(lab, sessions, "skeptic-RP-001")
+    seen = []
+    sessions.stop("skeptic-RP-001", reason="limit_reached", wind_down=lambda agent, seconds: seen.append(api_id in lab.registry) or True)  # fmt: skip
+    assert (
+        seen == [True] and api_id not in lab.registry
+    )  # it answers the wind-down on its registration; the last stop deletes it
+
+
+def test_a_stop_that_finishes_a_crashed_stop_of_another_reason_deregisters_only_a_final_record(
+    lab,
+):
+    sessions = lab.sessions()
+    api_id = sessions.create("skeptic-RP-001").lab_api_agent_id
+    start(lab, sessions, "skeptic-RP-001")
+    sessions.stop("skeptic-RP-001", reason="owner_stop")
+    sessions.wind_down_file("skeptic-RP-001").write_text(
+        "0"
+    )  # the crash left the file; the record says owner_stop
+    sessions.stop("skeptic-RP-001", reason="limit_reached")
+    assert sessions.read_record("skeptic-RP-001").stop_reason == "owner_stop" and api_id in lab.registry  # fmt: skip
+
+
+def test_a_registry_that_holds_only_the_agents_that_can_still_run_never_reaches_the_cap(
+    lab,
+):
+    """Many replacements and finished checkers on a server that allows five (the real one 64, ``THE_LAB_MAX_AGENTS``)."""
+    lab.max_agents = 5
+    sessions = lab.sessions()
+    sessions.create("postdoc")
+    agent = STUDENT
+    sessions.create(agent)
+    for _ in range(10):  # replacements
+        agent = sessions.replace(agent)
+        assert len(lab.registry) == 2
+    for number in range(1, 21):  # 20 audits, each over before the next is made
+        sessions.create(f"skeptic-RP-{number:03d}")
+        sessions.mark_submitted(f"skeptic-RP-{number:03d}")
+    assert len(lab.registry) == 2
+
+
+def test_a_registration_the_server_refuses_leaves_no_clone_and_a_failed_clone_leaves_no_registration(
+    lab,
+):
+    sessions = lab.sessions()
+    lab.max_agents = 0  # the cap is reached
+    with pytest.raises(httpx.HTTPStatusError, match="429"):
+        sessions.create(STUDENT)
+    assert not (
+        lab.scratch / "agents" / STUDENT / "clone"
+    ).exists()  # a repeated call clones at its own commit, not at this one's
+    assert not (lab.state / "agents" / STUDENT / "resume.json").exists()
+    lab.max_agents = 64
+    with pytest.raises(RuntimeError, match="git checkout failed"):
+        sessions.create(STUDENT, ("--detach", "0" * 40))  # a commit the mirror lacks
+    assert lab.registry == {}
+    assert sessions.create(STUDENT).lab_api_agent_id in lab.registry
 
 
 def test_replace_stops_a_running_student_through_the_wind_down(lab):
