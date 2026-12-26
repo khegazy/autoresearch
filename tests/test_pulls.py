@@ -175,7 +175,7 @@ def gh(rv, tmp_path, monkeypatch):  # noqa: F811
         sha = rv.commit(name)
         with pytest.raises(Refusal) as refused:
             rv.open(**fields)
-        assert refused.value.code == "unreviewed"
+        assert refused.value.code == "review_pending"
         rv.review()
         return sha, rv.open(**fields)
 
@@ -271,7 +271,7 @@ def test_a_pull_request_needs_a_passed_review_and_the_refusal_starts_the_review(
     gh.commit("change.py")
     with pytest.raises(Refusal) as refused:
         gh.open()
-    assert refused.value.code == "unreviewed" and "RV-001" in refused.value.reason
+    assert refused.value.code == "review_pending" and "RV-001" in refused.value.reason
     assert (
         gh.pending() == ["reviewer-RV-001"] and not gh.fake.pulls
     )  # a review is under way, nothing went to GitHub
@@ -328,7 +328,7 @@ def test_calling_again_updates_the_pull_request_at_the_new_head_and_needs_its_re
     second = gh.commit("more.py")
     with pytest.raises(Refusal) as refused:
         gh.open()
-    assert refused.value.code == "unreviewed"
+    assert refused.value.code == "review_pending"
     gh.review()
     assert gh.open(description="now with more") == {"pull_request": "PR-7"}
     assert [

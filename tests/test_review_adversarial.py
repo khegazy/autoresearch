@@ -73,10 +73,10 @@ def test_a_recheck_the_lab_wrote_at_a_limit_does_not_use_up_the_one_recheck(rv):
     rv.nominate(rv.head)
     rv.review("fail")  # RV-001
     fix = rv.commit("fix")
-    assert rv.nominate(fix)["code"] == "unreviewed"  # RV-002, the recheck
+    assert rv.nominate(fix)["code"] == "review_pending"  # RV-002, the recheck
     rv.checkers.write_limit_record("reviewer-RV-002", rv.assignment("reviewer-RV-002"))
     got = rv.nominate(fix)
-    assert got["code"] == "unreviewed" and "RV-003" in got["reason"], (
+    assert got["code"] == "review_pending" and "RV-003" in got["reason"], (
         got
     )  # built: ``invalid``, "RV-001 has had its one recheck"
     assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == ["RV-001"]

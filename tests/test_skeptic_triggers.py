@@ -544,6 +544,9 @@ def test_acceptance_waits_for_the_audit_and_a_failed_audit_does_not_block_it(rig
     report(rig, [a, b], swept=["optim.lr"])
     refusal = accept(rig)
     assert refusal["code"] == "audit_pending" and "not written yet" in refusal["reason"]
+    assert refusal["reason"].startswith(
+        "RP-001 cannot be accepted"
+    )  # D-208: the report is in the repeat key
     rig.checkers.step()
     assert accept(rig)["code"] == "audit_pending"  # started is not written
     write_audit_as(rig, "RP-001", verdict="fail")
@@ -758,7 +761,7 @@ def test_acceptance_waits_for_the_audit_of_a_flagged_candidate_the_report_names(
     assert (
         refusal["code"] == "audit_pending"
         and "C-P-001-01" in refusal["reason"]
-        and "RP-001" not in refusal["reason"]
+        and "audit of RP-001" not in refusal["reason"]
     )
     write_audit_as(rig, "C-P-001-01")
     assert accept(rig)["ok"]

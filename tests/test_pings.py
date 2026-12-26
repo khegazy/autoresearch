@@ -1184,6 +1184,34 @@ def test_identical_wrong_argument_refusals_within_a_minute_count_once(env, monit
     assert len(mon._windows[("b", False)]) == 1
 
 
+def test_polling_a_pending_review_counts_once_per_commit(env, monitor):
+    # D-208: open_pull_request polled every 30 s while a review runs is one wait, not one refusal a minute.
+    mon, _ = monitor
+    text = "commit abc123def456 is not covered by a passed review: the lab started review RV-007 of it. Try again after the review is submitted"
+    for _ in range(240):  # two hours of polling: one count an hour
+        mon("a", "review_pending", text)
+        env.clock.advance(30)
+    assert not env.journal("agent.policy_refusals")
+    for i in range(21):  # other commits are other keys
+        mon("c", "review_pending", f"commit {i:012d} is not covered by a passed review")
+    assert len(env.journal("agent.policy_refusals")) == 1
+
+
+def test_repeats_are_keyed_by_rule_and_detail(env, monitor):
+    # D-208 review: the same text under two rules, or one rule under two agents, is not one key; windows differ by rule.
+    mon, _ = monitor
+    for rule in ("invalid", "audit_pending", "unreviewed"):
+        mon("a", rule, "same text")
+        mon("a", rule, "same text")
+    assert (
+        len(mon._windows[("a", False)]) == 4
+    )  # invalid, audit_pending, unreviewed twice
+    env.clock.advance(61)  # past ``invalid``'s window only
+    for rule in ("invalid", "audit_pending"):
+        mon("a", rule, "same text")
+    assert len(mon._windows[("a", False)]) == 5
+
+
 def test_distinct_wrong_argument_refusals_still_fire(env, monitor):
     mon, _ = monitor
     for i in range(21):
@@ -1208,7 +1236,7 @@ def test_identical_wrong_argument_refusals_a_minute_apart_each_count(env, monito
         mon("a", "invalid", f"once {i}")  # distinct, dropped once a minute old
         env.clock.advance(61)  # 42 in 21 minutes
     assert len(env.journal("agent.policy_refusals")) == 2
-    assert list(mon._counted["a"]) == [
+    assert list(mon._counted["a", "invalid"]) == [
         "same text",
         "once 20",
     ]  # only the last minute is kept
@@ -1548,3 +1576,22 @@ def test_an_owner_with_no_urgent_channel_is_refused_unless_a_rehearsal_plays_the
         standin=True,
         agent_command=["/usr/bin/python3", "-I", "/opt/lab/role.md"],
     )  # a rehearsal: the driver is the owner
+
+
+def test_review_wait_longer_than_twenty_minutes_does_not_alarm(env, monitor):
+    # Review finding (D-208): a review that runs an hour, polled every 30 s, is still one wait.
+    mon, _ = monitor
+    text = "commit abc123def456 is not covered by a passed review: the lab started review RV-007 of it. Try again after the review is submitted (you are told with review.submitted)"
+    for _ in range(120):  # 60 minutes of polling
+        mon("a", "review_pending", text)
+        env.clock.advance(30)
+    assert not env.journal("agent.policy_refusals")
+
+
+def test_unreviewed_refusals_each_count(env, monitor):
+    # Review finding (D-208): ``unreviewed`` is no wait (no review exists; not a minor change; a report that names no trial), so repeats count.
+    mon, _ = monitor
+    text = "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate"
+    for _ in range(21):
+        mon("p", "unreviewed", text)
+    assert len(env.journal("agent.policy_refusals")) == 1

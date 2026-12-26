@@ -123,7 +123,7 @@ def test_a_nomination_of_unreviewed_code_is_refused_and_starts_one_review_not_on
     sha = rv.head
     rv.scored(sha)
     first = rv.nominate(sha)
-    assert first["code"] == "unreviewed" and "RV-001" in first["reason"], first
+    assert first["code"] == "review_pending" and "RV-001" in first["reason"], first
     assert rv.pending() == ["reviewer-RV-001"]
     a = rv.assignment("reviewer-RV-001")
     assert (a.target, a.kind, a.detail["requested_by"], a.detail["approach"], a.detail["author"]) == (f"{rv.base}..{rv.head}", "nomination", "lab_manager", "A-001", "student1-g1")  # fmt: skip
@@ -131,7 +131,7 @@ def test_a_nomination_of_unreviewed_code_is_refused_and_starts_one_review_not_on
         sha
     )  # a retry names the review that is under way and starts nothing
     assert (
-        again["code"] == "unreviewed"
+        again["code"] == "review_pending"
         and "RV-001" in again["reason"]
         and "not been submitted" in again["reason"]
     )
@@ -171,7 +171,7 @@ def test_a_nomination_of_a_covered_commit_launches_the_hidden_evaluation(rv):
     write_case_set(rv.p)
     sha = rv.head
     rv.scored(sha)
-    assert rv.nominate(sha)["code"] == "unreviewed"
+    assert rv.nominate(sha)["code"] == "review_pending"
     rv.review("pass")
     got = rv.nominate(sha)
     assert got["ok"] and got["status"] == "under_evaluation", got
@@ -235,7 +235,7 @@ def test_record_verdict_needs_every_trial_commit_covered_and_returning_is_never_
     audited(rv, made["report"])  # the audit is not owed: these tests are about review
     accept = {"report": made["report"], "accept": True, "verdict": "good"}
     refused = rv.call(postdoc, "record_verdict", **accept)
-    assert refused["code"] == "unreviewed", refused
+    assert refused["code"] == "review_pending", refused
     rv.review(
         "pass"
     )  # the report's review passes the tip; the earlier commit was never seen as a whole, so it is not covered
@@ -379,7 +379,7 @@ def test_a_review_the_lab_wrote_at_a_limit_has_no_failed_range(rv):
     (review,) = reviews(rv).values()
     assert review.verdict == "not_finished" and review.originator == "lab_manager"
     got = rv.nominate(sha)  # not a failed range: a new review starts
-    assert got["code"] == "unreviewed" and "RV-002" in got["reason"], got
+    assert got["code"] == "review_pending" and "RV-002" in got["reason"], got
     assert rv.pending() == ["reviewer-RV-002"]
 
 
@@ -458,7 +458,7 @@ def test_a_failed_review_has_one_recheck_and_only_a_failed_review_can_be_recheck
     assert recheck(rv.head, first)["ok"]
     second = rv.commit("fix2")
     again = recheck(rv.head, second)
-    assert again["code"] == "invalid" and "one recheck" in again["reason"], again
+    assert again["code"] == "review_pending" and "one recheck" in again["reason"], again
     rv.review("pass")
     assert (
         recheck(rv.head, second, "RV-002")["code"] == "invalid"
@@ -483,14 +483,14 @@ def test_only_the_head_of_a_passed_review_or_a_commit_with_its_tree_is_covered(r
     middle = rv.commit("same", "two\n")
     last = rv.commit("same", "one\n")  # the tree of ``first`` again
     rv.scored(last)
-    assert rv.nominate(last)["code"] == "unreviewed"
+    assert rv.nominate(last)["code"] == "review_pending"
     rv.review("pass")
     cov = rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
     assert last in cov.covered and first in cov.covered and middle not in cov.covered
     got = rv.nominate(last)
     assert got["ok"], got
     nominated = rv.nominate(middle)  # an intermediate state no reviewer saw as a whole
-    assert nominated["code"] == "unreviewed" and rv.assignment("reviewer-RV-002").target == f"{first}..{middle}"  # fmt: skip  # the base is the covered commit that leaves the smallest range
+    assert nominated["code"] == "review_pending" and rv.assignment("reviewer-RV-002").target == f"{first}..{middle}"  # fmt: skip  # the base is the covered commit that leaves the smallest range
     assert rv.sub.state(rv.scored(middle)) == "scored"  # it does not count either
 
 
@@ -498,7 +498,7 @@ def test_a_commit_on_top_of_a_failed_head_is_that_reviews_one_recheck(rv):
     rv.nominate(rv.head)
     rv.review("fail")  # RV-001
     fix = rv.commit("fix")
-    assert rv.nominate(fix)["code"] == "unreviewed"
+    assert rv.nominate(fix)["code"] == "review_pending"
     assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == ["RV-001"]
     assert (
         rv.assignment("reviewer-RV-002").target == f"{rv.head}..{fix}"
@@ -518,11 +518,15 @@ def test_a_range_holding_a_failed_head_whose_recheck_is_pending_is_refused_and_a
     rv.review("fail")  # RV-001
     first = rv.commit("fix")
     assert (
-        rv.nominate(first)["code"] == "unreviewed"
+        rv.nominate(first)["code"] == "review_pending"
     )  # RV-002 started as the recheck, pending
     second = rv.commit("more")
     got = rv.nominate(second)
-    assert got["code"] == "invalid" and "one recheck" in got["reason"], got
+    assert (
+        got["code"] == "review_pending"
+        and "one recheck" in got["reason"]
+        and "review.submitted" in got["reason"]
+    ), got  # D-208: a wait
     assert rv.pending() == ["reviewer-RV-002"]
     rv.review("fail")  # RV-002 fails
     third = rv.commit("again")
@@ -704,7 +708,7 @@ def test_a_pass_whose_base_failed_before_it_was_submitted_covers_nothing(rv):
     rv.nominate(c1)  # RV-001: base..c1
     side = side_branch(rv, c1)
     assert (
-        second_approach(rv, side)()["code"] == "unreviewed"
+        second_approach(rv, side)()["code"] == "review_pending"
     )  # RV-002, A-002: base..side, requested while c1 is uncovered, so it holds c1
     rv.review("pass", "reviewer-RV-001")
     git(rv.project, "checkout", "-q", "--detach", c1)
@@ -772,7 +776,7 @@ def test_a_failure_of_one_approach_blocks_the_commits_above_its_head_in_every_ap
     nominate_two = second_approach(rv, c2)
     rv.nominate(c1)  # RV-001, A-001: base..c1
     assert (
-        nominate_two()["code"] == "unreviewed"
+        nominate_two()["code"] == "review_pending"
     )  # RV-002, A-002: base..c2, started before RV-001 fails
     rv.review("fail", "reviewer-RV-001")
     rv.review(
@@ -781,7 +785,7 @@ def test_a_failure_of_one_approach_blocks_the_commits_above_its_head_in_every_ap
     second = rv.sub.find(Approach, "A-002")[0]
     assert c2 not in rv.checkers.coverage(second).covered
     assert (
-        nominate_two()["code"] == "unreviewed"
+        nominate_two()["code"] == "review_pending"
     )  # A-002 gets one recheck of RV-001 (D-135 (6))
     assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == ["RV-001"]
     assert rv.assignment("reviewer-RV-003").target == f"{c1}..{c2}"
@@ -806,7 +810,7 @@ def test_a_sibling_approachs_recheck_of_a_failure_counts_in_its_own_approach_and
     rv.review("fail", "reviewer-RV-001")
     rv.review("pass", "reviewer-RV-002")
     assert (
-        nominate_two()["code"] == "unreviewed"
+        nominate_two()["code"] == "review_pending"
     )  # RV-003: A-002's recheck of RV-001, c1..c2
     rv.review("pass")
     first, second = (rv.sub.find(Approach, x)[0] for x in ("A-001", "A-002"))
@@ -832,7 +836,7 @@ def two_overlapping_failures(rv):
 def test_a_new_review_rechecks_every_unresolved_failure_below_its_commit(rv):  # S1
     c0, c1 = two_overlapping_failures(rv)
     c2 = rv.commit("two")
-    assert rv.nominate(c2)["code"] == "unreviewed"
+    assert rv.nominate(c2)["code"] == "review_pending"
     detail = rv.assignment("reviewer-RV-003")
     assert detail.detail["recheck_of"] == ["RV-001", "RV-002"] and detail.target == f"{c1}..{c2}"  # fmt: skip
     state = rv.call(rv.agent("reviewer-RV-003"), "lab_state")["assignment"]["review"]["recheck_of"]  # fmt: skip
@@ -840,7 +844,7 @@ def test_a_new_review_rechecks_every_unresolved_failure_below_its_commit(rv):  #
         "RV-001",
         "RV-002",
     ]  # the reviewer reads the findings of both
-    assert rv.nominate(c2)["code"] == "unreviewed" and rv.pending() == ["reviewer-RV-003"]  # fmt: skip
+    assert rv.nominate(c2)["code"] == "review_pending" and rv.pending() == ["reviewer-RV-003"]  # fmt: skip
     rv.review("pass")
     cov = rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
     assert c2 in cov.covered and not {c0, c1} & set(cov.covered) and cov.unresolved == {}, cov  # fmt: skip
@@ -874,7 +878,7 @@ def test_failed_content_in_a_range_is_found_by_its_tree_too(rv):  # S3
     y2 = git(rv.project, "rev-parse", "HEAD")
     rv.nominate(c0)  # RV-001: base..c0
     assert (
-        second_approach(rv, y2)()["code"] == "unreviewed"
+        second_approach(rv, y2)()["code"] == "review_pending"
     )  # RV-002, A-002: base..y2, which holds y1, started before RV-001 fails
     rv.review("fail", "reviewer-RV-001")
     rv.review("pass", "reviewer-RV-002")
@@ -899,7 +903,7 @@ def test_a_chain_of_passes_whose_first_base_fails_later_is_computed_without_an_e
     c2, c3 = rv.commit("two"), rv.commit("three")
     rv.nominate(c1)  # RV-001, A-001: base..c1
     assert (
-        second_approach(rv, c1)()["code"] == "unreviewed"
+        second_approach(rv, c1)()["code"] == "review_pending"
     )  # RV-002, A-002: the same c1
     rv.review("pass", "reviewer-RV-001")
     for n, commit in ((3, c2), (4, c3)):
@@ -946,10 +950,10 @@ def test_a_stale_unsound_pass_does_not_count_as_having_judged_a_head_before_a_la
     rv.review("pass")  # RV-001, stale
     rv.scored(c2)  # a trial of A-001 at c2, for its nomination
     assert (
-        second_approach(rv, c2)()["code"] == "unreviewed"
+        second_approach(rv, c2)()["code"] == "review_pending"
     )  # RV-002, A-002: base..c2, requested after RV-001 was written
     assert (
-        rv.nominate(c2)["code"] == "unreviewed"
+        rv.nominate(c2)["code"] == "review_pending"
     )  # RV-003, A-001: base..c2, a sound pass written after the request
     rv.review("pass", "reviewer-RV-003")
     rv.review("fail", "reviewer-RV-002")  # the concurrent failure of the same head
@@ -990,7 +994,7 @@ def test_a_review_started_before_a_failure_covers_nothing_above_the_failed_head_
     cov = rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
     assert second not in cov.covered and first not in cov.covered
     assert (
-        rv.nominate(second)["code"] == "unreviewed"
+        rv.nominate(second)["code"] == "review_pending"
     )  # the recheck starts at the failed head
     assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == ["RV-001"]
     rv.review("pass")

@@ -2610,14 +2610,14 @@ class FlowTools:
         if sub.lab.lab.phase < 2:
             return None
         owed = [t.id for t in unaudited(sub.notebook, [report], self.trials.released_candidates()) if t.id == report.id or t.id in report.candidates]  # fmt: skip
-        return f"the skeptic's audit of {', '.join(owed)} is not written yet: wait for audit.submitted, or return the report" if owed else None  # fmt: skip
+        return f"{report.id} cannot be accepted: the skeptic's audit of {', '.join(owed)} is not written yet: wait for audit.submitted, or return the report" if owed else None  # fmt: skip
 
     def record_verdict(self, agent: Agent, a: RecordVerdict) -> dict[str, Any]:
         """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor.
 
         From phase 2 an acceptance is refused with ``checks_failed`` while the report's ``checks`` is ``failed`` and with ``audit_pending`` until
         the audit of the report, or of a released gap-flagged candidate it names, is written (:func:`unaudited`). A failed audit does not block; the
-        event is then urgent (``data.audit_failed``). It is refused with ``review_failed`` or ``unreviewed`` until every trial commit of the report is
+        event is then urgent (``data.audit_failed``). It is refused with ``review_failed``, ``review_pending`` or ``unreviewed`` until every trial commit of the report is
         covered by a passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``), or with a report
         that names no trial and no candidate (``unreviewed``), an acceptance is refused too. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused.
         """

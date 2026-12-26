@@ -65,7 +65,7 @@ def test_the_first_batch_on_new_code_runs_and_starts_its_review_and_further_batc
     assert (a.kind, a.detail["requested_by"], a.detail["approach"], a.detail["commits"]) == ("first_batch", "lab_manager", "A-001", [sha])  # fmt: skip
     again = refused(rv, sha, seeds=[1])
     assert (
-        again.code == "unreviewed"
+        again.code == "review_pending"
         and "RV-001" in again.reason
         and "not been submitted" in again.reason
     ), again
@@ -122,7 +122,7 @@ def test_one_early_review_is_open_for_an_approach_and_a_batch_on_another_new_com
     batch(rv, first)
     held = refused(rv, second)
     assert (
-        held.code == "unreviewed"
+        held.code == "review_pending"
         and "RV-001" in held.reason
         and "early review" in held.reason
     ), held

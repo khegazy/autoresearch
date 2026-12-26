@@ -1402,10 +1402,10 @@ def test_a_checker_may_stop_at_phase_1(make_rig):
     }
 
 
-def test_an_unreviewed_refusal_says_to_wait_when_it_names_a_review_and_to_call_request_review_when_it_names_none():
+def test_a_review_pending_refusal_says_to_wait_and_an_unreviewed_one_to_call_request_review():  # D-208
     waits = [
         not_covered("a" * 40, "RV-001", status) for status in ("started", "pending")
     ]
-    assert all(r.code == "unreviewed" and "RV-001" in r.reason and "review.submitted" in r.reason for r in waits)  # fmt: skip
+    assert all(r.code == "review_pending" and "RV-001" in r.reason and "review.submitted" in r.reason for r in waits)  # fmt: skip
     none = not_covered("a" * 40, None, "uncovered")
     assert none.code == "unreviewed" and "request_review" in none.reason and "review.submitted" not in none.reason  # fmt: skip
