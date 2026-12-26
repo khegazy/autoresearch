@@ -61,6 +61,10 @@ opinions. Every finding that can be shown by a test names that test.
    code depends on is a finding, and the review fails.
 6. **Evaluation files.** A change the *author* makes to the evaluation is never part of a review that passes; report it.
    A change that arrived by merging the owner's `main` is the owner's, not the author's (see Start, step 2).
+7. **A change of what a run does must be stated.** A changed default, baseline configuration value, model size or
+   constant changes what every run does. If the commit messages and the author's description do not say so (a
+   "tidy-up" that changes a default, for example), that is a `major` finding and the review fails, even when the new
+   value is valid. *Why:* every result after it is read as the old setup's, so an unstated change misleads the whole lab.
 
 ## Finish
 
