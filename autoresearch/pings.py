@@ -136,6 +136,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "relay.sent": ("journal", False, "research"),
     "checker.limit_reached": ("owner", False, "operations"),  # a checker reached ``max_tool_calls`` or ``max_minutes`` and the lab wrote its record; with ``data.reason: budget_review`` it wrote none and keeps the assignment open, and ``data.agent: postdoc`` makes it news for the postdoc (``Control.end_checkers``; spec Sec. 5.5.1)
     "audit.refused": ("journal", False, "research"),  # the skeptic's audit of a report cannot start (``Checkers.start_audits``): news for the postdoc in ``data.agent``, once; ``lab_view.ADDRESSED``
+    "audit.start_failed": ("owner", True, "operations"),  # a skeptic could not be made for a target for a reason that is not a refusal (the server's registration cap, a failed clone; ``Checkers.start_audits``): once for each target; the audit waits and is tried again at every step (D-192)
     "audit.submitted": ("journal", False, "research"),  # a checker's record (or the lab's, at a limit) reached its addressee ``data.agent`` (``Checkers.store``; ``lab_view.ADDRESSED``)
     "review.submitted": ("journal", False, "research"),
     "review.voided": ("journal", False, "research"),  # the owner voided a failed review that the lab failed, not the code: news for its author and, as a second event, the postdoc (``data.agent``; ``Checkers.void_review``; ``lab_view.ADDRESSED``; D-180)
@@ -153,7 +154,7 @@ ALSO_TO_OWNER = frozenset(
 # Owner events that stay with the owner in a stand-in lab although their class is not in OWNER_CLASSES: the stand-in cannot fix them
 # (D-160). An ``agent.died`` that stopped the agent after repeated deaths says ``data.cause: crash_loop``. ``pings.channel_failed`` needs no entry:
 # ``route`` sends it to the audience whose channel failed.
-OWNER_ONLY = frozenset({"lab.io_stalled", "scorer.failed"})
+OWNER_ONLY = frozenset({"lab.io_stalled", "scorer.failed", "audit.start_failed"})
 OWNER_CLASSES = {
     "usage",
     "allocation",

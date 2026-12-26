@@ -1186,7 +1186,7 @@ class Checkers:
         The one call of the three triggers: a report (:meth:`start_audits`, for each audit owed: :func:`~autoresearch.flow_tools.unaudited`), a candidate (:meth:`start_audits`,
         for each released ``gap_flag``) and a key finding (:meth:`start_audits`, through :func:`~autoresearch.flow_tools.unaudited`). It collects what :meth:`assign`
         wants from the target's own record, so no trigger chooses a skeptic's inputs. The skeptic's clone is at the report's approach-branch
-        head (read now: a start that is repeated after a failure gets the head of that time) or, only if git says the branch does not exist and the
+        head (read now: a start that is repeated after a failure gets the head of that time, because :meth:`Sessions.create` registers before it clones) or, only if git says the branch does not exist and the
         report names no trials, the problem's baseline commit (``detail["clone_from"]`` says so), the candidate's commit, or the newest commit of the finding's evidence trials.
 
         Raises
@@ -1226,18 +1226,21 @@ class Checkers:
         ``gap_flag`` at the release time, so a crash or a failed clone between the record and the start loses nothing. A target is started when
         its skeptic has no session record (``resume.json``, written by ``Sessions.create`` once the clone is made), so an ``assignment.json``
         left by a crash inside the clone does not count as a start; ``assign`` writes it again. A failure is logged and tried again at the next
-        step, once per target per step (the cost is one listing of the audits and of the candidates).
+        step, once per target per step (the cost is one listing of the audits and of the candidates). The owner is told of the first failure of
+        a target that is not a refusal (``audit.start_failed``), not of each retry; the postdoc is told of a refusal (``audit.refused``).
         """
         sub = self.sub
         for target in unaudited(sub.notebook, list_records(sub.notebook, Report), self.trials.released_candidates(), list_records(sub.notebook, Finding)):  # fmt: skip
             if not (self.folder(f"skeptic-{target.id}") / "resume.json").exists():
                 try:
                     self.audit(target)
-                except AuditRefusedError as refusal:  # the postdoc is told once, in the journal; the report stays owed, so only a return ends it
-                    if not any(e["event"] == "audit.refused" and e["subject"] == target.id for e in read_jsonl(sub.events.path)):  # fmt: skip
-                        emit(sub.events, "audit.refused", target.id, str(refusal), data={"agent": "postdoc"})  # fmt: skip
-                except Exception:
-                    logger.exception("%s: its audit could not start; the next step tries again", target.id)  # fmt: skip
+                except Exception as error:  # a refusal tells the postdoc, once; any other failure (the server's registration cap, a failed clone) tells the owner, once (D-192); the target stays owed and the next step tries again
+                    refused = isinstance(error, AuditRefusedError)
+                    name = "audit.refused" if refused else "audit.start_failed"
+                    if not refused:
+                        logger.exception("%s: its audit could not start; the next step tries again", target.id)  # fmt: skip
+                    if not any(e["event"] == name and e["subject"] == target.id for e in read_jsonl(sub.events.path)):  # fmt: skip
+                        emit(sub.events, name, target.id, str(error) if refused else f"the audit of {target.id} could not start and waits ({type(error).__name__}: {error}); the lab tries again at every step", data={"agent": "postdoc"} if refused else {})  # fmt: skip
 
     # ----------------------------------------------------------------------------- limits
 
