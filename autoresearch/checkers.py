@@ -588,11 +588,14 @@ class Checkers:
         return None
 
     def tip(self, approach: Approach) -> str | None:
-        """Return the commit of the approach's branch as published on the mirror, or ``None`` if no trial has published it yet."""
-        try:
-            return lab_git(self.sub.root / "mirror.git", "rev-parse", "--verify", "--quiet", f"refs/heads/{approach.branch}^{{commit}}")  # fmt: skip
-        except RuntimeError:
-            return None
+        """Return the commit of the approach's branch as published on the mirror (``git_fetch.fetch_commit``, step 3), or ``None`` if no trial has published it yet.
+
+        Raises
+        ------
+        RuntimeError
+            If git fails (a lock, an I/O error): taken as "no branch", it would send an audit to the baseline or skip a report's review (D-212).
+        """
+        return lab_git(self.sub.root / "mirror.git", "for-each-ref", "--format=%(objectname)", f"refs/heads/{approach.branch}") or None  # fmt: skip
 
     def coverage(self, approach: Approach, commits: Iterable[str] = ()) -> Coverage:
         """Return which commits the reviews of an approach's problem cover, fail or still hold (spec Sec. 5.5.3, item 2; C-31).
@@ -1201,12 +1204,12 @@ class Checkers:
             author = sub.find(Approach, target.approach)[0].student
         elif isinstance(target, Report):
             kind, trials, problem, author = "report", [*target.trial_ids, *target.candidates], target.problem, target.originator  # fmt: skip
-            branch = sub.find(Approach, target.approach)[0].branch
-            ref = lab_git(sub.root / "mirror.git", "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")  # where a trial publishes the branch (git_fetch.fetch_commit, step 3; ``project/`` keeps no approach branch, and a stale one there sent the live lab's skeptics to old code, D-212); any git error propagates: the next step tries again  # fmt: skip
+            approach = sub.find(Approach, target.approach)[0]
+            ref = self.tip(approach)  # the mirror's, not ``project/``'s: a stale branch there sent the live lab's skeptics to old code (D-212); a git error propagates and the next step tries again  # fmt: skip
             if ref:
                 commit = ref
             elif trials or (commit := sub.find(Problem, target.problem)[0].baseline_commit) is None:  # no branch, and the report names trials the skeptic could not match to code, or the problem has no baseline  # fmt: skip
-                raise AuditRefusedError(f"{target.id}: its audit cannot start: {branch} is not in the lab's repository and the report names {'trials' if trials else 'nothing, and the problem has no baseline commit'} to audit against. Return the report so the student fetches its branch.")  # fmt: skip
+                raise AuditRefusedError(f"{target.id}: its audit cannot start: {approach.branch} is not in the lab's repository and the report names {'trials' if trials else 'nothing, and the problem has no baseline commit'} to audit against. Return the report so the student fetches its branch.")  # fmt: skip
             else:  # a report from reading alone, on an approach that never fetched a branch
                 source = {
                     "clone_from": "the problem's baseline commit: the approach has no branch"

@@ -54,8 +54,10 @@ CODES = frozenset({
 })  # fmt: skip
 TOOLS_PATH = "/lab/v1/tools"
 # The markup of a model's own tool call: in an argument, it means the model ran several arguments into one (the live
-# test lab's AU-034 and AU-035 of 26 Dec 2026 held their re-derived cells and body inside ``config_check``) (D-212).
-TOOL_CALL_TEXT = re.compile(r"</?parameter[ >]|</?invoke[ >]|</?antml:")
+# test lab's AU-034 and AU-035 of 26 Dec 2026 held ``</config_check>`` then ``<parameter name="rederived">`` inside
+# ``config_check``, and lost their re-derived cells and body) (D-212). The handler adds a closing tag named after one
+# of the tool's own arguments. A ``<parameter key=...>`` of an XML file (DOLFIN's parameter files) is not matched.
+TOOL_CALL_TEXT = r"<parameter name=|</parameter>|<invoke name=|</invoke>|</?antml:"
 
 
 class Refusal(Exception):  # noqa: N818
@@ -222,8 +224,9 @@ def make_handler(
                 raise Refusal("role", f"{name} is not a tool of the role {agent.role}")
             if tool.phase > phase:
                 raise Refusal("not_offered", f"{name} belongs to phase {tool.phase}; the lab is in phase {phase}")  # fmt: skip
-            if merged := [k for k, v in body.items() if TOOL_CALL_TEXT.search(json.dumps(v))] if isinstance(body, dict) else []:  # fmt: skip
-                raise Refusal("invalid", f"{', '.join(merged)} holds tool-call markup (<parameter ...>): your call ran several arguments into one; send each argument as its own field (D-212)")  # fmt: skip
+            markup = re.compile("|".join([TOOL_CALL_TEXT, *(f"</{re.escape(f)}>" for f in tool.model.model_fields)]))  # fmt: skip
+            if merged := [(k[:80], m[0]) for k, v in body.items() if (m := markup.search(json.dumps(v)))] if isinstance(body, dict) else []:  # fmt: skip
+                raise Refusal("invalid", f"{'; '.join(f'{k} holds {t!r}' for k, t in merged)}: tool-call markup, so your call ran several arguments into one; send each argument as its own field (if your text must hold such a tag, write its angle brackets as &lt; and &gt;)")  # fmt: skip
             try:
                 arguments = tool.model.model_validate({} if body is None else body)
             except ValidationError as error:  # the first three errors and the argument names, so a wrong name is fixed at once (D-195)
