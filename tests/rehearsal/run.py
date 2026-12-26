@@ -604,7 +604,7 @@ def tell(ctx: Ctx, agent: str, name: str, text: str, replace: bool = True) -> No
 
 
 def journal(ctx: Ctx, agent: str) -> list[dict]:
-    """The lines of an agent's ``steps.jsonl``: ``{step, state, at, saved?}``, ``state`` being ``begun``, ``done`` or ``skipped``.
+    """The lines of an agent's ``steps.jsonl``: ``{step, state, at, saved?}``, ``state`` being ``begun``, ``refused`` (D-209), ``done`` or ``skipped``.
 
     For an agent of the planter's slot, the lines of every generation of the slot up to it, oldest first: a successor runs the scenario again from
     its first step (D-190), so what a predecessor passed stays passed, what it left unfinished can pass by the successor, and the successor's
