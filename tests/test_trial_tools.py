@@ -83,6 +83,19 @@ def test_every_role_is_offered_the_read_tools_and_only_students_nominate(tmp_pat
 # ---------------------------------------------------------------------------------- get_trial
 
 
+def test_a_wrong_argument_name_is_refused_with_every_error_and_the_tools_argument_names(
+    tmp_path,
+):
+    """The live test lab's skeptics called ``get_trial`` with ``id`` 101 times in 702 calls and saw only "trial: Field required" (D-195)."""
+    lab = make_phase1(tmp_path)
+    got = lab.call(lab.agent, "get_trial", id="T-000001")
+    assert got["code"] == "invalid"
+    assert (
+        got["reason"]
+        == "trial: Field required; id: Extra inputs are not permitted (get_trial takes trial)"
+    )
+
+
 def test_get_trial_returns_state_run_result_score_and_the_two_log_tails(tmp_path):
     lab = make_phase1(tmp_path)
     [trial] = submit(lab)
