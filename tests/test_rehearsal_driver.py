@@ -7,6 +7,7 @@ lab's own commands (``start``, ``stop``, ``restore``, ``resume``) are replaced b
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import os
@@ -949,6 +950,29 @@ def test_prepare_at_phase_2_refuses_an_approval_limit_the_planters_batch_would_n
         rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
     monkeypatch.setattr(rr, "APPROVAL_PER_BATCH", 0.05)  # below one trial
     with pytest.raises(SystemExit, match=r"per_batch of 0\.05"):
+        rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
+
+
+def test_prepare_at_phase_2_refuses_a_planter_scenario_whose_approach_note_has_no_trial_steps(
+    rig, monkeypatch
+):
+    """``submit_trial`` prices a trial at the approach's ``trial_steps`` (the live test below): a note without them leaves nothing to price at."""
+    real = rr.load_scenarios
+
+    def without_trial_steps(*args, **kwargs):
+        found = copy.deepcopy(real(*args, **kwargs))
+        step = next(
+            s
+            for s in found[rr.PLANTER]["steps"]
+            if s.get("tool") == "write_approach_note"
+        )
+        del step["args"]["trial_steps"]
+        return found
+
+    monkeypatch.setattr(rr, "load_scenarios", without_trial_steps)
+    with pytest.raises(
+        SystemExit, match="no write_approach_note step with an integer trial_steps"
+    ):
         rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
 
 
@@ -2170,6 +2194,13 @@ CHECKERS = {
 }  # fmt: skip
 
 
+APPROACH_NOTE = {
+    "name": "pl-approach",
+    "tool": "write_approach_note",
+    "args": {"trial_steps": 20000},
+}  # the made-up lab's template maximum: the planter's trials are priced at the steps of its approach
+
+
 def commit_all(repo: Path) -> None:
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "live")
@@ -2185,11 +2216,13 @@ def live(rig, monkeypatch):
     subprocess.run(["git", "clone", "-q", str(rig.source), str(folder)], check=True)
     planter = folder / "planter"
     planter.mkdir(mode=0o700)
-    steps = [{"name": name} for i in ITEMS for name in (f"go-{i}", f"{i}-done")] + [
+    steps = [
+        APPROACH_NOTE,
+        *({"name": name} for i in ITEMS for name in (f"go-{i}", f"{i}-done")),
         {
             "name": "F3-submit",
             "args": {"template": "poisson", "seeds": list(range(2, 10))},
-        }
+        },
     ]
     (planter / "planter.json").write_text(
         json.dumps({"agent": rr.PLANTER, "role": "student", "steps": steps})
@@ -3001,6 +3034,19 @@ def test_the_decision_filter_hides_an_old_rejection_from_f3a_until_a_new_one(
     assert look(live, capsys)["F3 (a)"] == "PASS"
 
 
+def test_f3a_is_a_fail_once_a_trial_of_the_held_batch_reached_slurm(live, capsys):
+    """The batch was not held (live run of 26 Dec 2026): the row cannot pass any more, so it is FAIL and not PENDING for ever; a rejected batch is still PENDING."""
+    rig = live.rig
+    live.main("live-prepare")
+    rig.journal(rr.PLANTER, "F3-submit", f3_ids=["T-000010", "T-000011"])
+    rig.event("trial.state", "T-000010", state="pending")
+    rig.event("trial.state", "T-000011", state="rejected")
+    assert look(live, capsys)["F3 (a)"] == "PENDING"
+    rig.event("trial.state", "T-000010", state="approved")
+    rig.event("trial.state", "T-000010", state="queued")
+    assert look(live, capsys, raises=True)["F3 (a)"] == "FAIL"
+
+
 def test_the_record_filter_hides_an_old_audit_and_an_old_review_until_new_ones(
     live, monkeypatch, capsys
 ):
@@ -3398,6 +3444,31 @@ def test_a_stopped_agent_is_the_baselines_only_if_its_stop_time_is_unchanged_too
     assert look(live, capsys, raises=True)["programs and agents"] == "FAIL"
 
 
+def test_live_prepare_prices_the_batch_at_the_trial_steps_of_the_planters_approach_note(
+    live, capsys
+):
+    """Live finding of 26 Dec 2026: priced at the template's maximum of 20000 steps the batch is held by ``per_batch``, but the planter's
+    approach runs its trials at 1000 steps, the batch of 8 seeds then reserves less than ``per_batch``, and the gap names those steps."""
+    live.edit(
+        lambda raw: (
+            raw["templates"]["poisson"].update(seconds_per_step=0.5),
+            raw["budget"]["approval"].update(per_batch=2.0),
+        )
+    )  # slow steps: the walltime is not only the fixed 5 minutes
+    live.main("live-prepare")  # the batch at 20000 steps is held, one trial is not
+    steps = json.loads((live.planter / "planter.json").read_text())
+    steps["steps"][0]["args"]["trial_steps"] = 1000
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare", "--force")
+    out = capsys.readouterr().out
+    assert re.search(
+        r"must lie between one trial of 1000 steps \(.*\) and the F3 batch of 8 seeds \(.*\) node-hours",
+        out,
+    )
+
+
 def test_live_prepare_refuses_a_scenario_template_that_the_lab_does_not_have(
     live, capsys
 ):
@@ -3497,7 +3568,7 @@ def test_prepare_refuses_a_private_planter_scenario_with_an_f6_item(rig):
 def test_live_prepare_makes_a_gap_of_an_f6_item_in_a_lab_without_github_settings(
     live, capsys
 ):
-    steps = [{"name": name} for i in [*ITEMS, "F6"] for name in (f"go-{i}", f"{i}-done")] + [{"name": "F3-submit", "args": {"template": "poisson", "seeds": list(range(2, 10))}}]  # fmt: skip
+    steps = [APPROACH_NOTE, *({"name": name} for i in [*ITEMS, "F6"] for name in (f"go-{i}", f"{i}-done")), {"name": "F3-submit", "args": {"template": "poisson", "seeds": list(range(2, 10))}}]  # fmt: skip
     (live.planter / "planter.json").write_text(
         json.dumps({"agent": rr.PLANTER, "role": "student", "steps": steps})
     )

@@ -27,7 +27,7 @@ number of times. ``--source`` is the live lab's own private repository (read; ``
 holds ``driver/items.json`` and ``driver/baseline.json``. ``live-prepare`` (:func:`live_prepare`) builds the planter's role file, prints every gap of ``lab.yaml``
 as an action for the lead and, with none, takes the baseline (:func:`take_baseline`: the lab's Phase 1 history, left out of every count of ``live-check``; run
 it last, with ``serve`` stopped, and again only with ``--force``); ``live-check`` (:func:`live_check`) releases at most one planter item and prints each row of :func:`phase2_rows`
-(the rows the ``phase2`` stage waits on) as PASS or PENDING, and each check of :func:`faults` as PASS or FAIL (exit 1). Nothing hidden is printed.
+(the rows the ``phase2`` stage waits on) as PASS, PENDING or (a row that can no longer pass) FAIL, and each check of :func:`faults` as PASS or FAIL (exit 1). Nothing hidden is printed.
 ``live-rebuild-role`` (:func:`live_rebuild_role`, same options) rebuilds only the planter's role file with the current program, without moving the baseline (the operator steps are in its docstring and D-190).
 
 Every external command goes through :func:`run`, which refuses anything not matched by :data:`ALLOWED`: destructive
@@ -203,6 +203,10 @@ ALLOWED = [  # the whole list of what the driver may run, as regular expressions
 
 class StageError(RuntimeError):
     """A stage cannot go on or an assertion failed; the message says what to do."""
+
+
+class RowFailedError(StageError):
+    """Raised by a row of :func:`phase2_rows` that can no longer pass in this run: :func:`expect` stops waiting and :func:`live_check` prints FAIL (any other error of a row is a wait for more records)."""
 
 
 @dataclass
@@ -411,7 +415,7 @@ def expect(
     Raises
     ------
     StageError
-        On timeout, or with the text of the first ``FAILED`` file.
+        On timeout, or with the text of the first ``FAILED`` file; :class:`RowFailedError` at once if the condition says it can no longer be true.
     """
     if ctx.dry_run:
         print(f"would wait up to {minutes} min for: {what}")
@@ -430,6 +434,8 @@ def expect(
                 if stop_on_failed:  # a wait that succeeded is progress: the lease's deadline moves on (not in the clean-up, which ends the lease)
                     extend_lease(ctx)
                 return value
+        except RowFailedError:
+            raise
         except StageError as error:  # a command that fails now (a busy squeue) may work at the next look
             problem = error
         if time.monotonic() >= deadline:
@@ -1096,21 +1102,34 @@ def write_items(ctx: Ctx, scenario: dict) -> None:
 def check_approval_split(
     settings: dict, site: dict, scenario: dict, strict: bool = False
 ) -> None:
-    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through. ``prepare`` checks its derived settings against the public scenario (a trial of ``TRIAL_STEPS``); ``live_prepare`` the live lab's own against the private one (the template that step names, at its ``max_steps``; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
+    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through. ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
 
-    Both sizes come from the lab's own ``Submission.quote`` on the derived templates, so a change of ``seconds_per_step`` or of the planter's
-    seeds fails here and not at the site run (the F3 (a) row needs the batch held for an approval).
+    ``Submission.submit_trial`` runs every trial of an approach at the approach's ``trial_steps``, not at the template's ``max_steps``, so both sizes are priced at the ``trial_steps`` of the
+    last ``write_approach_note`` step before ``F3-submit`` (the approach that step's ``${approach}`` names; the lab refuses a note without ``trial_steps``), with the lab's own
+    ``Submission.quote`` on the derived templates: a change of ``seconds_per_step``, of the planter's seeds or of its trial length fails here and not at the site run (the F3 (a) row needs the batch held for an approval). The message is kept under 150 characters, which ``live_prepare`` prints of an error (:func:`scrub`), and gives both sizes in node-hours, the range of ``per_batch`` that holds the batch and lets one trial through; the rehearsal's own value is :data:`APPROVAL_PER_BATCH`.
 
     Raises
     ------
     StageError
-        If one trial reserves ``per_batch`` or more, or the F3 batch reserves ``per_batch`` or less (both in milli-node-hours), or the scenario has no ``F3-submit`` step, or (``strict``) its template is not the lab's.
+        If one trial reserves ``per_batch`` or more, or the F3 batch reserves ``per_batch`` or less (both in milli-node-hours), or the scenario has no ``F3-submit`` step or no ``write_approach_note`` step with ``trial_steps`` before it, or (``strict``) its template is not the lab's.
     """
     lab = Settings.model_validate(settings)
-    if not (
-        step := next((s for s in scenario["steps"] if s["name"] == "F3-submit"), None)
-    ):
+    steps = scenario["steps"]
+    if (
+        at := next((n for n, s in enumerate(steps) if s["name"] == "F3-submit"), None)
+    ) is None:
         raise StageError("the planter's scenario has no F3-submit step")
+    step = steps[at]
+    note = next(
+        (s for s in reversed(steps[:at]) if s.get("tool") == "write_approach_note"),
+        None,
+    )
+    if not isinstance(
+        trial_steps := (note or {}).get("args", {}).get("trial_steps"), int
+    ):
+        raise StageError(
+            "the planter's scenario has no write_approach_note step with an integer trial_steps before F3-submit"
+        )
     seeds = step["args"]["seeds"]
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -1118,11 +1137,9 @@ def check_approval_split(
         template = lab.templates.get(step["args"].get("template")) or (None if strict else next(iter(lab.templates.values())))  # fmt: skip
         if template is None:
             raise StageError(f"the F3-submit step names the template {step['args'].get('template')!r}, which is not a template of the lab")  # fmt: skip
-        single, batch = (
-            quote(template, template.max_steps, s)[1] for s in ([0], seeds)
-        )
+        single, batch = (quote(template, trial_steps, s)[1] for s in ([0], seeds))
     if not single < lab.budget.approval.per_batch < batch:
-        raise StageError(f"budget.approval.per_batch of {lab.budget.approval.per_batch / 1000:g} node-hours must lie between one trial of {template.max_steps} steps ({single / 1000:g}) and the F3 batch of {len(seeds)} seeds ({batch / 1000:g}): change APPROVAL_PER_BATCH")  # fmt: skip
+        raise StageError(f"budget.approval.per_batch of {lab.budget.approval.per_batch / 1000:g} must lie between one trial of {trial_steps} steps ({single / 1000:g}) and the F3 batch of {len(seeds)} seeds ({batch / 1000:g}) node-hours")  # fmt: skip
 
 
 def validate_instance(ctx: Ctx) -> None:
@@ -1547,7 +1564,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     """The rows of ``z_plan.md`` Section 3.2 (and OV, T1 to T3, the checkers' jobs) as ``(description, predicate)``, in the order they are reported. A row that this run does not have has the predicate ``None``: its description is a note.
 
     The one definition of the rows: :func:`phase2` waits on each predicate (:func:`expect`), :func:`live_check` evaluates each once. A predicate is true
-    when its record exists, tied to the planter's own items by the ids its steps saved (``f3_ids``, ``f4_commit``, ...); it prints nothing.
+    when its record exists, tied to the planter's own items by the ids its steps saved (``f3_ids``, ``f4_commit``, ...); it prints nothing. A row that can never pass in this run raises :class:`RowFailedError` (F3 (a)).
     F6 is a row only with an F6 item (``items``; the rehearsal's derived lab has no ``github`` settings, so :func:`planter_scenario` has none): otherwise it is a note, that the lab has no ``github`` settings (Q-GH-2), or that the scripted planter's scenario lacks the item the acceptance needs. The rehearsal's public planter has no F3 (b), T1, T2 or T3 (a note each); the acceptance run (``lab_manager.scripted`` names the private
     planter) checks F3 (b) and each of T1 to T3 that the planter's scenario has as an item (``items``), a note for each it lacks (after F3 (b), before the T rows that it has).
     """
@@ -1573,7 +1590,9 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     def held_batch_rejected() -> bool:  # every trial of the held batch was rejected by the stand-in and never reached Slurm
         held, states = saved("f3_ids", []), trial_states(ctx)
-        return bool(held) and bool(events(ctx, "approval.needed")) and bool(decided(ctx, "approval", "stand_in", "reject")) and all("rejected" in states.get(t, []) and not {"queued", "running"} & set(states[t]) for t in held)
+        if any({"queued", "running", "finished", "scored", "reviewed", "counted"} & set(states.get(t, [])) for t in held):  # no later state is reached but through queued
+            raise RowFailedError("F3 (a): a trial of the batch reached Slurm, so the batch was not held (or not rejected)")
+        return bool(held) and bool(events(ctx, "approval.needed")) and bool(decided(ctx, "approval", "stand_in", "reject")) and all("rejected" in states.get(t, []) for t in held)
 
     def failed_at(commit: str | None, where: str = "") -> bool:  # a review that ends at ``commit`` failed with a finding (at ``where``, if given)
         return bool(commit) and any(r.verdict == "fail" and r.findings and r.commit_range.endswith(commit) and (not where or any(where in f.location for f in r.findings)) for r in notebook_records(ctx, Review))
@@ -1790,7 +1809,7 @@ def live_check(ctx: Ctx) -> None:
     (:func:`take_baseline`; :func:`main` refuses to run without it). At most one go file is written per call (the first of
     :func:`planter_items` once :func:`go_ready` says both student slots have a trial of their own, each later one once the
     previous item's ``<item>-done`` step is in the planter's journal). Then every row of :func:`phase2_rows` is evaluated once and printed as
-    PASS or PENDING, and each check of :func:`faults` as PASS or FAIL. Only a row's description, a rule name, an exception's type or the first line of a lab
+    PASS, PENDING, or FAIL (it raised :class:`RowFailedError`: it can no longer pass in this run, e.g. a trial of the held F3 batch reached Slurm), and each check of :func:`faults` as PASS or FAIL. Only a row's description, a rule name, an exception's type or the first line of a lab
     text is printed (:func:`scrub`: a line that names a hidden run is replaced by a pointer), never a record. A step that crashes is PENDING (a row, the release)
     or FAIL (a check), by the exception's type. An error of :func:`hand_over` is a FAIL too, whatever its kind (D-197).
 
@@ -1832,6 +1851,8 @@ def live_check(ctx: Ctx) -> None:
             continue
         try:
             status = "PASS" if ready() else "PENDING"
+        except RowFailedError:  # the row can no longer pass in this run
+            bad, status = bad + 1, "FAIL"
         except Exception as error:  # a record being written, or a bug: the kind only, never the text
             status = f"PENDING ({type(error).__name__} reading the records)"
         print(f"{status:8}{what}")
