@@ -465,7 +465,7 @@ class Pulls:
 
         The approach is the caller's newest agreed one; its head is the branch as published on the mirror. Refused before anything is pushed: a head
         that holds a rejected head (:meth:`blocked`), or a commit that touches ``.github/`` in any commit that would be pushed; then the head must be
-        covered by a passed review (:meth:`~autoresearch.checkers.Checkers.require`: else ``review_pending``, naming the review the lab starts, or ``unreviewed``, or
+        covered by a passed review (:meth:`~autoresearch.checkers.Checkers.require`: else ``review_pending``, naming the review the lab starts, or
         ``review_failed``). The title and the body are the lab's: the review's id and verdict, its ``tests_run`` counts, ``bug_fix``, and, each in a fenced
         block (:func:`fenced`), the changed files and the description. A pull request already open for ``lab/<A-id>`` on GitHub is updated: the new head is
         pushed and written into the record's ``heads`` *before* the title and body are changed, so a failure after the push cannot leave a head that a
@@ -476,7 +476,7 @@ class Pulls:
         ------
         Refusal
             ``approach_not_agreed``; ``invalid`` (``bug_fix`` and ``finding`` do not go together, the finding is not the caller's, a rejected or workflow
-            change, or the head is new and fails the lab's tree check against ``main`` so no review can start, D-184); ``not_found`` (no published branch); ``review_pending``, ``unreviewed``, ``review_failed``; ``github_unavailable`` (a push or a call failed or got
+            change, or the head is new and fails the lab's tree check against ``main`` so no review can start, D-184); ``not_found`` (no published branch); ``review_pending``, ``review_failed``; ``github_unavailable`` (a push or a call failed or got
             an answer that is not GitHub's; the text says whether the branch was pushed, and the call may be repeated).
         """
         sub, checkers = self.sub, self.sub.checkers

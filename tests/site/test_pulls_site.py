@@ -87,7 +87,7 @@ def test_a_pull_request_is_opened_merged_fetched_back_and_another_closed(rv, tmp
 
         def open_one(name):
             sha = rv.commit(name)
-            with pytest.raises(Exception, match="unreviewed"):
+            with pytest.raises(Exception, match="review_pending"):
                 pulls.open_pull_request(
                     rv.student, OpenPullRequest(description=f"site test {name}")
                 )

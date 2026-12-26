@@ -38,7 +38,7 @@ exposed to branches named `lab/*` (the colleague guide, setup step 15, says so).
 ## 3. Opening, and what the lab writes
 
 `open_pull_request(description, bug_fix, finding)` is a student's tool. It takes the caller's newest agreed approach and the head of its branch on the mirror, refuses unless the head is covered
-by a passed review (`Checkers.require`; `unreviewed` starts the review, `review_failed` follows a failed one), pushes the head to `lab/<A-id>` and creates the pull request into the lab's `main`,
+by a passed review (`Checkers.require`; `review_pending` is the wait while the lab's review runs, `review_failed` follows a failed one), pushes the head to `lab/<A-id>` and creates the pull request into the lab's `main`,
 or updates the one already open for that branch. The title is `<A-id>: change from the lab` or `<A-id>: shared bug fix`; the body holds the review id, its verdict and `tests_run`, `bug_fix`
 and the head, and then the changed files and the student's description, **each in its own fenced code block** (`pulls.fenced`: R-SHOW's step, then a fence one backtick longer than the longest run
 of backticks in the text). So agent text is never a link, an image, a mention, HTML or a heading on GitHub, and a hidden run id in it is replaced by `[id]`.

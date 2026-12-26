@@ -338,16 +338,11 @@ def clean_merge(repo: Path, commit: str) -> bool:
 
 
 def not_covered(head: str, review: str | None, status: str) -> Refusal:
-    """Return the refusal for a commit that :meth:`Checkers.review_of` did not find ``covered`` (``failed``: ``review_failed``; else ``unreviewed``)."""
+    """Return the refusal for a commit that :meth:`Checkers.review_of` did not find ``covered`` (``failed``: ``review_failed``; ``started`` or ``pending``: ``review_pending``; else ``unreviewed``)."""
     if status == "failed":
         return Refusal("review_failed", f"commit {head[:12]} lies in the range of review {review}, which failed (or has the tree of a commit in it, or lies above a failed head that nothing can recheck): the commits of a failed range never count. After you fix the faults, ask for a recheck of {review} with request_review (recheck_of), or commit past its head and use that commit")  # fmt: skip
     if status in ("started", "pending"):
-        which = (
-            f"the lab started review {review} of it"
-            if status == "started"
-            else f"review {review} of it has not been submitted yet"
-        )
-        return Refusal("review_pending", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
+        return Refusal("review_pending", f"commit {head[:12]} is not covered by a passed review: review {review} of it has not been submitted yet. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
     return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: no review of it has passed and none is named for it. Ask for one with request_review")  # fmt: skip
 
 
@@ -910,7 +905,7 @@ class Checkers:
                 rid, again = next(reversed(pending.items()))
                 if start["kind"] == "report":
                     return head, again, "pending"
-                raise Refusal("review_failed" if dry else "invalid", f"{rid} has had its one recheck, {again}, which has not been submitted yet")  # fmt: skip
+                raise Refusal("review_failed" if dry else "review_pending", f"{rid} has had its one recheck, {again}, which has not been submitted yet" + ("" if dry else ". Try again after it is submitted (you are told with review.submitted)"))  # fmt: skip
             if want not in (None, *owed):
                 raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck ({', '.join(owed)})")  # fmt: skip
             owner = want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))  # fmt: skip

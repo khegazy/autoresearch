@@ -458,7 +458,7 @@ def test_a_failed_review_has_one_recheck_and_only_a_failed_review_can_be_recheck
     assert recheck(rv.head, first)["ok"]
     second = rv.commit("fix2")
     again = recheck(rv.head, second)
-    assert again["code"] == "invalid" and "one recheck" in again["reason"], again
+    assert again["code"] == "review_pending" and "one recheck" in again["reason"], again
     rv.review("pass")
     assert (
         recheck(rv.head, second, "RV-002")["code"] == "invalid"
@@ -522,7 +522,11 @@ def test_a_range_holding_a_failed_head_whose_recheck_is_pending_is_refused_and_a
     )  # RV-002 started as the recheck, pending
     second = rv.commit("more")
     got = rv.nominate(second)
-    assert got["code"] == "invalid" and "one recheck" in got["reason"], got
+    assert (
+        got["code"] == "review_pending"
+        and "one recheck" in got["reason"]
+        and "review.submitted" in got["reason"]
+    ), got  # D-208: a wait
     assert rv.pending() == ["reviewer-RV-002"]
     rv.review("fail")  # RV-002 fails
     third = rv.commit("again")

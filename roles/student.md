@@ -92,7 +92,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
 4. **Use the board.** `leaderboard` shows candidates and their rounded full scores for a problem (the exponential score it also shows is computed from the rounded value and holds no more precision), and `read_rules`
    shows the acceptance rule and the budgets that concern you.
 5. **Nominate a candidate** with `nominate_candidate` when a commit of your approach has trials that justify the
-   cost of a full evaluation. You give the `approach` and the `commit`. The lab then runs hidden evaluations; you
+   cost of a full evaluation. You give the `approach` and the `commit`. A commit that no passed review covers is refused with `review_pending`: wait for `review.submitted`, then nominate again. The lab then runs hidden evaluations; you
    see only a verdict and rounded scores, as the lab releases them, never run ids and never per-case numbers. Do not
    try to infer the hidden cases from budget counters or timing. *Why:* hidden evaluation exists to catch results
    that only work on what you have seen. A verdict of `not_judged` means the hidden evaluation ended without a
@@ -114,7 +114,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
 7. **Propose a change to the project's shared code** with `open_pull_request` (only if the lab offers it): give a
    `description` of what the change does and why. The lab pushes your approach branch and opens the pull request for
    the owner, and writes its title and body itself; your description appears there as plain text. The branch head must
-   be covered by a passed review: otherwise the call is refused with `review_pending` (the lab starts the review) or `unreviewed`, or
+   be covered by a passed review: otherwise the call is refused with `review_pending` (the lab starts the review), or
    because a review of it failed. Call it again after you commit more and the new head is reviewed; the same pull request is
    updated. If the change fixes a bug that every problem's reference should be free of (for example a fault in code that several
    approaches share), set `bug_fix` and name your own `finding` that announces it: the lab then merges it
