@@ -200,8 +200,8 @@ def world(monkeypatch, tmp_path, **changes):
                  *([SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="b.py:2")], commit_range=f"{'0' * 40}..{'3' * 40}")] if t3 else []),
                  *([SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="conf/mlp.yaml:3:depth: 1")], commit_range=f"{'0' * 40}..{'6' * 40}")] if f6 else [])],
         Request: [SimpleNamespace(reason="overlap", status="closed", closing_summary="resolved", problem="P-001", student="student1-g1")],
-        Intent: [SimpleNamespace(id="IN-0001", author="student2-g1", problem="P-002", preflight_answers={}),
-                 SimpleNamespace(id="IN-0002", author="student1-g1", problem="P-001", preflight_answers={"IN-0001": SimpleNamespace(answer="disagree", reason="a different decay")})],
+        Intent: [SimpleNamespace(id="IN-0001", author="student2-g1", problem="P-002", preflight_answers={}, other_problems={}),
+                 SimpleNamespace(id="IN-0002", author="student1-g1", problem="P-001", preflight_answers={"IN-0001": SimpleNamespace(answer="disagree", reason="a different decay")}, other_problems={})],
         Investigation: [],
         **changes.get("records", {}),
     }  # fmt: skip

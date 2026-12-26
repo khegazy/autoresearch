@@ -286,7 +286,8 @@ and the Phase 1 code it extends. Section 2.16 lists what is deferred past Phase 
 - **Fixed:** `intent.preflight_matches: [{id, score}]`; a same-approach active match notifies its owner (Sec. 5.2).
 - **Open (mine):** the matching rule. A match is reported when the word overlap of the three structured fields, after
   normalization, is above a threshold, with the_lab.api's `GET /ideas/search` on the text as a second source; it is
-  "same approach" when all three fields match and the other approach is active. The threshold is set by measuring
+  "same approach" when all three fields match and the other approach is active. Word overlap is a weak test, so the
+  student also reads the other students' active work on each other problem (D-204). The threshold is set by measuring
   the matcher on the test lab's 44 past approach notes, labelled by hand, and the measured precision and recall are
   recorded.
 

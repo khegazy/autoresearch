@@ -510,12 +510,7 @@ class Messenger:
 
 
 def words(text: str) -> frozenset[str]:
-    """Return the significant words of ``text``: lower case, letters and digits, no stop word or one-letter word, each in one normal form (D-204).
-
-    The normal form cuts a plural "s", spells British "-isation" and a final "-ise" as "-ization" and "-ize", then cuts "-ing" from a word of more than
-    five letters, so that "regularisation" meets "regularization" and "training" meets "train". The plural comes first so that "-ises" and "-ings" reach
-    their rules.
-    """
+    """Return the significant words of ``text``: lower case, letters and digits, no stop word or one-letter word, a plural "s" cut off, British "-isation" and "-ise" spelled "-ization" and "-ize" (D-204)."""
     found = (
         w
         for w in re.findall(r"[a-z0-9]+", text.lower())
@@ -525,8 +520,7 @@ def words(text: str) -> frozenset[str]:
         w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
         for w in found
     )
-    spelled = (re.sub(r"is(ation|e)$", r"iz\1", w) for w in plural)
-    return frozenset(w[:-3] if len(w) > 5 and w.endswith("ing") else w for w in spelled)
+    return frozenset(re.sub(r"is(ation|e)$", r"iz\1", w) for w in plural)
 
 
 def overlap(a: str, b: str) -> float:
@@ -1004,14 +998,13 @@ class FlowTools:
 
         The score is the mean word overlap (:func:`overlap`) of the structured fields both have, but 0 when neither ``method_family`` nor ``component_changed``
         overlaps at all, so that a generic ``data_used`` cannot carry a match (D-128). When they share no field it is the overlap of the query's text with the
-        other's text and fields. ``same_approach`` holds when both have ``method_family`` and ``component_changed``, each overlaps at least
-        :data:`MATCH_THRESHOLD`, and the other is active; ``data_used`` need not match, it varies with how a student describes the same data (D-204).
+        other's text and fields. ``same_approach`` holds when both have all three, each overlaps at least :data:`MATCH_THRESHOLD`, and the other is active.
         """
         scores = {f: overlap(query["fields"][f], other["fields"][f]) for f in FIELDS if f in query["fields"] and f in other["fields"]}  # fmt: skip
         if not scores:
             return overlap(query["text"], " ".join([other["text"], *other["fields"].values()])), False  # fmt: skip
         score = sum(scores.values()) / len(scores) if scores.get("method_family") or scores.get("component_changed") else 0.0  # fmt: skip
-        return score, all(scores.get(f, 0) >= MATCH_THRESHOLD for f in ("method_family", "component_changed")) and other["active"]  # fmt: skip
+        return score, len(scores) == len(FIELDS) and min(scores.values()) >= MATCH_THRESHOLD and other["active"]  # fmt: skip
 
     def inert(self, text: str) -> str:
         """Return agent text that another agent reads: any hidden-run id it names masked (as ``mark_reasons`` is), its placeholders filled in (:meth:`fill`, R-VIEW) and shown inert (R-SHOW)."""
@@ -1076,6 +1069,12 @@ class FlowTools:
             and (any_tags or {r.problem, *r.tags.problems} & problems or similar(r.tags.components, "component_changed") or similar(r.tags.method_families, "method_family"))
         ]  # fmt: skip
 
+    def active_work(
+        self, board: list[dict[str, Any]], problem: str, me: str
+    ) -> list[dict[str, str]]:
+        """Return the intents and approaches that other agents have active on ``problem`` (:meth:`board`'s flag), as ``{id, owner, text}``, at most :data:`MATCH_LIMIT`, so that a student can judge whether its own work repeats one (D-204)."""
+        return [{"id": i["id"], "owner": i["owner"], "text": self.inert(i["text"])} for i in board if i["problem"] == problem and i["kind"] in ("intent", "approach") and i["active"] and i["owner"] != me][:MATCH_LIMIT]  # fmt: skip
+
     def post_intent(self, agent: Agent, a: PostIntent) -> dict[str, Any]:
         """State what you will try next, in one line, before the approach note; the lab runs the pre-flight and returns its matches and the other open problems, each to be answered with ``answer_preflight``.
 
@@ -1110,12 +1109,12 @@ class FlowTools:
             raise Refusal("gate_summary_ack", f"the completion summaries {where} match your tags and you have not acknowledged them: read each, call acknowledge_summary (affects_me or no_effect), then post the intent again")  # fmt: skip
         matches = self.find_matches(self.query_of(record), me)
         write_record(sub.notebook, record.model_copy(update={"preflight_run_at": utc_now(), "preflight_matches": [{k: m[k] for k in ("id", "kind", "score")} for m in matches]}))  # fmt: skip
-        other = []
+        other, board = [], self.board()
         for p in list_records(sub.notebook, Problem):
             if p.id != problem.id:
                 best = next((r for r in self.trials.ranked(p.id) if r["status"] == "accepted"), None)  # as ``LabView.problem_view``: only what an agent may see  # fmt: skip
                 blocked = [r.id for r in list_records(sub.notebook, Request) if r.problem == p.id and r.reason == "blocked" and r.status in ("open", "held")]  # fmt: skip
-                other.append({"problem": p.id, "question": show(p.question, "text"), "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]}, "blocked": blocked})  # fmt: skip
+                other.append({"problem": p.id, "question": show(p.question, "text"), "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]}, "blocked": blocked, "active": self.active_work(board, p.id, me)})  # fmt: skip
         return {"intent": record.id, "matches": matches, "other_problems": other}
 
     def answer_preflight(self, agent: Agent, a: AnswerPreflight) -> dict[str, Any]:
@@ -1192,7 +1191,7 @@ class FlowTools:
             now, given = board.get(m["id"]), intent.preflight_answers.get(m["id"])
             shown = self.describe(now, m["score"], self.compare(query, now)[1]) if now else {"id": m["id"], "kind": m["kind"], "text": "no longer on the board"}  # fmt: skip
             matches.append({**shown, "answer": given and {"answer": given.answer, "reason": self.inert(given.reason)}})  # fmt: skip
-        problems = {p: {"answer": v.answer, "reason": self.inert(v.reason)} for p, v in intent.other_problems.items()}  # fmt: skip
+        problems = {p: {"answer": v.answer, "reason": self.inert(v.reason), "active": self.active_work(list(board.values()), p, agent.lab_id)} for p, v in intent.other_problems.items()}  # fmt: skip
         return {"intent": intent.id, "matches": matches, "other_problems": problems}
 
     def acknowledge_summary(

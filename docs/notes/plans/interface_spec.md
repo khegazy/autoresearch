@@ -1435,7 +1435,7 @@ call to it is refused with `not_offered`.
 
 | Tool (roles) | Arguments | Returns | Checks | From |
 | --- | --- | --- | --- | --- |
-| `post_intent` (S) | `problem`, `text`, `method_family`, `component_changed`, `data_used`, `links` | `IN-id`, then runs `preflight` and returns its matches and every other open problem of the project: its question, current best, `waits_on` and open `blocked` requests (R5-23) | One line; serialized; a link that is not an `N-` or `I-` id is `invalid` with a reason naming `links` (the pattern alone decides, so a hidden id answers like an unknown one), and an `N-` or `I-` id with no record is `not_found` (D-170) | 2 |
+| `post_intent` (S) | `problem`, `text`, `method_family`, `component_changed`, `data_used`, `links` | `IN-id`, then runs `preflight` and returns its matches and every other open problem of the project: its question, current best, `waits_on`, open `blocked` requests and the other students' `active` intents and approaches on it (`{id, owner, text}`, at most `MATCH_LIMIT`; D-204) (R5-23) | One line; serialized; a link that is not an `N-` or `I-` id is `invalid` with a reason naming `links` (the pattern alone decides, so a hidden id answers like an unknown one), and an `N-` or `I-` id with no record is `not_found` (D-170) | 2 |
 | `answer_preflight` (S) | `intent`, `answers: {match id: {answer, reason}}`, `other_problems` | ok | Every match and every other open problem answered (Plan L440; R5-23). Same-approach active matches notify their owner; an `addresses` or `informs` answer notifies the postdoc and the students on that problem | 2 |
 | `write_approach_note` (S) | The A fields of `approach` (Section 3.3) | `A-id`; files an `approach_note` request to the postdoc (unjudged); `replaces`: the caller's approaches on the same problem that were still `proposed`, now `abandoned` with their requests closed (D-111) | `builds_on` present; `trial_steps ≤ max_steps`; from Phase 2 the pre-flight is answered, and `refines: baseline` is refused if the problem has an accepted candidate or another such approach that is not `abandoned` (Section 5.5.4) | 1 |
 | `agree_approach` (P) | `approach`, `decision: agreed\|object`, `reason` (required for `object`) | ok | `agreed` sets `status: agreed`. `object` appends to `objections`; if the approach is still not agreed after `objection_turns` postdoc turns (firings of the postdoc's `Stop` hook, Section 5.4) since its creation, the lab sets `student_choice_stands`, appends a `method_disagreement` decision and raises `method.disagreement` (Plan L196; review W22) | 1 |
@@ -2317,9 +2317,12 @@ container (Section 1.3) for one assignment, which ends when its record is submit
   comments live in the note's `comments` (phase2 Sec. 2.12). This closes Section 12's open point.
 - **Duplicate check** (phase2 Sec. 2.13, *mine*). A pre-flight match is reported when the word
   overlap of the three structured fields (`method_family`, `component_changed`, `data_used`), after
-  normalization, is above a threshold, and `method_family` or `component_changed` overlaps at all,
+  normalization (lower case, stop words and one-letter words out, a plural "s", British "-isation"/"-ise"
+  spelled "-ization"/"-ize"; D-204), is above a threshold, and `method_family` or `component_changed` overlaps at all,
   so that a generic `data_used` cannot carry a match; it is "same approach" when all three fields
-  match and the other approach is active (and its owner is not replaced). The_lab.api's
+  match and the other approach is active (and its owner is not replaced). Word overlap stays a weak test (on the 46 labelled notes the
+  same-approach recall is 0.35), so `post_intent` also lists, for each other problem, the intents and approaches that
+  other students have active on it (`active`), and the student judges whether its work repeats one (D-204). The_lab.api's
   `GET /ideas/search` is not asked until something sets a record's `lab_api_idea_id`: it could
   score nothing else, and the call would hold the lab's lock for nothing (D-128). The threshold is one constant in `flow_tools` (`MATCH_THRESHOLD`, 0.4), set by measuring
   the matcher on the test lab's 46 hand-labelled past approach notes; the measured precision and
