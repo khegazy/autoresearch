@@ -37,6 +37,7 @@ import errno
 import fnmatch
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -52,6 +53,7 @@ from functools import reduce
 from pathlib import Path
 from typing import IO, Any
 
+logger = logging.getLogger(__name__)
 READ_TIMEOUT_S = 30.0  # spec Sec. 9, R-READ step 6
 ROOT = (
     Path(__file__).resolve().parents[1]
@@ -382,6 +384,7 @@ COMPOSE_YAML = (
 )
 COMPOSE_HYDRA = "Hydra could not compose it"
 COMPOSE_NO_HYDRA = "the lab's Python has no Hydra"
+COMPOSE_DETAIL = 300  # characters of Hydra's own message (its first line) that ``compose`` passes on with ``COMPOSE_HYDRA``
 COMPOSE_BASE_S, COMPOSE_ITEM_S = (
     10.0,
     0.5,
@@ -632,7 +635,8 @@ def compose(request: dict[str, Any]) -> None:
     item, in order: ``{"trial", "values"}`` (the keys the composed configuration holds, as the plain data of
     ``OmegaConf.to_container(resolve=False)``: an interpolation stays its text, so no resolver runs and no environment variable is read,
     as in the ``.hydra/config.yaml`` Hydra writes) or ``{"trial", "error"}`` with one of the phrases :data:`COMPOSE_FILES`,
-    :data:`COMPOSE_YAML`, :data:`COMPOSE_HYDRA`, :data:`COMPOSE_NO_HYDRA`. The caller gives it the deadline of :data:`COMPOSE_BASE_S` and :data:`COMPOSE_ITEM_S`; it composes each item it is given, so the caller sends each distinct (commit, config, overrides) once.
+    :data:`COMPOSE_YAML`, :data:`COMPOSE_HYDRA` (with ``detail``: the first line of Hydra's message, at most :data:`COMPOSE_DETAIL` characters,
+    printable characters only, the folder it composed in written ``<config>``, empty unless the error is Hydra's or OmegaConf's own; D-213), :data:`COMPOSE_NO_HYDRA`. The caller gives it the deadline of :data:`COMPOSE_BASE_S` and :data:`COMPOSE_ITEM_S`; it composes each item it is given, so the caller sends each distinct (commit, config, overrides) once.
 
     For each distinct (commit, config) the ``.yaml`` files below the config's folder are written to ``work`` from the clone (``git ls-tree``
     and one ``git cat-file --batch``, so no checkout filter, ``export-ignore`` or link is followed), if there are at most
@@ -769,10 +773,41 @@ def compose(request: dict[str, Any]) -> None:
                 ):  # not there: left out, as the lab's reading of a reported file does
                     pass
             print(json.dumps({"trial": item["trial"], "values": values}), flush=True)
-        except Exception:
-            print(
-                json.dumps({"trial": item["trial"], "error": COMPOSE_HYDRA}), flush=True
-            )
+        except Exception as error:  # the first line only, cut: ``submit_trial`` shows it to a student (D-213)
+            first = str(error).split("\n")[0].replace(str(staged[where]), "<config>").replace(str(work), "<config>")  # fmt: skip
+            detail = "".join(c for c in first if c.isprintable())[:COMPOSE_DETAIL] if type(error).__module__.split(".")[0] in ("hydra", "omegaconf") else ""  # an ``OSError`` names the lab's own files  # fmt: skip
+            print(json.dumps({"trial": item["trial"], "error": COMPOSE_HYDRA, "detail": detail}), flush=True)  # fmt: skip
+
+
+def compose_lines(
+    repo: Path, items: list[dict[str, Any]], keys: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Run the ``compose`` child on ``items`` under the lab's deadline and return its answer line of each item, by its ``trial`` (D-211, D-213).
+
+    The work folder is made here and removed after the child is reaped, so a killed child leaves nothing. An item the child did not
+    answer (it was killed at the deadline, crashed, or printed more than the cap) gets ``{"error": <the lab's reason>}``; the child's
+    standard error is logged then.
+
+    Parameters
+    ----------
+    repo : pathlib.Path
+        The lab's clone (``project/``).
+    items : list of dict
+        ``{"trial", "commit", "config", "overrides"}`` as :func:`compose` takes them, each distinct (commit, config, overrides) once.
+    keys : list of str
+        The dotted keys whose composed values are wanted (may be empty).
+    """
+    with tempfile.TemporaryDirectory(
+        ignore_cleanup_errors=True
+    ) as work:  # the child writes the YAML here
+        child = Child({"op": "compose", "repo": str(repo), "work": work, "keys": keys, "items": items}, min(READ_TIMEOUT_S, COMPOSE_BASE_S + COMPOSE_ITEM_S * len(items)), output_cap=CONFIG_LINE_BYTES * len(items))  # fmt: skip
+        child.wait()
+        child.close()  # a child killed at its deadline is reaped before the folder goes
+    if child.timed_out or child.returncode:
+        logger.error("the compose child ended with code %s (killed: %s): %r", child.returncode, child.timed_out, child.stderr)  # fmt: skip
+    ended = "its answer was larger than the lab reads" if len(child.buffer) > child.output_cap else "the lab's child gave no answer before its deadline"  # fmt: skip
+    lines = {line["trial"]: line for line in child.lines}
+    return {item["trial"]: lines.get(item["trial"], {"error": ended}) for item in items}
 
 
 OPS = {

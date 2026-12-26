@@ -32,7 +32,6 @@ import json
 import logging
 import math
 import re
-import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import reduce
@@ -2443,23 +2442,14 @@ class FlowTools:
             ):  # the overrides are the arguments the launcher passes (``trial.launch``)
                 asked[sub.runs[t].commit, templates[t].config, (*sub.runs[t].overrides, override_arg(templates[t].seed_key, sub.runs[t].seed), override_arg(templates[t].steps_key, sub.runs[t].steps))].append(t)  # fmt: skip
             items = [{"trial": group[0], "commit": c, "config": f, "overrides": list(o)} for (c, f, o), group in asked.items()]  # fmt: skip
-            with (
-                tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work
-            ):  # the child writes the YAML here; removed here, so also after a kill
-                child = rread.Child({"op": "compose", "repo": str(sub.root / "project"), "work": work, "keys": swept, "items": items}, min(rread.READ_TIMEOUT_S, rread.COMPOSE_BASE_S + rread.COMPOSE_ITEM_S * len(items)), output_cap=rread.CONFIG_LINE_BYTES * len(items))  # fmt: skip
-                child.wait()
-                child.close()  # a child killed at its deadline is reaped before the folder goes
-            if child.timed_out or child.returncode:
-                logger.error("the compose child ended with code %s (killed: %s): %r", child.returncode, child.timed_out, child.stderr)  # fmt: skip
-            lines = {line["trial"]: line for line in child.lines}
-            ended = "its answer was larger than the lab reads" if len(child.buffer) > child.output_cap else "the lab's child gave no answer before its deadline"  # fmt: skip
+            lines = rread.compose_lines(sub.root / "project", items, swept)
             for t in composing:
                 for key in (
                     k for k in swept if k not in values[t]
                 ):  # a recorded value (an override) still wins over the composed one
-                    line = lines.get(next(g[0] for g in asked.values() if t in g), {})
+                    line = lines[next(g[0] for g in asked.values() if t in g)]
                     if "values" not in line:
-                        unknown[t, key] = line.get("error", ended)
+                        unknown[t, key] = line["error"]
                     elif (
                         key in line["values"]
                     ):  # a key the configuration lacks stays unset: ``null``

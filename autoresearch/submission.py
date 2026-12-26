@@ -1642,6 +1642,26 @@ class Submission:
                 self.library.flag_citations(
                     self.root / "project", before, commit, agent.lab_id
                 )
+            if (
+                template.config and overrides
+            ):  # gate 3.7 (D-213): the lab's own Hydra composition of the commit, here and not in ``prepare_submit``, which has only a bundle, no commit in ``project/``
+                base = [
+                    override_arg(template.seed_key, seeds[0]),
+                    override_arg(template.steps_key, approach.trial_steps),
+                ]  # what the launcher adds; the seeds differ in this value alone
+                asked = {
+                    "with": [
+                        *(override_arg(k, v) for k, v in overrides.items()),
+                        *base,
+                    ],
+                    "without": base,
+                }
+                lines = rread.compose_lines(repo, [{"trial": name, "commit": commit, "config": template.config, "overrides": o} for name, o in asked.items()], [])  # fmt: skip
+                if (
+                    lines["with"].get("error") == rread.COMPOSE_HYDRA
+                    and "values" in lines["without"]
+                ):  # only when the call's own overrides are the cause: every other outcome (no Hydra, limits, deadline, the base configuration) goes on
+                    raise Refusal("invalid", f"the overrides do not compose at commit {commit[:12]} with {template.config}: {lines['with'].get('detail', '').rstrip('.') or 'Hydra refuses them'}; a key the code at that commit does not define cannot be overridden (use a commit that defines it)")  # fmt: skip
         finally:
             if bundle is not None:
                 bundle.unlink(

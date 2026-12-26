@@ -52,7 +52,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    the evaluation or the pool needs the postdoc.
 2. **Commit, then submit.** Commit your code to your approach's branch in `/work`. `submit_trial` runs the
    committed code, never uncommitted files. Give it the `template`, `overrides` as Hydra `key=value` strings
-   (only keys the template allows), `seeds`, and your `approach`. Check a trial with `get_trial` and cancel one with
+   (only keys the template allows), `seeds`, and your `approach`. When the template names a `config` file, an override of a key that the code at your commit does not define is refused with Hydra's message, before any trial exists, so commit the key (a default in the YAML) first. Check a trial with `get_trial` and cancel one with
    `cancel_trial`. Never `git push`: `/lab/mirror.git` is read-only for you, and the lab fetches your branch from `/work` when a
    tool needs it (`submit_trial`). *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
    reproduced from a commit. A commit that changes a default, a baseline configuration value, a model size or a constant names that
