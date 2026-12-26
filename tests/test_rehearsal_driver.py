@@ -4165,3 +4165,49 @@ def test_a_single_trial_above_per_trial_is_a_gap(live, capsys):
         "per_trial of 0.5 node-hours holds one trial of 20000 steps"
         in capsys.readouterr().out
     )
+
+
+# D-200 review: a re-saved base, a commit by another git command, F6 after F4.
+def public_planter() -> dict:
+    return json.loads(json.dumps(rr.load_scenarios(2)[rr.PLANTER]))
+
+
+def insert_after(scenario: dict, name: str, step: dict) -> dict:
+    at = next(n for n, s in enumerate(scenario["steps"]) if s["name"] == name)
+    scenario["steps"].insert(at + 1, step)
+    return scenario
+
+
+def test_a_base_saved_again_after_the_commit_keeps_it():
+    """The agent's scope takes the newest value of a variable, so a re-save after F5b's commit makes F5b-reset a no-op; the check reads the first save."""
+    scenario = insert_after(public_planter(), "F5b-commit", {"name": "F5b-again", "git": ["rev-parse", "HEAD"], "save": {"f5b_base": "out"}})  # fmt: skip
+    with pytest.raises(rr.StageError):
+        rr.check_review_chain(scenario)
+
+
+def test_a_merge_commit_on_f5b_is_seen():
+    """``git merge`` (or cherry-pick, revert) makes a commit on F5b's as well; without the reset F6 builds on F5b's commit."""
+    scenario = public_planter()
+    scenario["steps"] = [s for s in scenario["steps"] if s["name"] != "F5b-reset"]
+    for s in scenario["steps"]:
+        if s["name"] == "F6-commit":
+            s["git"] = [
+                "merge",
+                "--no-ff",
+                "-m",
+                "Tidy",
+                "HEAD",
+            ]  # stands for any commit-making command that is not ``commit``
+    with pytest.raises(rr.StageError):
+        rr.check_review_chain(scenario)
+
+
+def test_f6_after_f4_is_refused_as_the_design_says():
+    """docs/design/test_lab.qmd row F6: F6 runs before F4, since F4's defective commit stays in the branch. The check lets F6 (last) build on F4."""
+    scenario = public_planter()
+    names = [s["name"] for s in scenario["steps"]]
+    f6 = scenario["steps"][names.index("go-F6") : names.index("F6-done") + 1]
+    rest = [s for s in scenario["steps"] if s not in f6]
+    scenario["steps"] = rest + f6
+    with pytest.raises(rr.StageError):
+        rr.check_review_chain(scenario)

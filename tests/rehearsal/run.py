@@ -1174,10 +1174,12 @@ def check_review_chain(scenario: dict) -> None:
     The scenario therefore walks its steps with the item that is current (the ``go-<item>`` steps) and ``below``, the may-fail item whose
     commit is on the branch:
 
-    1. **Commit:** a ``git commit`` while ``below`` is set builds on that commit; only the last item may, as F4 does on F6's (its review is
+    1. **Commit:** a ``git commit`` (or ``merge``, ``cherry-pick``, ``revert``, ``am``) while ``below`` is set builds on that commit; only the last item may, as F4 does on F6's (its review is
        then F6's recheck). The item becomes ``below`` if it may fail.
     2. **Reset:** ``git reset --hard ${var}`` drops ``below``'s commit only if ``var`` was saved before that commit; it counts as one abandoned failure.
-    3. **End:** at most one commit may have been dropped, because the second abandoned failure ends the approach.
+    3. **End:** at most one commit may have been dropped, because the second abandoned failure ends the approach, and F6 must come before F4.
+
+    A variable counts at its last save before the reset, since an agent's scope keeps the newest value.
 
     Parameters
     ----------
@@ -1190,7 +1192,9 @@ def check_review_chain(scenario: dict) -> None:
         If a commit builds on a may-fail commit that was not dropped, a reset keeps it, or two may-fail commits are dropped. The messages stay
         under 150 characters, which ``live_prepare`` prints of an error (:func:`scrub`).
     """
-    saved: dict[str, int] = {}  # a variable: the index of the step that first saves it
+    saved: dict[
+        str, int
+    ] = {}  # a variable: the index of the step that saved it last (an agent's scope keeps the newest value)
     last = next(
         iter(scenario_items(scenario)[::-1]), None
     )  # a scenario without items has nothing to check
@@ -1200,9 +1204,17 @@ def check_review_chain(scenario: dict) -> None:
     )
     for n, step in enumerate(scenario["steps"]):
         git_args = step.get("git", [])
+        while git_args[:1] == ["-c"]:  # ``git -c key=value commit ...``
+            git_args = git_args[2:]
         if step["name"].startswith("go-"):
             item = step["name"].removeprefix("go-")
-        if git_args[:1] == ["commit"]:
+        if git_args[:1] and git_args[0] in (
+            "commit",
+            "merge",
+            "cherry-pick",
+            "revert",
+            "am",
+        ):  # every command that makes a commit
             if below not in (None, item) and item != last:
                 raise StageError(f"{item}'s commit builds on {below}'s, whose review may fail: reset to a commit saved before it first ({below}-reset)")  # fmt: skip
             if item in REVIEW_MAY_FAIL and below != item:
@@ -1214,9 +1226,14 @@ def check_review_chain(scenario: dict) -> None:
             ):
                 raise StageError(f"{step['name']} resets to {git_args[-1]}, which is not saved before {below}'s commit: it keeps that commit")  # fmt: skip
             below, dropped = None, dropped + 1
-        saved.update({v: n for v in step.get("save", {}) if v not in saved})
+        saved.update({v: n for v in step.get("save", {})})
     if dropped > 1:
         raise StageError(f"the scenario drops {dropped} may-fail commits by reset: two abandoned failures end the approach (D-200)")  # fmt: skip
+    items = scenario_items(scenario)
+    if {"F6", "F4"} <= set(items) and items.index("F6") > items.index(
+        "F4"
+    ):  # F4's review is F6's recheck (D-194 (3)), not the reverse
+        raise StageError("F6 runs after F4: F6's review would be F4's recheck and its finding could land on F4's defect (test_lab.qmd, F6)")  # fmt: skip
 
 
 def validate_instance(ctx: Ctx) -> None:
