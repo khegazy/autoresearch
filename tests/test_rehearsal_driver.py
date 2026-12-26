@@ -4211,3 +4211,36 @@ def test_f6_after_f4_is_refused_as_the_design_says():
     scenario["steps"] = rest + f6
     with pytest.raises(rr.StageError):
         rr.check_review_chain(scenario)
+
+
+def test_the_scripted_agent_waits_for_a_tool_as_long_as_lab_mcp(monkeypatch, tmp_path):
+    """D-201: a first `submit_trial` took about 12 s and the planter's own transport gave up at 10 s, the hook's TIMEOUT_S bound into `call`'s default."""
+    import http.client
+
+    import agent as scripted
+
+    monkeypatch.setattr(
+        scripted, "HOOK_DIR", Path(__file__).resolve().parents[1] / "hooks"
+    )
+    monkeypatch.setenv("THE_LAB_USER", "student3-g4")
+    monkeypatch.setenv("THE_LAB_PASSWORD", "pw")
+    monkeypatch.setenv("THE_LAB_API_URL", "http://127.0.0.1:9")
+    opened = []
+
+    def connection(host, port, timeout):
+        opened.append(timeout)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(http.client, "HTTPConnection", connection)
+    ctx = scripted.Context(
+        agent="student3-g4", hook=lambda name, event: "", roots={}, folder=tmp_path
+    )
+    with pytest.raises(ConnectionRefusedError):
+        ctx.request("POST", "/lab/v1/tools/submit_trial", {})
+    assert (
+        opened == [ctx.request.func.__globals__["TOOL_TIMEOUT_S"]] and opened[0] >= 600
+    )
+    assert (
+        ctx.request.keywords["limit"]
+        == ctx.request.func.__globals__["TOOL_REPLY_MAX_BYTES"]
+    )
