@@ -1,8 +1,10 @@
-"""The leftover-process checks of ``conftest.py``: the worker adopts orphans and finds them whatever their command line, a test that leaves one fails by name, and nothing in it takes a ``Popen`` child's exit status."""
+"""The leftover-process checks of ``conftest.py``: the worker adopts orphans and finds them whatever their command line, a test that leaves one fails by name, and nothing in it takes a ``Popen`` child's exit status. A worker that is killed runs no check, so the fake tmux panes end by themselves."""
 
+import contextlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -114,3 +116,33 @@ def test_a_fake_container_ends_with_the_pane_that_runs_it(lab):
     assert len(pids) >= 2
     os.kill(wrapper, signal.SIGKILL)
     wait_for(lambda: all(gone(pid) for pid in pids), "the container's processes to end")
+
+
+def test_the_fake_panes_end_when_the_worker_that_started_them_is_killed(tmp_path):
+    """A nested pytest run (as above) starts a lab's agent in a fake pane and kills itself (SIGKILL) in the test, as an
+    interrupted run does to its xdist workers (execnet kills a worker that is still in a test): no fixture ends the
+    fakes, and each pane is a detached session of its own, so nothing but the pane itself can end it (25-26 Dec 2026:
+    panes and ``podman-hpc`` left with parent 1 for hours). The processes of the lab must be gone a moment later."""
+    (tmp_path / "test_killed.py").write_text(
+        "import os, signal\nfrom pathlib import Path\nfrom helpers import make_control\n\n\n"
+        "def test_killed(lab):\n    make_control(lab, 'postdoc')\n"
+        "    Path(__file__).with_name('holder').write_text(str(lab.holder))  # the lab's folder outside tmp_path\n"
+        "    os.kill(os.getpid(), signal.SIGKILL)\n"
+    )  # fmt: skip
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "test_killed.py", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--basetemp", "inner"],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")]))},
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert done.returncode == -signal.SIGKILL, done.stdout + done.stderr
+    try:
+        wait_for(
+            lambda: not processes_under(tmp_path),
+            "the killed run's fake panes, containers and agents to end",
+        )
+    finally:  # the fakes are what this test is about: never leave them, nor the lab's folder, if they did not end
+        for pid, _ in processes_under(tmp_path):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        if (tmp_path / "holder").exists():
+            shutil.rmtree((tmp_path / "holder").read_text(), ignore_errors=True)

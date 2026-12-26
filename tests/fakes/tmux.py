@@ -7,6 +7,11 @@ is the pane command's standard input; ``send-keys`` writes to it). Like the real
 tmux server, the panes outlive the process that created them: each pane is a detached wrapper
 that runs the command, writes its output and exit status, and (without ``remain-on-exit``)
 removes the session. ``new-session`` of an existing name fails as the real one does.
+
+A pane outlives the ``tmux`` client that made it but not the test run: when the process that adopted it (the test
+worker, a child subreaper) ends, with no teardown (the run was interrupted, and execnet killed the worker), the
+wrapper kills its command. Each pane is a session of its own, so nothing else would ever end it (25-26 Dec 2026:
+panes and ``podman-hpc`` left with parent 1 for hours on a login node).
 """
 
 import contextlib
@@ -21,6 +26,7 @@ from pathlib import Path
 
 from process_alive import (
     alive,
+    orphaned,
 )  # written next to this program by ``conftest.write_fake``
 
 
@@ -40,8 +46,8 @@ def save(path, info):
     os.replace(temporary, path)
 
 
-def pane(folder, name, command):
-    """The detached wrapper: run ``command``, record how it ended."""
+def pane(folder, name, client, command):
+    """The detached wrapper: run ``command``, record how it ended. ``client`` is the pid of the ``tmux`` client that made it."""
     state = folder / f"{name}.json"
     out = (folder / f"{name}.out").open("ab")
     keys = (folder / f"{name}.in").open(
@@ -53,7 +59,18 @@ def pane(folder, name, command):
         info["child"] = child.pid
         save(state, info)
     signal.signal(signal.SIGHUP, lambda *a: child.terminate())
-    status = child.wait()
+    adopter = None  # whoever adopts this wrapper once its client has ended: the worker, or process 1
+    while True:
+        try:
+            status = child.wait(0.1)
+            break
+        except subprocess.TimeoutExpired:
+            if adopter is None and os.getppid() != client:
+                adopter = os.getppid()
+            elif adopter is not None and orphaned(
+                adopter
+            ):  # the worker is gone: no teardown will come
+                child.kill()  # its own children (``podman-hpc run``, ``claude``) end when theirs does (``orphaned``)
     with locked(folder):
         try:
             info = json.loads(state.read_text())
@@ -68,7 +85,7 @@ def pane(folder, name, command):
 
 def main(argv):
     if argv[0] == "--pane":
-        pane(Path(argv[1]), argv[2], argv[3:])
+        pane(Path(argv[1]), argv[2], int(argv[3]), argv[4:])
         return 0
     assert argv[0] == "-S", argv
     folder = Path(argv[1]).parent / "fake_tmux"
@@ -99,7 +116,7 @@ def main(argv):
             if not (folder / f"{name}.in").exists():
                 os.mkfifo(folder / f"{name}.in")
             wrapper = subprocess.Popen(
-                [sys.executable, __file__, "--pane", str(folder), name, *rest[:end]],
+                [sys.executable, __file__, "--pane", str(folder), name, str(os.getpid()), *rest[:end]],
                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, cwd=before[before.index("-c") + 1] if "-c" in before else None,
             )  # fmt: skip  # ``-c``: the start directory
