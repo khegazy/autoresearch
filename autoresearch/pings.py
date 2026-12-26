@@ -559,9 +559,9 @@ class Pinger:
             str, set[int]
         ] = {}  # audience/channel -> seqs not yet delivered
         self._held: dict[
-            tuple[str, str, str, str], tuple[Item, Routing]
+            tuple[str, tuple[str, ...], str, str], tuple[Item, Routing]
         ] = {}  # grouped, waiting
-        self._group_sent: dict[tuple[str, str, str, str], float] = {}
+        self._group_sent: dict[tuple[str, tuple[str, ...], str, str], float] = {}
         self._queues: dict[str, list[Item]] = {}
         self._last_sent: dict[str, float] = {}
         self._failures: dict[str, int] = {}
@@ -715,7 +715,9 @@ class Pinger:
             write_durable(self._sent_path, json.dumps(cursors, sort_keys=True) + "\n")
         return sent
 
-    def _release(self, group: tuple[str, str, str, str], now: float) -> None:
+    def _release(
+        self, group: tuple[str, tuple[str, ...], str, str], now: float
+    ) -> None:
         """Queue a held group as one item if its interval since the last one has passed."""
         wait = GROUP_SECONDS_BY_EVENT.get(group[0], GROUP_SECONDS)
         if now - self._group_sent.get(group, -wait) >= wait:

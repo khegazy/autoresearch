@@ -170,7 +170,9 @@ class Context:
     hook: Callable = run_hook
     roots: dict = field(
         default_factory=lambda: {
-            "notebook": Path("/lab/notebook"),
+            "notebook": Path(
+                "/lab/notebook"
+            ),  # sessions.NOTEBOOK_MOUNT; this script runs in the container on the standard library alone, so it cannot import it
             "inbox": Path("/lab/inbox"),
         }
     )

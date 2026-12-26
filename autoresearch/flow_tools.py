@@ -1148,7 +1148,7 @@ class FlowTools:
         )
         board, query = {i["id"]: i for i in self.board()}, self.query_of(intent)
         notices = [(board[m]["owner"], f"{me}'s {intent.id} on {intent.problem} is the same approach as your {m}", intent.text) for m in matches if m in board and board[m]["owner"] != me and self.compare(query, board[m])[1]]  # fmt: skip
-        notices += [(who, f"{me} says {intent.id} {v.answer} {p}", v.reason) for p, v in a.other_problems.items() if v.answer != "unrelated" for who in {"postdoc", *self.view.students_on(p)} - {me}]  # fmt: skip
+        notices += [(who, f"{me} says {intent.id} {v.answer} {p}", v.reason) for p, v in a.other_problems.items() if v.answer != "unrelated" for who in sorted({"postdoc", *self.view.students_on(p)} - {me})]  # fmt: skip
         if matches:  # plan Sec. 2.13: the pairs that were flagged go to the postdoc, with the answers
             notices.append(("postdoc", f"{me} answered the pre-flight of {intent.id} on {intent.problem}: {len(matches)} match(es)", "; ".join(f"{m} {a.answers[m].answer}: {a.answers[m].reason}" for m in sorted(matches))))  # fmt: skip
         told: dict[
