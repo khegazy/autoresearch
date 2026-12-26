@@ -2750,11 +2750,97 @@ class Notebook:
         self.found[cls].append(types.SimpleNamespace(id=id, **fields))
 
 
-def write_run(ctx, n, student, kind="agent"):
+def write_run(ctx, n, student, kind="agent", approach=None):
     (ctx.state / "runs" / f"T-{n:06d}").mkdir(parents=True, exist_ok=True)
     (ctx.state / "runs" / f"T-{n:06d}" / "run.json").write_text(
-        json.dumps({"trial": f"T-{n:06d}", "kind": kind, "student": student})
+        json.dumps(
+            {
+                "trial": f"T-{n:06d}",
+                "kind": kind,
+                "student": student,
+                "approach": approach,
+            }
+        )
     )
+
+
+OV_NOTICE = "student2-g1's IN-0012 on P-001 is the same approach as your IN-0011"  # the summary of ``FlowTools.answer_preflight``
+
+
+def add_overlap(notebook, problem="P-001"):
+    """The records of one overlap: IN-0012 (student2-g1) answered its match IN-0011 (student1-g2) with a reason, an approach on each, and the overlap request of student1-g2, closed."""
+    answer = types.SimpleNamespace(reason="a different decay")
+    for intent, author, answers in (
+        ("IN-0011", "student1-g2", {}),
+        ("IN-0012", "student2-g1", {"IN-0011": answer}),
+    ):
+        notebook.add(rr.Intent, intent, problem="P-001", author=author, preflight_answers=answers)  # fmt: skip
+        notebook.add(rr.Approach, f"A-{intent[3:]}", intent=intent)
+    notebook.add(
+        rr.Request,
+        "RQ-0002",
+        reason="overlap",
+        status="closed",
+        closing_summary="merged",
+        problem=problem,
+        student="student1-g2",
+        created_at="9999-01-01T00:00:00Z",
+    )
+
+
+def ov_passes(live, monkeypatch, capsys, events, problem="P-001"):
+    """Whether live-check passes row OV after the baseline, with these ``(name, subject, summary)`` events (in order) and trials T-000030 of the planter's own approach A-0099 and T-000031 of the overlap's approach A-0012."""
+    notebook = Notebook(monkeypatch)
+    live.main("live-prepare")
+    live.rig.journal(rr.PLANTER, "start")
+    add_overlap(notebook, problem)
+    write_run(live.ctx, 30, rr.PLANTER, approach="A-0099")
+    write_run(live.ctx, 31, "student2-g1", approach="A-0012")
+    for name, subject, summary in events:
+        live.rig.event(name, subject, summary, state="pending")
+    capsys.readouterr()
+    live.main("live-check")
+    return "PASS    OV:" in capsys.readouterr().out
+
+
+def test_ov_passes_on_the_linked_overlap_although_another_agents_trial_came_earlier(
+    live, monkeypatch, capsys
+):
+    assert ov_passes(live, monkeypatch, capsys, [
+        ("trial.state", "T-000030", ""),
+        ("intent.notice", "IN-0012", OV_NOTICE),
+        ("trial.state", "T-000031", ""),
+    ])  # fmt: skip
+
+
+def test_ov_does_not_pass_on_an_unrelated_notice_before_the_trial(
+    live, monkeypatch, capsys
+):
+    assert not ov_passes(live, monkeypatch, capsys, [
+        ("intent.notice", "IN-0012", "student2-g1 says IN-0012 informs P-002"),
+        ("intent.notice", "IN-0012", "student2-g1 answered the pre-flight of IN-0012 on P-001: 1 match(es)"),
+        ("trial.state", "T-000031", ""),
+        ("intent.notice", "IN-0012", OV_NOTICE),
+    ])  # fmt: skip
+
+
+def test_ov_does_not_pass_when_the_notice_came_after_the_overlapping_approachs_first_trial(
+    live, monkeypatch, capsys
+):
+    assert not ov_passes(live, monkeypatch, capsys, [
+        ("intent.notice", "IN-0012", "student2-g1 says IN-0012 informs P-002"),
+        ("trial.state", "T-000031", ""),
+        ("intent.notice", "IN-0012", OV_NOTICE),
+    ])  # fmt: skip
+
+
+def test_ov_does_not_pass_without_a_request_of_the_two_students_on_the_problem(
+    live, monkeypatch, capsys
+):
+    assert not ov_passes(live, monkeypatch, capsys, [
+        ("intent.notice", "IN-0012", OV_NOTICE),
+        ("trial.state", "T-000031", ""),
+    ], problem="P-002")  # fmt: skip
 
 
 def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_one(
@@ -2847,22 +2933,11 @@ def test_the_history_of_the_lab_before_the_baseline_releases_nothing_and_satisfi
     write_run(ctx, 21, "student2-g1")
     write_run(ctx, 22, None, "review_test")
     write_run(ctx, 23, None, "skeptic_rerun")
-    rig.event("intent.notice", "IN-0002")
     rig.event("trial.state", "T-000020", state="pending")
-    notebook.add(
-        rr.Intent,
-        "IN-0002",
-        preflight_answers={
-            "IN-0001": types.SimpleNamespace(reason="a different decay")
-        },
-    )
-    notebook.add(
-        rr.Request,
-        "RQ-0002",
-        reason="overlap",
-        status="closed",
-        closing_summary="merged",
-    )
+    add_overlap(notebook)
+    rig.event("intent.notice", "IN-0012", OV_NOTICE)
+    write_run(ctx, 24, "student1-g2", approach="A-0011")
+    rig.event("trial.state", "T-000024", state="pending")
     capsys.readouterr()
     live.main("live-check")
     out = capsys.readouterr().out

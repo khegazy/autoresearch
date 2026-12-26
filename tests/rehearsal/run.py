@@ -1675,12 +1675,20 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
                 by_approach.setdefault(r.approach, []).append(r)
         return list(by_approach.values())
 
-    def overlap() -> bool:  # the notice, then the first trial of an agent: the order of the journal; the later intent lists the earlier and its student answered with a reason
-        seen, trials = events(ctx), {r["trial"] for r in runs(ctx, "agent")}
-        notice = next((n for n, e in enumerate(seen) if e["event"] == "intent.notice"), None)
-        first = next((n for n, e in enumerate(seen) if e["event"] == "trial.state" and e["subject"] in trials), None)
-        answered = any(a.reason and match.startswith("IN-") for i in notebook_records(ctx, Intent) for match, a in i.preflight_answers.items())
-        return notice is not None and first is not None and notice < first and answered and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary for r in notebook_records(ctx, Request))
+    def overlap() -> bool:  # one overlap: the later intent I answered its match M with a reason, I's "same approach" notice came before the first trial of an approach built on I or M, and a student of the two closed an overlap request after it
+        intents = {i.id: i for i in notebook_records(ctx, Intent)}
+        for i in intents.values():
+            for m, answer in i.preflight_answers.items():
+                notice = next((e for e in events(ctx, "intent.notice") if e["subject"] == i.id and f"is the same approach as your {m}" in e["summary"]), None)  # the summary of ``FlowTools.answer_preflight``; its other notices (addresses, informs, the postdoc's) do not name a match
+                if not (answer.reason and m in intents and notice):
+                    continue
+                built = {a.id for a in notebook_records(ctx, Approach) if a.intent in (i.id, m)}
+                trials = {r["trial"] for r in runs(ctx, "agent") if r["approach"] in built}  # a trial of any other approach says nothing of this overlap
+                first = next((e for e in events(ctx, "trial.state") if e["subject"] in trials), None)
+                # a request names no intent (``links`` holds only the student's own requests, ``fields`` are free text), so it is tied by its problem, its student and its time
+                if first and notice["seq"] < first["seq"] and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary and r.problem == i.problem and r.student in (i.author, intents[m].author) and r.created_at >= notice["at"] for r in notebook_records(ctx, Request)):
+                    return True
+        return False
 
     def held_batch_rejected() -> bool:  # every trial of the held batch was rejected by the stand-in and never reached Slurm
         held, states = saved("f3_ids", []), trial_states(ctx)
