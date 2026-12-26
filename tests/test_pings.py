@@ -1184,6 +1184,22 @@ def test_identical_wrong_argument_refusals_within_a_minute_count_once(env, monit
     assert len(mon._windows[("b", False)]) == 1
 
 
+def test_polling_a_pending_review_counts_once_per_commit(env, monitor):
+    # D-208: open_pull_request polled every 30 s while a review runs is one wait, not 20 refusals.
+    mon, _ = monitor
+    text = "commit abc123def456 is not covered by a passed review: the lab started review RV-007 of it. Try again after the review is submitted"
+    for _ in range(40):  # 20 minutes of polling: one count per minute
+        mon("a", "unreviewed", text)
+        env.clock.advance(30)
+    assert len(env.journal("agent.policy_refusals")) == 0
+    mon("b", "audit_pending", "the skeptic's audit of R-1 is not written yet")
+    mon("b", "audit_pending", "the skeptic's audit of R-1 is not written yet")
+    assert len(mon._windows[("b", False)]) == 1
+    for i in range(21):  # other commits are other keys
+        mon("c", "unreviewed", f"commit {i:012d} is not covered by a passed review")
+    assert len(env.journal("agent.policy_refusals")) == 1
+
+
 def test_distinct_wrong_argument_refusals_still_fire(env, monitor):
     mon, _ = monitor
     for i in range(21):

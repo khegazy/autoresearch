@@ -170,7 +170,12 @@ SECRET_URL = re.compile(
 )  # a URL that is a secret (the Slack webhook, the heartbeat address): https, or loopback http for a test's local server
 GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
 GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
-POLICY_REPEAT_SECONDS = 60  # an identical wrong-argument refusal (rule ``invalid``) this soon after a counted one is not counted again (D-198)
+POLICY_REPEAT_SECONDS = 60  # an identical refusal of a rule in REPEAT_RULES this soon after a counted one is not counted again (D-198, D-208)
+# Lab-tool rules whose text names the attempt (the arguments' errors, the commit and review, the report and audit), so one
+# repeated key is one mistake or one wait, never distinct probes: ``invalid`` (a wrong argument, D-198); ``unreviewed``
+# ("the review is not submitted yet, try again", polled by an agent, D-208); ``audit_pending`` (the same wait for a skeptic's audit).
+# Not in it: the boundary rules (``bad_path``, ``route``, ``role``, ...), whose fixed text distinct probes share, and the attack rules.
+REPEAT_RULES = frozenset({"invalid", "unreviewed", "audit_pending"})
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
 MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); the rest go in the next window
 # A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
@@ -367,9 +372,9 @@ class RefusalMonitor:
     them from one agent within an hour pause that agent (``agent.paused``, cause
     ``security``). Policy refusals are counted per agent; past
     ``pings.policy_refusals_per_hour`` in an hour, ``agent.policy_refusals`` is raised. A
-    lab tool's wrong-argument refusal (rule ``invalid``) with the same agent and detail as one
+    lab tool's refusal of a rule in ``REPEAT_RULES`` (a wrong argument, or "not yet": a review or audit still to come) with the same agent and detail as one
     already counted in the last ``POLICY_REPEAT_SECONDS`` is not counted again (a batch of
-    identical calls is one mistake, D-198). Every other refusal counts: the boundary rules
+    identical calls is one mistake, a poll of a pending review is one wait, D-198, D-208). Every other refusal counts: the boundary rules
     (``bad_path``, ``route``, ``role``, ...) carry fixed text, so a repeat rule would hide
     distinct probes behind one key. A
     window is emptied when it fires, so an agent the owner resumes needs a fresh set of
@@ -403,7 +408,7 @@ class RefusalMonitor:
         self._windows: dict[tuple[str, bool], deque[float]] = {}
         self._counted: dict[
             str, dict[str, float]
-        ] = {}  # per agent: the ``invalid`` details counted in the last POLICY_REPEAT_SECONDS, oldest first
+        ] = {}  # per agent: the REPEAT_RULES details counted in the last POLICY_REPEAT_SECONDS, oldest first
         self._lock = threading.Lock()  # the proxy calls from worker threads
 
     def __call__(self, agent: str, rule: str, detail: str) -> None:
@@ -414,7 +419,7 @@ class RefusalMonitor:
         """
         with self._lock:
             now, attack = self._clock(), rule in ATTACK_RULES
-            if rule == "invalid":
+            if rule in REPEAT_RULES:
                 counted = self._counted.setdefault(agent, {})
                 while (
                     counted
