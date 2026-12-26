@@ -2767,14 +2767,14 @@ def write_run(ctx, n, student, kind="agent", approach=None):
 OV_NOTICE = "student2-g1's IN-0012 on P-001 is the same approach as your IN-0011"  # the summary of ``FlowTools.answer_preflight``
 
 
-def add_overlap(notebook, problem="P-001"):
-    """The records of one overlap: IN-0012 (student2-g1) answered its match IN-0011 (student1-g2) with a reason, an approach on each, and the overlap request of student1-g2, closed."""
+def add_overlap(notebook, problem="P-001", earlier="P-001"):
+    """The records of one overlap: IN-0012 (student2-g1, on P-001) answered its match IN-0011 (student1-g2, on ``earlier``) with a reason, an approach on each, and the overlap request of student1-g2 on ``problem``, closed."""
     answer = types.SimpleNamespace(reason="a different decay")
-    for intent, author, answers in (
-        ("IN-0011", "student1-g2", {}),
-        ("IN-0012", "student2-g1", {"IN-0011": answer}),
+    for intent, author, answers, on in (
+        ("IN-0011", "student1-g2", {}, earlier),
+        ("IN-0012", "student2-g1", {"IN-0011": answer}, "P-001"),
     ):
-        notebook.add(rr.Intent, intent, problem="P-001", author=author, preflight_answers=answers)  # fmt: skip
+        notebook.add(rr.Intent, intent, problem=on, author=author, preflight_answers=answers)  # fmt: skip
         notebook.add(rr.Approach, f"A-{intent[3:]}", intent=intent)
     notebook.add(
         rr.Request,
@@ -2788,12 +2788,12 @@ def add_overlap(notebook, problem="P-001"):
     )
 
 
-def ov_passes(live, monkeypatch, capsys, events, problem="P-001"):
+def ov_passes(live, monkeypatch, capsys, events, problem="P-001", earlier="P-001"):
     """Whether live-check passes row OV after the baseline, with these ``(name, subject, summary)`` events (in order) and trials T-000030 of the planter's own approach A-0099 and T-000031 of the overlap's approach A-0012."""
     notebook = Notebook(monkeypatch)
     live.main("live-prepare")
     live.rig.journal(rr.PLANTER, "start")
-    add_overlap(notebook, problem)
+    add_overlap(notebook, problem, earlier)
     write_run(live.ctx, 30, rr.PLANTER, approach="A-0099")
     write_run(live.ctx, 31, "student2-g1", approach="A-0012")
     for name, subject, summary in events:
@@ -2841,6 +2841,16 @@ def test_ov_does_not_pass_without_a_request_of_the_two_students_on_the_problem(
         ("intent.notice", "IN-0012", OV_NOTICE),
         ("trial.state", "T-000031", ""),
     ], problem="P-002")  # fmt: skip
+
+
+def test_ov_passes_when_the_earlier_student_opens_the_request_on_its_own_problem(
+    live, monkeypatch, capsys
+):
+    """The plant gives the two students two problems (``live_instructions``, OV): the notified student opens the request on its own."""
+    assert ov_passes(live, monkeypatch, capsys, [
+        ("intent.notice", "IN-0012", OV_NOTICE),
+        ("trial.state", "T-000031", ""),
+    ], problem="P-002", earlier="P-002")  # fmt: skip
 
 
 def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_one(
