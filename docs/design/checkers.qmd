@@ -221,8 +221,8 @@ All of it applies only at `lab.phase` 2 or later. At phase 1 the return of `subm
      kept as `config_reported.yaml`; `config_reported_sha256`, `outputs` and `reported` go in `result.json`. A stall or an I/O error is read again at
      a later step, three attempts in all (the count is in `result.json`), then `reported: unread`; it never counts in `io_stalls`. A configuration that is absent, a link, too large or not text is a fact about
      the trial: `reported: read` with no file.
-   - *Composed defaults (D-211).* When the template names `config` (a `.yaml` path with a folder), one `rread` child (`compose`, deadline `COMPOSE_TIMEOUT_S` = 10 s, not
-     the 30 s of a read: the lab's lock is held meanwhile, and an honest composition takes about 1 s) writes the `.yaml` files of that file's folder at the trial's commit
+   - *Composed defaults (D-211).* When the template names `config` (a `.yaml` path with a folder), one `rread` child (`compose`, deadline `min(30, 10 + 0.5 * items)` s, each distinct (commit, config, overrides) composed once, never past
+     the 30 s of a read because the lab's lock is held meanwhile; about 0.13 s an item when idle, several times that under load) writes the `.yaml` files of that file's folder at the trial's commit
      from the lab's own clone (`git ls-tree` and one `git cat-file --batch`: regular files only, at most 500, 1 MiB each and 8 MiB in all, no YAML alias, nesting at most 64)
      to a folder the lab makes and removes, and composes them with Hydra's `compose` API, the run's overrides, seed and steps and `hydra.searchpath=[]`. Interpolations stay text, so no
      resolver runs. Hydra keeps no path inside its config folder (`problem=../../../lab`, a defaults entry `../../x` or `//abs/path`, `hydra.searchpath`; measured, hydra-core 1.3.8)

@@ -631,6 +631,33 @@ def test_a_trial_with_an_unknown_value_leaves_not_varied_alone_whether_all_or_so
     ) == ["config_unread", "config_unread"]  # all unknown
 
 
+def test_trials_that_share_a_commit_and_overrides_are_composed_once_under_a_deadline_that_grows_with_the_items(
+    conf_rig, monkeypatch
+):
+    """D-211 re-review, M-a: one item for each distinct (commit, config, overrides), and ``min(30, 10 + 0.5 * items)`` seconds."""
+    a = conf_trial(conf_rig, 0.0)
+    b = trial(
+        conf_rig, seed=1, shown={"optim.weight_decay": 0.0}
+    )  # the same commit; the seed differs: another item
+    c = trial(conf_rig, shown={"optim.weight_decay": 0.0})  # the same as a: no new item
+    d = conf_trial(conf_rig, 1e-4)
+    asked, real = [], rread.Child
+    monkeypatch.setattr(
+        rread,
+        "Child",
+        lambda request, timeout, **kw: asked.append((request, timeout))
+        or real(request, timeout, **kw),
+    )
+    got = report(conf_rig, [a, b, c, d], swept=["optim.weight_decay"])
+    [(request, timeout)] = asked
+    assert [i["trial"] for i in request["items"]] == [
+        a,
+        b,
+        d,
+    ] and timeout == 10 + 0.5 * 3
+    assert kinds_of(got) == [] and got["checks"] == "passed"
+
+
 def test_a_compose_child_that_fails_is_logged_and_every_unset_key_is_unread(
     conf_rig, monkeypatch, caplog
 ):

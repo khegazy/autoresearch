@@ -176,7 +176,7 @@ class Template(Keys):
 
     ``config`` (optional) is the path, in the project, of the primary Hydra file (for example ``poisson1d/conf/config.yaml``). Set it
     only for a template whose configuration is YAML alone: the config check then composes that file at a trial's commit to know a key
-    that no override sets (D-211). A configuration built in Python (``ConfigStore``) cannot be composed, so leave it ``null``. Only
+    that no override sets (D-211). A configuration built in Python (``ConfigStore``) cannot be composed, so leave it ``null``. The check at load (is Hydra importable?) uses the Python that runs ``serve``, while the child runs the lab's Python with ``-I``; both are the lab's environment. Only
     ``.yaml`` is allowed: Hydra 1.3 looks for ``name.yaml`` and reads ``.yml`` only in its 1.1 compatibility mode.
     """
 

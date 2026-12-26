@@ -382,7 +382,10 @@ COMPOSE_YAML = (
 )
 COMPOSE_HYDRA = "Hydra could not compose it"
 COMPOSE_NO_HYDRA = "the lab's Python has no Hydra"
-COMPOSE_TIMEOUT_S = 10.0  # the deadline the lab gives ``compose`` (an honest composition takes about a second), not the 30 s of ``READ_TIMEOUT_S``: the lab holds its lock while it waits
+COMPOSE_BASE_S, COMPOSE_ITEM_S = (
+    10.0,
+    0.5,
+)  # the lab's deadline for ``compose`` is ``min(READ_TIMEOUT_S, COMPOSE_BASE_S + COMPOSE_ITEM_S * items)``: about 0.13 s an item was measured on an idle login node, several times that under load, and the lab holds its lock while it waits, so never past the 30 s of a read
 
 
 def read_text(folder: str, parts: list[str]) -> dict[str, Any]:
@@ -629,7 +632,7 @@ def compose(request: dict[str, Any]) -> None:
     item, in order: ``{"trial", "values"}`` (the keys the composed configuration holds, as the plain data of
     ``OmegaConf.to_container(resolve=False)``: an interpolation stays its text, so no resolver runs and no environment variable is read,
     as in the ``.hydra/config.yaml`` Hydra writes) or ``{"trial", "error"}`` with one of the phrases :data:`COMPOSE_FILES`,
-    :data:`COMPOSE_YAML`, :data:`COMPOSE_HYDRA`, :data:`COMPOSE_NO_HYDRA`. The caller gives it the deadline :data:`COMPOSE_TIMEOUT_S`.
+    :data:`COMPOSE_YAML`, :data:`COMPOSE_HYDRA`, :data:`COMPOSE_NO_HYDRA`. The caller gives it the deadline of :data:`COMPOSE_BASE_S` and :data:`COMPOSE_ITEM_S`; it composes each item it is given, so the caller sends each distinct (commit, config, overrides) once.
 
     For each distinct (commit, config) the ``.yaml`` files below the config's folder are written to ``work`` from the clone (``git ls-tree``
     and one ``git cat-file --batch``, so no checkout filter, ``export-ignore`` or link is followed), if there are at most

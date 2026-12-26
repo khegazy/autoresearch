@@ -747,16 +747,19 @@ def run_compose(
     items,
     env=None,
     child_command=None,
-    timeout=rread.COMPOSE_TIMEOUT_S,
+    timeout=None,
 ):
     """Run the ``compose`` child (the real one, or ``child_command``) on ``items`` (``(trial, commit, overrides)``) with the lab's deadline; return the child after it ended."""
     monkeypatch.setattr(rread, "CHILD", child_command or REAL)
     (repo.parent / "work").mkdir(
         exist_ok=True
     )  # the caller's folder: the child writes the YAML there
+    deadline = timeout or min(
+        rread.READ_TIMEOUT_S, rread.COMPOSE_BASE_S + rread.COMPOSE_ITEM_S * len(items)
+    )  # the lab's, as ``config_findings`` computes it
     child = rread.Child(
         {"op": "compose", "repo": str(repo), "work": str(repo.parent / "work"), "keys": KEYS, "items": [{"trial": t, "commit": c, "config": CONFIG, "overrides": o} for t, c, o in items]},
-        timeout, env=env,
+        deadline, env=env,
     )  # fmt: skip
     child.wait()
     assert child.returncode == 0, child.stderr
@@ -973,7 +976,7 @@ def test_compose_composes_but_never_runs_what_a_hydra_callback_names(
 def test_compose_with_an_exponential_defaults_tree_ends_at_the_labs_deadline(
     tmp_path, monkeypatch
 ):
-    """Each level names the next twice, with no alias: 2**16 configurations. The child is killed at ``COMPOSE_TIMEOUT_S`` (D-211 review, M2)."""
+    """Each level names the next twice, with no alias: 2**16 configurations. The child is killed at its deadline (D-211 review, M2)."""
     repo, _ = conf_repo(tmp_path)
     files = {
         CONFIG: "defaults:\n  - l0@a\n  - _self_\nseed: 0\n",
@@ -987,9 +990,46 @@ def test_compose_with_an_exponential_defaults_tree_ends_at_the_labs_deadline(
     monkeypatch.setattr(rread, "CHILD", REAL)
     (tmp_path / "work").mkdir()
     started = time.monotonic()
-    child = rread.Child({"op": "compose", "repo": str(repo), "work": str(tmp_path / "work"), "keys": ["seed"], "items": [{"trial": "T-1", "commit": sha, "config": CONFIG, "overrides": []}]}, rread.COMPOSE_TIMEOUT_S)  # fmt: skip
+    child = rread.Child({"op": "compose", "repo": str(repo), "work": str(tmp_path / "work"), "keys": ["seed"], "items": [{"trial": "T-1", "commit": sha, "config": CONFIG, "overrides": []}]}, rread.COMPOSE_BASE_S)  # fmt: skip
     child.wait()
     assert (
-        time.monotonic() - started < rread.COMPOSE_TIMEOUT_S + 5
-    )  # the bound on the lab's lock; an honest composition takes about 1 s
+        time.monotonic() - started < rread.COMPOSE_BASE_S + 5
+    )  # the bound on the lab's lock for one item
     assert child.timed_out or child.lines
+
+
+@pytest.mark.parametrize("where", ["primary", "override"])
+def test_compose_never_imports_a_module_a_structured_or_pkg_search_path_names(
+    tmp_path, monkeypatch, where
+):
+    """``structured://<module>`` and ``pkg://<module>`` import the module when Hydra makes the source; the lab's ``hydra.searchpath=[]``
+    goes first, so neither the primary file's nor a later override's search path is used. ``this`` prints to standard output on import."""
+    repo, (a, _) = conf_repo(tmp_path)
+    paths = "[structured://this,pkg://this]"
+    sha = (
+        commit_files(
+            repo,
+            {
+                CONFIG: f"hydra:\n  searchpath: {paths}\ndefaults:\n  - optim: adamw\n  - _self_\nseed: 0\n"
+            },
+        )
+        if where == "primary"
+        else a
+    )
+    overrides = [f"hydra.searchpath={paths}"] if where == "override" else []
+    child = run_compose(monkeypatch, repo, [("T-1", sha, overrides)])
+    assert b"Beautiful is better" not in child.buffer
+    assert "values" in child.lines[0]  # composed, from the staged folder alone
+
+
+def test_compose_answers_for_every_trial_of_a_large_report_before_its_deadline(
+    tmp_path, monkeypatch
+):
+    """A report may hold many trials, each at its own commit; about 0.13 s each was measured on two cores (D-211 re-review). The
+    deadline must grow with the number of items, or the last trials of an honest report always get ``config_unread``."""
+    repo, _ = conf_repo(tmp_path)
+    shas = [commit_files(repo, {"conf/optim/adamw.yaml": f"lr: 0.001\nweight_decay: {i}.0\n"}) for i in range(100)]  # fmt: skip
+    child = run_compose(monkeypatch, repo, [(f"T-{i}", s, []) for i, s in enumerate(shas)])  # fmt: skip
+    assert [line["values"]["optim.weight_decay"] for line in child.lines] == [
+        float(i) for i in range(100)
+    ]
