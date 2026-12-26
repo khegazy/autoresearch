@@ -253,11 +253,7 @@ def pings():
 def monitored(tmp_path, fetch):
     lab = make_submission(tmp_path, fetch=fetch)
     paused = []
-    # each call is 61 s after the last, so identical policy refusals are all counted (D-198)
-    ticks = iter(range(0, 10**6, 61))
-    monitor = RefusalMonitor(
-        pings(), lab.sub.events, paused.append, lambda: next(ticks)
-    )
+    monitor = RefusalMonitor(pings(), lab.sub.events, paused.append)
     lab.sessions = Sessions()
     lab.parts = _lab_tools(lab.sessions, lab.sub, asyncio.Lock(), 1, on_refusal=monitor)
     submit = {"template": "poisson", "seeds": [0], "approach": "A-001"}

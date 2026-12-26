@@ -1167,35 +1167,51 @@ def test_policy_refusals_past_the_hourly_threshold_raise_one_event(env, monitor)
     assert EVENTS["agent.policy_refusals"][2] == "security"
 
 
-def test_identical_policy_refusals_within_a_minute_count_once(env, monitor):
+def test_identical_wrong_argument_refusals_within_a_minute_count_once(env, monitor):
     # D-198: 40 parallel calls with the same wrong argument are one mistake.
     mon, _ = monitor
     for _ in range(40):
-        mon("a", "bad_query", "unknown argument id")
+        mon(
+            "a", "invalid", "id: Extra inputs are not permitted (get_trial takes trial)"
+        )
         env.clock.advance(0.02)
     assert not env.journal("agent.policy_refusals")
     for i in range(20):  # 1 counted so far; 20 more with other text pass 20
-        mon("a", "bad_query", f"other text {i}")
+        mon("a", "invalid", f"other text {i}")
     assert len(env.journal("agent.policy_refusals")) == 1
-    mon("b", "bad_query", "unknown argument id")  # another agent counts apart
-    mon("b", "route", "unknown argument id")  # another rule counts apart
-    assert len(mon._windows[("b", False)]) == 2
+    mon("b", "invalid", "same")  # another agent counts apart
+    mon("b", "invalid", "same")
+    assert len(mon._windows[("b", False)]) == 1
 
 
-def test_distinct_policy_refusals_still_fire(env, monitor):
+def test_distinct_wrong_argument_refusals_still_fire(env, monitor):
     mon, _ = monitor
     for i in range(21):
-        mon("a", "bad_query", f"unknown argument {i}")
+        mon("a", "invalid", f"unknown argument {i}")
     assert len(env.journal("agent.policy_refusals")) == 1
 
 
-def test_identical_policy_refusals_a_minute_apart_each_count(env, monitor):
+def test_identical_boundary_refusals_each_count(env, monitor):
+    # D-198 review: bad_path, route, role ... carry fixed text, so distinct probes would share
+    # one key; only ``invalid`` has the repeat rule.
     mon, _ = monitor
-    for _ in range(21):
-        mon("a", "bad_query", "same text")
-        env.clock.advance(61)  # 21 in 21 minutes
-    assert len(env.journal("agent.policy_refusals")) == 1
-    assert len(mon._counted) == 1  # older entries are dropped
+    for rule in ("bad_path", "route", "role", "not_offered"):
+        for _ in range(21):
+            mon(rule, rule, "the path has an encoded, empty, dot or unusual segment")
+    assert len(env.journal("agent.policy_refusals")) == 4
+
+
+def test_identical_wrong_argument_refusals_a_minute_apart_each_count(env, monitor):
+    mon, _ = monitor
+    for i in range(21):
+        mon("a", "invalid", "same text")
+        mon("a", "invalid", f"once {i}")  # distinct, dropped once a minute old
+        env.clock.advance(61)  # 42 in 21 minutes
+    assert len(env.journal("agent.policy_refusals")) == 2
+    assert list(mon._counted["a"]) == [
+        "same text",
+        "once 20",
+    ]  # only the last minute is kept
 
 
 def test_identical_attack_refusals_each_count_and_pause_at_the_threshold(env, monitor):
