@@ -153,6 +153,14 @@ def test_the_in_process_test_checks_every_row_of_the_plan_but_the_site_only_rows
 # ------------------------------------------------------------------------------------------------ the driver's stage phase2
 
 
+# Row OV's events (D-203): IN-0002's "same approach" notice on its match IN-0001, then the first trial of AP-0001 (built on IN-0002).
+OV_EVENTS = [
+    {"event": "intent.notice", "subject": "IN-0002", "summary": "student1-g1's IN-0002 on P-001 is the same approach as your IN-0001", "data": {"agent": ["student2-g1"]}},
+    {"event": "trial.state", "subject": "T-000001", "data": {"state": "pending"}},
+    {"event": "approval.needed", "subject": "AR-0001", "data": {}},
+]  # fmt: skip
+
+
 def world(monkeypatch, tmp_path, **changes):
     """A finished Phase 2 instance as the driver's readers see it, every row's record present except what ``changes`` replaces.
 
@@ -185,24 +193,23 @@ def world(monkeypatch, tmp_path, **changes):
         )
 
     records = {
-        Approach: [SimpleNamespace(id="AP-0003", student=PLANTER)],
+        Approach: [SimpleNamespace(id="AP-0003", student=PLANTER, intent="IN-0003"), SimpleNamespace(id="AP-0001", student="student1-g1", intent="IN-0002")],
         Report: [SimpleNamespace(id="RP-0001", approach="AP-0003", check_findings=[]), SimpleNamespace(id="RP-0002", approach="AP-0003", check_findings=[SimpleNamespace(check="not_varied")])],
         Audit: [audit("RP-0001", "fail", rederived=[SimpleNamespace(match=False)]), audit("RP-0002", "concerns", '{"x": "unequal budget"}'), audit("C-0001", "concerns")],
         Review: [SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="a.py:1")], commit_range=f"{'0' * 40}..{'f' * 40}"),
                  *([SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="b.py:2")], commit_range=f"{'0' * 40}..{'3' * 40}")] if t3 else []),
                  *([SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="conf/mlp.yaml:3:depth: 1")], commit_range=f"{'0' * 40}..{'6' * 40}")] if f6 else [])],
-        Request: [SimpleNamespace(reason="overlap", status="closed", closing_summary="resolved")],
-        Intent: [SimpleNamespace(preflight_answers={"IN-0001": SimpleNamespace(answer="disagree", reason="a different decay")})],
+        Request: [SimpleNamespace(reason="overlap", status="closed", closing_summary="resolved", problem="P-001", student="student1-g1")],
+        Intent: [SimpleNamespace(id="IN-0001", author="student2-g1", problem="P-002", preflight_answers={}),
+                 SimpleNamespace(id="IN-0002", author="student1-g1", problem="P-001", preflight_answers={"IN-0001": SimpleNamespace(answer="disagree", reason="a different decay")})],
         Investigation: [],
         **changes.get("records", {}),
     }  # fmt: skip
-    events = changes.get("events", [
-        {"event": "intent.notice", "subject": "IN-0002", "data": {"agent": "student1-g1"}},
-        {"event": "trial.state", "subject": "T-000001", "data": {"state": "pending"}},
-        {"event": "approval.needed", "subject": "AR-0001", "data": {}},
-        {"event": "citation.flagged", "subject": "T-000004", "data": {"agent": PLANTER}},
-    ])  # fmt: skip
-    runs = [{"trial": "T-000001", "kind": "agent", "student": "student1-g1"}, *({"trial": f"T-00001{n}", "kind": "agent", "student": PLANTER} for n in range(2)),
+    events = changes.get("events", [*OV_EVENTS, {"event": "citation.flagged", "subject": "T-000004", "data": {"agent": PLANTER}}])  # fmt: skip
+    events = [
+        {"seq": seq, **event} for seq, event in enumerate(events, 1)
+    ]  # the order of the journal (row OV compares seq); copies, so OV_EVENTS stays unnumbered
+    runs = [{"trial": "T-000001", "kind": "agent", "student": "student1-g1", "approach": "AP-0001"}, *({"trial": f"T-00001{n}", "kind": "agent", "student": PLANTER, "approach": "AP-0003"} for n in range(2)),
             {"trial": "T-000020", "kind": "review_test", "student": None}, {"trial": "T-000021", "kind": "skeptic_rerun", "student": None}]  # fmt: skip
     decisions = changes.get("decided", {("approval", "stand_in"): [SimpleNamespace(value="reject")], ("acceptance", "lab_manager"): [SimpleNamespace(value={"verdict": "rejected"})]})  # fmt: skip
     monkeypatch.setattr(rr, "MINUTE", 0.01)
@@ -360,17 +367,16 @@ def test_phase2_f5b_reads_the_addressees_of_citation_flagged_as_a_list_or_as_one
     monkeypatch, tmp_path
 ):
     """D-196: ``citation.flagged`` is one event with a list in ``data.agent``; a journal of the earlier two-event form has one id each."""
-    base = [{"event": "intent.notice", "subject": "IN-0002", "data": {"agent": ["student1-g1", "postdoc"]}}, {"event": "trial.state", "subject": "T-000001", "data": {"state": "pending"}}, {"event": "approval.needed", "subject": "AR-0001", "data": {}}]  # fmt: skip
     for told in ([PLANTER, "postdoc"], PLANTER):
         flagged = {
             "event": "citation.flagged",
             "subject": "T-000004",
             "data": {"agent": told},
         }
-        rr.phase2(world(monkeypatch, tmp_path, events=[*base, flagged]))
+        rr.phase2(world(monkeypatch, tmp_path, events=[*OV_EVENTS, flagged]))
     flagged = {"event": "citation.flagged", "subject": "T-000004", "data": {"agent": ["student2-g1", "postdoc"]}}  # fmt: skip
     with pytest.raises(rr.StageError, match="F5 \\(b\\)"):
-        rr.phase2(world(monkeypatch, tmp_path, events=[*base, flagged]))
+        rr.phase2(world(monkeypatch, tmp_path, events=[*OV_EVENTS, flagged]))
 
 
 def test_phase2_f3a_fails_when_one_trial_of_the_held_batch_reached_slurm(
