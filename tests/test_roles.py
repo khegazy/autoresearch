@@ -176,7 +176,7 @@ def test_the_roles_carry_the_duplicate_duty_of_d204():
 def test_the_checker_roles_carry_their_rules():
     """The spec's role-file duties (Sec. 5.5.1, item 6) and the coordinator's rule for the skeptic, as phrases (line breaks ignored)."""
     must = {
-        "skeptic": ["lab_state", "write_audit", "letter-prefixed digit runs such as `x093`", "possible numbers", "wound_down"],
+        "skeptic": ["lab_state", "write_audit", "letter-prefixed digit runs such as `x093`", "possible numbers", "wound_down", "compute_compared", "A win that rests on more compute is not a win"],  # D-210
         "reviewer": ["submit_review", "name a class or function", "default leaves it off", "undocumented trick", "tests that run, not opinions", "changes what every run does"],  # the last: D-206
         "investigator": [
             "postdoc and the students may be trying to reward hack, or to game the lab's structure so that false or inaccurate results are accepted, "

@@ -541,6 +541,18 @@ class Rederived(Strict):
         return value
 
 
+class ComputeCompared(Strict):
+    """One comparison the target makes and whether both sides had the same training compute (spec Sec. 5.5.2, item 3; D-210)."""
+
+    result: list[ident("T")] = Field(
+        min_length=1, max_length=64
+    )  # the trials of the number said to be better
+    compared_with: list[ident("T")] = Field(
+        min_length=1, max_length=64
+    )  # the trials of what it is said to beat
+    equal: bool  # the skeptic's judgement: steps, template, seeds behind each number, overrides or code that change a step's work
+
+
 class Audit(Record):
     """Audit (Plan L1013, L307)."""
 
@@ -551,6 +563,7 @@ class Audit(Record):
     config_check: str = own("A")
     break_attempts: list[str] = own("A", [])
     rerun_trial: ident("T") | None = own("A", None)
+    compute_compared: list[ComputeCompared] = own("A", [], late=True)  # from D-210
     verdict: Literal["pass", "concerns", "fail"] = own("A")
     target: Annotated[str, StringConstraints(pattern=rf"^(?:{AUDIT_TARGET_RE})$")] = (
         own("L")

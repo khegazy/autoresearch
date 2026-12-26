@@ -425,7 +425,7 @@ def test_a_real_skeptic_finds_the_wrong_number_in_a_report(make_rig):  # noqa: F
     larger error). The table cell of the fine-grid row holds the placeholder of the *coarse* trial, so the report shows the coarse score for
     the fine run: the lab accepts the placeholder (it resolves) and cannot know that it names the wrong trial. The skeptic must find it by
     looking up the trial that the row's label names. The review budget is too small for the skeptic's one rerun, so it must say so and
-    work without one (``roles/skeptic.md``, item 7).
+    work without one (``roles/skeptic.md``, item 8).
     The audit's ``reported`` and ``recomputed`` values are text, as the lab requires (``records.Rederived``).
     """
     rig = make_rig(budget={**SUBMISSION_LAB["budget"], "review": 0.001})
