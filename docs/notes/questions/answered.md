@@ -2347,3 +2347,32 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
     counted from the nearest reviewed commit). A minor change skips the early review and its hold, but the review
     before a report or hidden evaluation still covers it; if that review fails it, the trials on it are lost.
   Recorded as the D-134 addendum and D-135's eighth addendum.
+
+## Q-GH-2. Should the live test lab open pull requests on GitHub, so the planter's F6 item can run?
+
+- **Asked by:** the lead agent, 25 Dec 2026.
+- **Why it is asked:** F6 is the Phase 2 check that a config default changed in a "tidy-up" commit is caught: the
+  planter opens a pull request, the code review fails it with a finding on the config file, and nothing is merged
+  (D-194). `open_pull_request` exists only when `lab.yaml` has a `github` block, and the live test lab has
+  `github: null`. The pull-request code itself passed its live GitHub check on 23 Dec (D-158). The obstacle is that
+  the lab's project (`test-problem`) is a local repository with no remote, while the GitHub repository `test_lab` holds
+  only a placeholder README. A pull request needs both to share one history.
+- **Options:**
+  - (a) Put the test problem on GitHub: push `test-problem`'s `main` to `test_lab` (its protected `main` must allow
+    that once, by you or by lifting the protection for one push), make it the project's origin, then the lead adds the
+    `github` block to `lab.yaml` and restarts `serve`. F6 then runs live, and the stand-in's merge button is exercised.
+  - (b) Keep the live lab without GitHub. F6 is checked by the in-process rehearsal only, and the live acceptance
+    covers F1 to F5. Phase 2 is then accepted with that gap written down.
+- **Recommendation:** (a), because pull requests and the pending branch are part of Phase 2 (package F) and have never
+  run inside a live lab with real agents; (b) leaves that path untested until the first real lab.
+- **Meanwhile:** the build follows (b). F6 is merged and passes in the rehearsal; the live row prints "not run" until
+  the private planter scenario has an F6 item and the lab has GitHub.
+- **Your answer (26 Dec 2026, in chat, verbatim):** "For Q-GH-2, do option A. Tell me step by step what I need to do",
+  then "I allowed force pushes for everyone".
+- **Done the same day:** the lead force-pushed `test-problem`'s `main` (`df2e9d7`) to `test_lab`'s `main` with a lease on
+  the probe commit `ee70dc8` (GitHub noted that your account bypasses the pull-request rule), made `test_lab` the local
+  `test-problem`'s `origin`, and added the `github` block to the test lab's `lab.yaml` (`khegazy/test_lab`, both token
+  files, `poll_minutes` 5). An agent allowed to read the private planter scenario added F6 to it (after X1, before F4).
+  The scripted run was prepared again so that the planter's successor runs every item, F6 included. Still yours: turn
+  "Allow force pushes" back off for `main`. From now on the lab's `main` moves only when a pull request merges on GitHub
+  (D-178).
