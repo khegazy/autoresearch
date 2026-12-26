@@ -49,7 +49,7 @@ from autoresearch.flow_tools import (
 )
 from autoresearch.git_fetch import STUDENT_REF, FetchRefused, check_tree, lab_git
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.pings import HIDDEN_ID, emit
+from autoresearch.pings import HIDDEN_ID, addressed_to, emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     BUDGET_NEEDED,
@@ -1554,7 +1554,7 @@ class Checkers:
         marks = {
             d.kind for d in read_decisions(sub.decisions.path) if d.target == review_id
         }
-        told = {e["data"].get("agent") for e in read_jsonl(sub.events.path) if e["event"] == "review.voided" and e["subject"] == review_id}  # fmt: skip
+        told = {who for e in read_jsonl(sub.events.path) if e["event"] == "review.voided" and e["subject"] == review_id for who in addressed_to(e["data"])}  # fmt: skip  # a list, or one agent in a journal of the two-event form (D-196)
         agents = list(dict.fromkeys([assignment.detail["author"], "postdoc"]))
         if record.voided and "review_voided" in marks and set(agents) <= told:
             raise ValueError(f"{review_id} is voided already")
@@ -1572,8 +1572,10 @@ class Checkers:
         reason = record.voided.reason
         if "review_voided" not in marks:
             append_decision(sub.decisions, kind="review_voided", by="owner", target=review_id, reason=reason)  # fmt: skip
-        for agent in (a for a in agents if a not in told):
-            emit(sub.events, "review.voided", review_id, f"the owner voided review {review_id}: the lab failed it, not the code, and it no longer blocks {assignment.detail['approach']}. Reason: {reason}", data={"agent": agent, "approach": assignment.detail["approach"], "reason": reason})  # fmt: skip
+        if missing := [
+            a for a in agents if a not in told
+        ]:  # a retry after a crash tells only those not told yet
+            emit(sub.events, "review.voided", review_id, f"the owner voided review {review_id}: the lab failed it, not the code, and it no longer blocks {assignment.detail['approach']}. Reason: {reason}", data={"agent": missing, "approach": assignment.detail["approach"], "reason": reason})  # fmt: skip
         return f"{review_id} is voided; the author {assignment.detail['author']} and the postdoc are told"
 
     def finish(self, agent: Agent) -> Future[None]:

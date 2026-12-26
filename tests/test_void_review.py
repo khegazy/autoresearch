@@ -14,6 +14,7 @@ from autoresearch import lab_manager
 from autoresearch.control import Control, UsageConfig
 from autoresearch.git_fetch import record_student_commits
 from autoresearch.lab_view import ADDRESSED
+from autoresearch.pings import emit
 from autoresearch.records import Approach, Review, find_record, read_decisions
 
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
@@ -69,9 +70,9 @@ def test_the_command_refuses_an_unknown_an_unsubmitted_a_passed_and_a_voided_rev
     assert void("RV-002")["ok"]
     again = void("RV-002")
     assert not again["ok"] and "voided already" in again["reason"], again
-    assert (
-        len([e for e in rv.events("review.voided")]) == 2
-    )  # told once: the author and the postdoc
+    assert [e["data"]["agent"] for e in rv.events("review.voided")] == [
+        ["student1-g1", "postdoc"]
+    ]  # told once, in one event (D-196)
 
 
 def test_a_review_the_lab_ended_as_not_finished_is_not_a_failed_review_and_has_nothing_to_void(
@@ -183,34 +184,40 @@ def test_a_void_that_crashed_after_the_record_is_finished_by_a_retry_and_a_finis
     assert "RV-001" in rv.checkers.void_review("RV-001", "a retry's reason is not used")
     assert read_decisions(rv.sub.decisions.path)[-1].kind == "review_voided"
     told = rv.events("review.voided")
-    assert [e["data"]["agent"] for e in told] == ["student1-g1", "postdoc"] and all(e["data"]["reason"] == REASON for e in told)  # fmt: skip
+    assert [e["data"]["agent"] for e in told] == [["student1-g1", "postdoc"]] and all(e["data"]["reason"] == REASON for e in told)  # fmt: skip
     with pytest.raises(ValueError, match="voided already"):
         rv.checkers.void_review("RV-001", REASON)
-    assert len(rv.events("review.voided")) == 2 and sum(d.kind == "review_voided" for d in read_decisions(rv.sub.decisions.path)) == 1  # fmt: skip
+    assert len(rv.events("review.voided")) == 1 and sum(d.kind == "review_voided" for d in read_decisions(rv.sub.decisions.path)) == 1  # fmt: skip
 
 
-def test_a_void_that_crashed_between_its_two_events_tells_only_who_was_not_told(
+def test_a_void_that_crashed_before_its_event_tells_both_in_one_event_on_a_retry(
     rv, monkeypatch
 ):
     rv.nominate(rv.head)
     rv.review("fail")
-    real, calls = checkers_module.emit, []
-
-    def flaky(*args, **kwargs):
-        calls.append(args[1])
-        if len(calls) == 2:
-            raise OSError("disk")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(checkers_module, "emit", flaky)
+    real = checkers_module.emit
+    monkeypatch.setattr(
+        checkers_module, "emit", lambda *a, **k: (_ for _ in ()).throw(OSError("disk"))
+    )
     with pytest.raises(OSError):
         rv.checkers.void_review("RV-001", REASON)
     monkeypatch.setattr(checkers_module, "emit", real)
     rv.checkers.void_review("RV-001", REASON)
-    assert [e["data"]["agent"] for e in rv.events("review.voided")] == [
-        "student1-g1",
-        "postdoc",
-    ]
+    assert [e["data"]["agent"] for e in rv.events("review.voided")] == [["student1-g1", "postdoc"]]  # fmt: skip
+
+
+def test_a_journal_of_the_two_event_form_is_read_as_told_and_a_half_told_void_tells_the_rest(
+    rv,
+):
+    """D-196: before, ``review.voided`` was one event for each addressee; such a journal must still count as told."""
+    rv.nominate(rv.head)
+    rv.review("fail")
+    kept = {"approach": "A-001", "reason": REASON}
+    emit(rv.sub.events, "review.voided", "RV-001", "old form", data={"agent": "student1-g1", **kept})  # fmt: skip
+    rv.checkers.void_review("RV-001", REASON)
+    assert [e["data"]["agent"] for e in rv.events("review.voided")] == ["student1-g1", ["postdoc"]]  # fmt: skip
+    with pytest.raises(ValueError, match="voided already"):
+        rv.checkers.void_review("RV-001", REASON)
 
 
 def test_a_lab_without_code_review_and_a_lab_that_is_not_running_refuse_the_command(
@@ -499,6 +506,6 @@ def test_the_record_stays_as_written_with_the_owners_mark_the_decision_is_logged
     entry = read_decisions(rv.sub.decisions.path)[-1]
     assert (entry.kind, entry.by, entry.target, entry.reason) == ("review_voided", "owner", "RV-001", REASON)  # fmt: skip
     told = rv.events("review.voided")
-    assert [e["data"]["agent"] for e in told] == ["student1-g1", "postdoc"]
+    assert [e["data"]["agent"] for e in told] == [["student1-g1", "postdoc"]]
     assert all(e["subject"] == "RV-001" and "voided" in e["summary"] and e["data"]["approach"] == "A-001" and e["data"]["reason"] == REASON for e in told)  # fmt: skip
     assert "no longer blocks A-001" in told[0]["summary"] and REASON[:20] in told[0]["summary"] and "review.voided" in ADDRESSED  # the hook delivers it, and it wakes its addressee  # fmt: skip

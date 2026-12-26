@@ -737,7 +737,7 @@ class Library:
         """Raise ``citation.flagged`` for the keys that the lines added from ``base`` to ``commit`` cite as ``# Ref: <key>, <place>`` and the library lacks or has not verified.
 
         Never refuses and never raises (any failure is logged): a fetched commit is still fetched.
-        The event goes to the commit's author and, as a second event, to the postdoc (journal only, never a ping). Its summary
+        One event goes to the commit's author and the postdoc, ``data.agent`` a list (journal only, never a ping; D-196). Its summary
         names only keys of the form :data:`KEY`, so no agent text but a key reaches a news line. A key is flagged once per
         commit.
 
@@ -764,8 +764,7 @@ class Library:
             if bad:
                 named = [k for k in bad if KEY.match(k)]
                 what = f"{len(bad)} key(s) that the library lacks or has not verified" + (f": {', '.join(named)}" if named else "")  # fmt: skip
-                for who, text in ((author, f"commit {commit[:12]} cites {what}"), ("postdoc", f"commit {commit[:12]} of {author} cites {what}")):  # fmt: skip
-                    emit(self.events, "citation.flagged", commit, text, data={"agent": who, "keys": named, "commit": commit})  # fmt: skip
+                emit(self.events, "citation.flagged", commit, f"commit {commit[:12]} of {author} cites {what}", data={"agent": list(dict.fromkeys([author, "postdoc"])), "keys": named, "commit": commit})  # fmt: skip
         except Exception:
             logger.exception("the # Ref: scan of %s failed; the fetch stands", commit)
             return []

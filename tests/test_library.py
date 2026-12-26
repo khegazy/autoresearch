@@ -783,7 +783,7 @@ def test_the_ref_scan_flags_an_unverifiable_citation_and_still_fetches(tmp_path)
     )  # gate 3 imports the commit; the scan then runs
     assert submit(lab)["trials"]  # the fetch is not refused, the trial is made
     news = flags(lab)
-    assert [e["data"]["agent"] for e in news] == ["student1-g1", "postdoc"]
+    assert [e["data"]["agent"] for e in news] == [["student1-g1", "postdoc"]]
     assert all(
         e["subject"] == head
         and e["data"]["keys"] == ["ghost2020", unverified, "Kingma"]
@@ -792,7 +792,7 @@ def test_the_ref_scan_flags_an_unverifiable_citation_and_still_fetches(tmp_path)
     assert (
         good not in news[0]["summary"]
         and "ghost2020" in news[0]["summary"]
-        and "student1-g1" in news[1]["summary"]
+        and "student1-g1" in news[0]["summary"]
     )
     assert lab.refusals == []
 
@@ -814,7 +814,7 @@ def test_the_scan_counts_only_added_lines_flags_a_commit_once_and_leaves_clean_c
     assert (
         lab.lib.flag_citations(repo, "refs/heads/main", new, "student1-g1") == []
     )  # once per commit and key
-    assert len(flags(lab)) == 2
+    assert len(flags(lab)) == 1  # one event, to the author and the postdoc (D-196)
 
 
 def test_the_scan_survives_a_file_that_is_not_utf8_and_a_missing_base(tmp_path):

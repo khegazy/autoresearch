@@ -37,6 +37,7 @@ from autoresearch.pings import (
     HIDDEN_ID,
     REPLY_CHARS,
     Event,
+    addressed_to,
     emit,
     event_class,
 )
@@ -114,7 +115,7 @@ ADDRESSED = frozenset(
         "pr.conflict",
         "capability.rejected",
     }
-)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
+)  # with ``data.agent`` (an id, or a list of ids: ``addressed_to``); ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
 
 def has_work(share: dict[str, Any]) -> bool:
@@ -254,11 +255,8 @@ class LabView:
             # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
             # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.
             stuck = event.event in ("agent.no_progress", "agent.idle") and role_of(agent_id) == "postdoc" and str(event.data.get("agent")).startswith("student")  # fmt: skip
-            to = event.data.get(
-                "agent"
-            )  # one agent, or a list of them (``Checkers.store`` tells the author, the requester and the postdoc of a submission with one event)
             if event_class(event) == "hidden" or event.data.get("skip") == agent_id or not (
-                news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and agent_id in ([to] if isinstance(to, str) else to or ()))
+                news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and agent_id in addressed_to(event.data))
             ):  # fmt: skip
                 continue
             if event.seq <= after:

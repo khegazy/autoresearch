@@ -78,6 +78,9 @@ from autoresearch.trial import _IMAGE, podman_env, utc_now, write_durable
 logger = logging.getLogger(__name__)
 
 MIRROR_MOUNT = "/lab/mirror.git"  # where agents see the mirror (spec Section 1.3)
+NOTEBOOK_MOUNT = (
+    "/lab/notebook"  # where agents and the stand-in see the notebook, read-only (D-196)
+)
 # Spec Section 9, step 12 (Plan L787): postdoc, reviewers, skeptics and investigators, students.
 ADMISSION_RANK = {
     "postdoc": 0,
@@ -1109,7 +1112,7 @@ class Sessions:
                     mode=0o700, exist_ok=True
                 )  # the console and relay sockets are made here
                 (work / "inbox").mkdir(mode=0o700, exist_ok=True)
-                mounts = {"/lab/notebook": self.mounts["/lab/notebook"], "/run/lab/standin": self.sockets / "standin", "/lab/inbox": work / "inbox"}  # fmt: skip
+                mounts = {NOTEBOOK_MOUNT: self.mounts[NOTEBOOK_MOUNT], "/run/lab/standin": self.sockets / "standin", "/lab/inbox": work / "inbox"}  # fmt: skip
                 # root: the lab's private repository, the parent of ``state`` (``<private>/state``); the file is ``<private>/secrets/standin_console_password`` (``console.draw_standin_password``)
                 secret = {"STANDIN_CONSOLE_PASSWORD": check_private(self.standin_password, root=self.state.parent).read_text().strip()}  # fmt: skip
             else:

@@ -18,7 +18,7 @@ from autoresearch.records import (
     read_state_json,
 )
 from autoresearch.submission import SubmitTrial
-from autoresearch.trial_tools import STDERR_BYTES, round_to
+from autoresearch.trial_tools import STDERR_BYTES, TrialTools, round_to
 
 from helpers import (
     BIG_BUDGET,
@@ -230,6 +230,9 @@ def test_scores_are_rounded_ties_share_a_rank_and_no_ranking_key_is_returned(tmp
     ]
     assert [rows[c]["full_rounded"] for c in rows] == [0.1, 0.1, 0.15, None]
     assert rows["C-P-001-02"]["full_score"] == pytest.approx(math.exp(0.15))
+    assert (
+        "holds no more precision" in TrialTools.leaderboard.__doc__.split("\n")[0]
+    )  # the description agents see (a skeptic read ``full_score`` as unrounded)
     assert [r["rank"] for r in got] == [1, 1, 3, 4]
     assert rows["C-P-001-04"]["status"] == "under_evaluation"
     assert "ranking" not in json.dumps(got) and "nominated_at" not in json.dumps(got)
