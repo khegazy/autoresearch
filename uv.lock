@@ -50,6 +50,7 @@ source = { editable = "." }
 dependencies = [
     { name = "defusedxml" },
     { name = "httpx" },
+    { name = "hydra-core" },
     { name = "markdown-it-py" },
     { name = "numpy" },
     { name = "pybtex" },
@@ -69,7 +70,6 @@ docs = [
     { name = "quartodoc" },
 ]
 examples = [
-    { name = "hydra-core" },
     { name = "torch" },
 ]
 
@@ -87,7 +87,7 @@ requires-dist = [
     { name = "defusedxml", specifier = ">=0.7" },
     { name = "griffe", marker = "extra == 'docs'", specifier = "<2" },
     { name = "httpx", specifier = ">=0.28" },
-    { name = "hydra-core", marker = "extra == 'examples'", specifier = ">=1.3" },
+    { name = "hydra-core", specifier = ">=1.3" },
     { name = "markdown-it-py", specifier = ">=3" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pybtex", specifier = ">=0.24" },

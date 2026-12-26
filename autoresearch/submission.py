@@ -171,7 +171,13 @@ class Keys(BaseModel):
 
 
 class Template(Keys):
-    """``templates.<name>`` of ``lab.yaml`` (Sec. 2.3)."""
+    """``templates.<name>`` of ``lab.yaml`` (Sec. 2.3).
+
+    ``config`` (optional) is the path, in the project, of the primary Hydra file (for example ``poisson1d/conf/config.yaml``). Set it
+    only for a template whose configuration is YAML alone: the config check then composes that file at a trial's commit to know a key
+    that no override sets (D-211). A configuration built in Python (``ConfigStore``) cannot be composed, so leave it ``null``. Only
+    ``.yaml`` is allowed: Hydra 1.3 looks for ``name.yaml`` and reads ``.yml`` only in its 1.1 compatibility mode.
+    """
 
     entry: list[str]
     image: str
@@ -185,6 +191,21 @@ class Template(Keys):
     walltime_margin: float = Field(0.5, ge=0)
     outputs: dict[str, Any]
     data: list[AbsPath] = []
+    config: str | None = None
+
+    @field_validator("config")
+    @classmethod
+    def config_stays_in_the_project(cls, config: str | None) -> str | None:
+        """Refuse a ``config`` that is not a relative ``.yaml`` path of plain characters below the project (the style of the ``workdir`` check, :func:`autoresearch.trial.write_inputs`)."""
+        if config is not None and (
+            not re.fullmatch(r"[A-Za-z0-9._/-]+\.yaml", config)
+            or config.startswith("/")
+            or ".." in config.split("/")
+        ):
+            raise ValueError(
+                f"config must be a relative .yaml path below the project, got {config!r}"
+            )
+        return config
 
     @field_validator("outputs")
     @classmethod

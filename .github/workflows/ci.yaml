@@ -41,13 +41,11 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Install
         run: uv sync --locked --python ${{ matrix.python-version }}
-      # The example problem's tests need torch and hydra. CPU torch keeps the download
-      # small; without them the example's tests skip. The lock file pins the CUDA build
-      # that HPC users get from `uv sync --extra examples`.
-      - name: Install CPU torch and hydra for the example problem
-        run: |
-          uv pip install --index-url https://download.pytorch.org/whl/cpu torch
-          uv pip install hydra-core
+      # The example problem's tests need torch (hydra-core is a core dependency since D-211).
+      # CPU torch keeps the download small; without it the example's tests skip. The lock
+      # file pins the CUDA build that HPC users get from `uv sync --extra examples`.
+      - name: Install CPU torch for the example problem
+        run: uv pip install --index-url https://download.pytorch.org/whl/cpu torch
       - name: Run tests
         # Each failing test is also written as an error annotation with the end of its
         # traceback (`::error::`, GitHub Docs, "Workflow commands for GitHub Actions"), shown

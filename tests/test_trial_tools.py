@@ -374,6 +374,7 @@ def test_read_rules_shows_the_rule_the_settings_and_the_callers_budgets_never_th
             "max_steps": template.max_steps,
             "seconds_per_step": template.seconds_per_step,
             "data": [str(d) for d in template.data],
+            "config": template.config,
         }
     }  # the names a student writes in an approach note (live run, 17 Dec 2026)
     assert lab.call(PEER, "read_rules")["budgets"]["allocations"] == {}
