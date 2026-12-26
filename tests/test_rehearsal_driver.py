@@ -3791,6 +3791,51 @@ def test_live_check_prints_its_rows_when_a_predecessors_folder_has_a_link(
     )  # the rows and checks still print
 
 
+def test_live_check_fails_when_the_hand_over_cannot_write_and_still_prints_its_rows(
+    live, capsys
+):
+    """D-197: a lock or go file that cannot be written leaves the successor waiting for ever, so it is a FAIL, with the error's kind and never its path."""
+    if os.geteuid() == 0:
+        pytest.skip("root can write a file of mode 0")
+    rig, ctx, slot = live.rig, live.ctx, rr.PLANTER_SLOT
+    old, new = f"{slot}-g1", f"{slot}-g2"
+    live.main("live-prepare")
+    rig.agent_record(old, state="replaced")
+    rig.agent_record(new)
+    rr.folder_of(ctx, new).mkdir(parents=True)
+    rr.tell(ctx, old, "go_OV", "go\n")
+    lock = ctx.root / "driver" / "hand_over.lock"
+    lock.touch(mode=0)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        live.main("live-check")
+    out = capsys.readouterr().out
+    assert (
+        "FAIL    hand over to the planter: PermissionError copying the go files" in out
+    )
+    assert str(lock) not in out and "F1 (a)" in out and "programs and agents" in out
+    lock.chmod(
+        0o600
+    )  # a lasting error is a FAIL at every heartbeat; mended, the next one passes
+    assert "hand over to the planter" not in look(live, capsys) and (rr.folder_of(ctx, new) / "go_OV").exists()  # fmt: skip
+
+
+def test_check_failed_skips_a_plain_file_among_the_agents_and_still_looks_at_a_link(
+    live,
+):
+    ctx = live.ctx
+    live.main("live-prepare")
+    (ctx.lab / "agents").mkdir(parents=True, exist_ok=True)
+    (ctx.lab / "agents" / "README").write_text("not an agent")
+    rr.check_failed(ctx)  # was: "symbolic link or not a folder"
+    elsewhere = live.rig.tmp / "elsewhere" / "home" / rr.FOLDER
+    elsewhere.mkdir(parents=True)
+    (elsewhere / rr.FAILED).write_text("a program stopped itself")
+    (ctx.lab / "agents" / "linked").symlink_to(elsewhere.parents[1], target_is_directory=True)  # fmt: skip
+    with pytest.raises(rr.StageError, match="a program stopped itself"):
+        rr.check_failed(ctx)
+
+
 def test_the_role_file_is_replaced_whole_and_a_tracked_one_is_an_action_for_the_lead(
     live, capsys
 ):

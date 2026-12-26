@@ -362,7 +362,14 @@ def check_failed(ctx: Ctx) -> None:
         counting the jobs.
     """
     records = agents(ctx)
-    for who in (*sorted(p.name for p in (ctx.lab / "agents").glob("*")), "standin"):
+    for who in (
+        *sorted(
+            p.name
+            for p in (ctx.lab / "agents").glob("*")
+            if stat.S_ISDIR(m := p.lstat().st_mode) or stat.S_ISLNK(m)
+        ),
+        "standin",
+    ):  # a plain file there is no agent; a link is not skipped (``lstat``), so it is looked at and a link in its place is refused
         if (text := agent_file(ctx, who, FAILED)) is None:
             continue
         if (
@@ -1782,21 +1789,20 @@ def live_check(ctx: Ctx) -> None:
     previous item's ``<item>-done`` step is in the planter's journal). Then every row of :func:`phase2_rows` is evaluated once and printed as
     PASS or PENDING, and each check of :func:`faults` as PASS or FAIL. Only a row's description, a rule name, an exception's type or the first line of a lab
     text is printed (:func:`scrub`: a line that names a hidden run is replaced by a pointer), never a record. A step that crashes is PENDING (a row, the release)
-    or FAIL (a check), by the exception's type.
+    or FAIL (a check), by the exception's type. An error of :func:`hand_over` is a FAIL too, whatever its kind (D-197).
 
     Raises
     ------
     StageError
-        If a check of :func:`faults` fails, after printing everything.
+        If a check of :func:`faults` fails or :func:`hand_over` failed, after printing everything.
     """
     bad = 0
     try:
         hand_over(ctx)
-    except OSError as error:
-        print(f"hand over to the planter: PENDING ({type(error).__name__} copying the go files)")
-    except StageError as error:  # a link or pipe in a predecessor's folder: a fault, and the rows are still printed
+    except (OSError, StageError) as error:  # a link or pipe in a predecessor's folder, or a lock or go file that cannot be written (no permission, a full disk): the successor would wait for its go file for ever, so a fault (D-197); the rows are still printed
         bad += 1
-        print(f"{'FAIL':8}hand over to the planter: {scrub(str(error), 'see the lab journal; the text names a hidden run')}")
+        text = str(error) if isinstance(error, StageError) else f"{type(error).__name__} copying the go files"  # an OSError's text holds a path: the kind only
+        print(f"{'FAIL':8}hand over to the planter: {scrub(text, 'see the lab journal; the text names a hidden run')}")
     items, folder = planter_items(ctx), folder_of(ctx, ctx.planter)
     print(f"lab.phase is {ctx.phase} (the acceptance run is at 2); the planter's slot is run by {ctx.planter}")
     for n, item in enumerate(items):
