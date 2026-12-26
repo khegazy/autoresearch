@@ -190,11 +190,11 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
 3. **If a match is the same approach as yours and still active,** its owner and you are both told. Do not start
    a trial before the postdoc has answered: call `request_postdoc` with reason `overlap`, and say whether you stay,
    change course or join.
-   Also read the `active` list of each entry in `other_problems`: it names the intents and approaches that other
-   students have active on that problem. If one of them is the same experiment as yours (the same change of the same
-   component), treat it as an overlap and call `request_postdoc` with reason `overlap` before your first trial. An
-   `addresses` answer alone is not an overlap. *Why:* the word match of the pre-flight can miss two descriptions of
-   the same experiment, and only you can tell whether they are the same.
+   Also read the `active` lists of the reply, the one for your own problem and the one in each entry of `other_problems`:
+   they name the intents and approaches that other students have active there. If one is the same experiment as yours (the
+   same change of the same component), treat it as an overlap and call `request_postdoc` with reason `overlap` before your
+   first trial. An `addresses` answer alone is not an overlap. *Why:* the word match of the pre-flight can miss two
+   descriptions of the same experiment, and only you can tell whether they are the same.
 4. **Acknowledge summaries.** A closing report that the professor approved and whose tags touch your problems
    or methods is a completion summary. Read it in the notebook (the refusal names its path; it may be a report of another problem) and call `acknowledge_summary` with `affects_me` or
    `no_effect`. The lab refuses your next `post_intent` while one is not acknowledged.

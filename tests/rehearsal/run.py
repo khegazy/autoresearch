@@ -1693,8 +1693,8 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
                 trials = {r["trial"] for r in runs(ctx, "agent") if r["approach"] in built}  # a trial of any other approach says nothing of this overlap
                 first = next((e for e in events(ctx, "trial.state") if e["subject"] in trials), None)
                 # a request names no intent (``links`` holds only the student's own requests, ``fields`` are free text), so it is tied by its student and problem: either
-                # student may open it on its own problem (the plant puts the two on two problems), and before the notice (``post_intent`` shows the match already)
-                if first and notice["seq"] < first["seq"] and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary and r.problem in (i.problem, intents[m].problem) and r.student in (i.author, intents[m].author) for r in notebook_records(ctx, Request)):
+                # student may open it on its own problem (the plant puts the two on two problems), and before the notice (but not before I: an older request is another matter) (``post_intent`` shows the match already)
+                if first and notice["seq"] < first["seq"] and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary and r.created_at >= i.created_at and r.problem in (i.problem, intents[m].problem) and r.student in (i.author, intents[m].author) for r in notebook_records(ctx, Request)):
                     return True
         return False
 

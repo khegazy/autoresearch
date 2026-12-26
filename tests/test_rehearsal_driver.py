@@ -2771,11 +2771,16 @@ ADDRESSES_NOTICE = "student2-g1 says IN-0012 addresses P-001"  # the summary of 
 
 
 def add_overlap(
-    notebook, problem="P-001", earlier="P-001", route="match", said="addresses"
+    notebook,
+    problem="P-001",
+    earlier="P-001",
+    route="match",
+    said="addresses",
+    asked="9999-01-01T00:00:00Z",
 ):
     """The records of one overlap: IN-0012 (student2-g1, on P-001, later) and IN-0011 (student1-g2, on ``earlier``), an approach on each, and the overlap request of student1-g2 on ``problem``, closed.
 
-    ``route="match"``: IN-0012 answered its match IN-0011 with a reason. ``route="addresses"``: IN-0012 answered ``said`` about problem ``earlier`` with a reason (D-204).
+    The request was made at ``asked``. ``route="match"``: IN-0012 answered its match IN-0011 with a reason. ``route="addresses"``: IN-0012 answered ``said`` about problem ``earlier`` with a reason (D-204).
     """
     answer = types.SimpleNamespace(answer=said, reason="a different decay")
     for intent, author, on, created, matched, problems in (
@@ -2799,7 +2804,7 @@ def add_overlap(
         closing_summary="merged",
         problem=problem,
         student="student1-g2",
-        created_at="9999-01-01T00:00:00Z",
+        created_at=asked,
     )
 
 
@@ -2901,6 +2906,17 @@ def test_ov_does_not_pass_on_an_addresses_answer_that_is_not_told_in_time_or_is_
 ):
     assert not ov_passes(
         live, monkeypatch, capsys, events, route="addresses", **overlap
+    )
+
+
+@pytest.mark.parametrize("route", ["match", "addresses"])
+def test_ov_does_not_pass_on_a_request_made_before_the_later_intent(
+    live, monkeypatch, capsys, route
+):
+    """D-204: a closed overlap request older than IN-0012 (made at 11:00) says nothing of this overlap."""
+    events = [("intent.notice", "IN-0012", OV_NOTICE if route == "match" else ADDRESSES_NOTICE, ADDRESSES_TO), ("trial.state", "T-000031", "")]  # fmt: skip
+    assert not ov_passes(
+        live, monkeypatch, capsys, events, route=route, asked="2026-12-26T10:30:00Z"
     )
 
 

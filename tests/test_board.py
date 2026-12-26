@@ -399,6 +399,24 @@ def test_the_other_problems_list_the_active_work_of_the_other_students_and_never
     assert all(w["owner"] == PEER.lab_id for w in intent(lab)["other_problems"][0]["active"])  # fmt: skip
 
 
+def test_the_reply_lists_the_active_work_on_the_intents_own_problem_and_the_postdoc_sees_the_authors_exclusion_and_the_text_is_capped(
+    tmp_path,
+):
+    """D-204: a duplicate on the same problem is shown too; ``preflight`` leaves out the intent's author, not the reader; an item's text is cut to 240 characters."""
+    lab = lab2(tmp_path)
+    assert intent(lab)["ok"]  # student1's intent on P-001
+    approach, _ = find_record(lab.notebook, Approach, "A-001")
+    write_record(
+        lab.notebook, approach.model_copy(update={"claim": "x" * 500})
+    )  # an approach's claim is longer than an intent's text
+    posted = intent(lab, PEER)  # student2's, on the same problem
+    assert [(w["id"], w["owner"]) for w in posted["active"]] == [("IN-0001", "student1-g1"), ("A-001", "student1-g1")]  # fmt: skip
+    assert max(len(w["text"]) for w in posted["active"]) == 240
+    assert lab.call(PEER, "answer_preflight", **answers(posted))["ok"]
+    for reader in (PEER, POSTDOC):
+        assert lab.call(reader, "preflight", intent=posted["intent"])["active"] == posted["active"]  # fmt: skip
+
+
 @pytest.mark.parametrize(
     ("change", "code"),
     [
