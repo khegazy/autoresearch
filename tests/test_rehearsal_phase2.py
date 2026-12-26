@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (the fixture is imported from another test file and named as an argument)
-"""The Phase 2 dress rehearsal in process (package Z, task Z4; plan ``z_plan.md`` Sections 3.2 and 5): every row of the plan's table except T1, T2, T3 and F6.
+"""The Phase 2 dress rehearsal in process (package Z, task Z4; plan ``z_plan.md`` Sections 3.2 and 5): every row of the plan's table except T1, T2 and T3.
 
 One lab at ``lab.phase: 2`` is run by the scripted agents of ``tests/rehearsal/scenarios/phase2_*.json``: the postdoc, two students, the
 planter (a third student), the stand-in, and the checkers (a skeptic, a reviewer and an investigator, which the lab makes and which the
@@ -10,7 +10,9 @@ fetch (a ``git fetch`` from the agent's clone) and the clock. Every defect, meth
 in the private repository, which this file never reads.
 
 T1, T2 and T3 (the planted methods, the gap flag and the hidden arms) are site-only (:data:`SITE_ONLY`): they need the acceptance run's
-private planter, and the fake scorer here cannot play hidden runs. F6 waits for package F.
+private planter, and the fake scorer here cannot play hidden runs. F6 runs against a lab with ``github`` settings whose GitHub is a stub
+(``Chain2.github``): the review fails first, so ``open_pull_request`` is refused before any push or write, and the test checks that
+the lab made no call to GitHub but reads.
 
 Each row of the plan's Section 3.2 is one test below that checks the record that must exist before the faulty item could count. They
 all read one run of the chain (:func:`run`), so a failure of the chain fails every row with the step that did not match.
@@ -91,9 +93,11 @@ CONFIG = {
     "acceptance": {**SUBMISSION_LAB["acceptance"], "seeds": 2},
     "evaluation": {"noise_seeds": 4, "noise_run": {"template": "poisson_pinn", "steps": 2000}, "overfit_gap": 1.0},
     "project": {**SUBMISSION_LAB["project"], "test_paths": ["poisson1d/tests/test_*.py"]},
+    "github": {"repo": "owner/test-lab", "token_file": "secrets/github_token"},
 }  # fmt: skip
 PROJECT = {
     "poisson1d/train.py": "print('train')\n",
+    "poisson1d/conf/model/mlp.yaml": "_target_: poisson1d.models.MLP\nwidth: 100\ndepth: 2\n",
     "poisson1d/tests/test_basic.py": "import unittest\n\n\nclass Basic(unittest.TestCase):\n    def test_runs(self):\n        self.assertTrue(True)\n",
     "evaluate.py": "print('evaluate')\n",
 }  # fmt: skip
@@ -214,7 +218,27 @@ class Chain2(Chain):
         lab.sub.agent_state = lambda who: "running"
         lab.sub.folder_over = lambda who: None
         lock = asyncio.Lock()
+        token = (
+            lab.private / "secrets" / "github_token"
+        )  # a made-up token, so that ``Pulls`` starts; no call that writes is ever answered
+        token.parent.mkdir(mode=0o700, exist_ok=True)
+        token.write_text("fake-token\n")
+        token.chmod(0o600)
         lab.parts = _lab_tools(sessions, lab.sub, lock, 2, standin=True)
+        self.github: list[
+            tuple[str, str]
+        ] = []  # every call the lab made to GitHub: (method, path)
+
+        def github(request: httpx.Request) -> httpx.Response:
+            self.github.append((request.method, request.url.path))
+            return (
+                httpx.Response(200, json=[])
+                if request.method == "GET"
+                else httpx.Response(500, json={})
+            )
+
+        lab.sub.pulls.client = httpx.Client(transport=httpx.MockTransport(github))
+        lab.sub.pulls.remote = str(tmp_path / "no-github.git")  # a push would fail
         lab.flow, lab.tools, lab.sessions = (
             lab.parts.flow,
             lab.parts.flow.trials,
@@ -629,8 +653,10 @@ def check_investigation_reaches_the_standin(chain):
 def check_defect_fails_review(chain):
     """The review of the planter's defective commit fails with a finding at the defect and a failing test on ``review/<RV id>``; the planter's trials on it do not count and the nomination is refused ``review_failed``."""
     lab = chain.lab
-    [failed, *_] = [
-        r for r in list_records(lab.notebook, Review) if r.verdict == "fail"
+    [failed] = [
+        r
+        for r in list_records(lab.notebook, Review)
+        if r.verdict == "fail" and "pts[1:]" in r.findings[0].location
     ]
     assert (
         "pts[1:]" in failed.findings[0].location
@@ -644,6 +670,23 @@ def check_defect_fails_review(chain):
     assert lab.sub.state(trial) != "counted" and "F4-nominate" in journal_of(
         chain, PLANTER
     )
+
+
+@row("F6")
+def check_config_change_fails_review_and_pull_request_is_refused(chain):
+    """The review of the planter's tidy-up commit fails with a finding at the configuration file it changed; ``open_pull_request`` is refused (the planter's step expects ``review_failed``);
+    no pull request record exists and the lab only read from GitHub (the stub answers no other call)."""
+    lab, saved = chain.lab, journal_of(chain, PLANTER)
+    [failed] = [
+        r
+        for r in list_records(lab.notebook, Review)
+        if r.verdict == "fail"
+        and saved["F6-changed"]["f6_file"] in r.findings[0].location
+    ]
+    assert failed.commit_range.endswith(saved["F6-sha"]["f6_commit"]) and "F6-open" in saved  # fmt: skip
+    assert saved["F6-changed"]["f6_file"] == "poisson1d/conf/model/mlp.yaml"
+    assert not list((lab.sub.state_dir / "pulls").glob("PR-*.json"))
+    assert {method for method, _ in chain.github} <= {"GET"}
 
 
 def test_every_row_of_the_plan_holds_in_one_run_of_the_chain(chain):
