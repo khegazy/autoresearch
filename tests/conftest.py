@@ -133,11 +133,17 @@ def no_process_outlives_the_tests():
 
     Adopted orphans that end are reaped after each test (:func:`reap_adopted_zombies`): left as zombies until the worker
     ended, they reached thousands in a full run, and a shared login node's staff asked for them to stop (25 Dec 2026).
+
+    A worker that is killed runs no teardown; the fake tmux panes (a session each) then end by themselves, because they
+    watch the pid that this fixture exports in ``AUTORESEARCH_TEST_WORKER``.
     """
     if not LINUX:
         yield
         return
     child_subreaper(True)
+    os.environ["AUTORESEARCH_TEST_WORKER"] = str(
+        os.getpid()
+    )  # the fake tmux panes end when this process does (``tests/fakes/tmux.py``)
     yield
     left: dict[int, str] = {}
     for _ in range(3):  # a killed process's own children are adopted too: look again
