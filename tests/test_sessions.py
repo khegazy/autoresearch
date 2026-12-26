@@ -39,7 +39,7 @@ from autoresearch.sessions import (
     run_tmux,
 )
 
-from helpers import DUMMY_TOKEN
+from helpers import DUMMY_TOKEN, GIT_IDENTITY
 
 STUDENT = "student1-g1"
 GOOD_IDS = [
@@ -418,7 +418,7 @@ def test_a_clone_without_a_record_is_made_again_at_the_current_head(lab):
     record_file(lab).unlink()
     mirror = lab.scratch / "mirror.git"
     tree = subprocess.run(["git", "-C", mirror, "rev-parse", "main^{tree}"], capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
-    new = subprocess.run(["git", "-C", mirror, "commit-tree", tree, "-p", old, "-m", "newer"], capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+    new = subprocess.run(["git", "-C", mirror, "commit-tree", tree, "-p", old, "-m", "newer"], capture_output=True, text=True, check=True, env={**os.environ, **GIT_IDENTITY}).stdout.strip()  # fmt: skip
     subprocess.run(
         ["git", "-C", mirror, "update-ref", "refs/heads/main", new], check=True
     )
