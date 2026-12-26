@@ -188,6 +188,19 @@ def test_invalid_values_are_refused(kind, bad):
         make(kind, **bad)
 
 
+def test_an_audit_without_compute_compared_validates_and_the_field_round_trips():
+    """D-210: the field is late, so an audit written before it validates with ``[]`` and keeps its hash; an entry needs trials on both sides."""
+    entry = {"result": ["T-000002"], "compared_with": ["T-000001"], "equal": False}
+    assert make("audit").compute_compared == []
+    audit = make("audit", compute_compared=[entry])
+    assert records.Audit.model_validate_json(audit.model_dump_json()).compute_compared[0].equal is False  # fmt: skip
+    assert record_sha256(make("audit"), "") == record_sha256(make("audit", compute_compared=[]), "")  # fmt: skip
+    with pytest.raises(ValidationError):
+        make("audit", compute_compared=[{**entry, "compared_with": []}])
+    with pytest.raises(ValidationError):  # at most 64 trials a side
+        make("audit", compute_compared=[{**entry, "result": ["T-000002"] * 65}])
+
+
 def test_assignment_is_validated_too():
     approach = make("approach")
     with pytest.raises(ValidationError):
