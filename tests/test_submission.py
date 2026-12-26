@@ -896,6 +896,25 @@ def test_small_calls_packed_into_one_job_may_not_pass_per_batch_unasked(
     assert (first["batch"] == second["batch"]) is together
 
 
+def test_a_join_that_would_cost_more_than_a_job_of_its_own_is_not_made(tmp_path):
+    """D-214 review: two one-trial calls share a quarter-node shared job each way (396 milli a trial); a third joining them would
+    take the job past ``qos.shared.max_gpus`` to a full node (1584) and be charged 792, so it runs in a job of its own for 396."""
+    from test_submission_holds import SHARED
+
+    changes = tight(approval__per_batch=10.0)
+    changes["packing"] = {**changes.get("packing", {}), "wait_minutes": 10}
+    lab = make_submission(tmp_path, approach={"trial_steps": 4000}, site_changes=SHARED, lab_changes=changes)  # fmt: skip
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target="student1-g1", value={"problem": "P-001", "node_hours_milli": 9000, "trials": 50})  # fmt: skip
+    first, second = submit(lab, seeds=[0]), submit(lab, seeds=[1])
+    third = submit(lab, seeds=[2])
+    assert (
+        first["trials"][0]["batch"]
+        == second["trials"][0]["batch"]
+        != third["trials"][0]["batch"]
+    )
+    assert third["reserved_node_hours"] == pytest.approx(0.396)
+
+
 @pytest.mark.parametrize(("per_trial", "needs"), [(0.121, False), (0.120, True)])
 def test_the_per_trial_limit_is_exclusive_at_its_boundary(tmp_path, per_trial, needs):
     lab = make_submission(tmp_path, lab_changes=tight(approval__per_trial=per_trial))

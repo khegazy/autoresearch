@@ -1674,20 +1674,27 @@ class Submission:
                     "invalid", f"{problem.id} has no baseline commit to compare against"
                 )
             arms.append((reference.commit, reference.branch))
+
+        def price(pack: bool, whole: bool = False) -> tuple[list[int], int]:
+            """Return the call's :meth:`quote` over its arms: ``([one trial's size in each job], growth or, with ``whole``, the jobs' whole size)``."""
+            quotes = [self.quote(template, steps, seeds, ("agent", agent.lab_id, c, arguments.template, steps), pack, observed_s=self.observed_s(c, arguments.template, steps), whole=whole) for c, _ in arms]  # fmt: skip
+            return [p for sizes, _ in quotes for p in sizes], sum(t for _, t in quotes)
+
         for pack in (
             not comparing,
             False,
-        ):  # one decision: pack unless the packed call is large; then size the unpacked one
-            quotes = [self.quote(template, steps, seeds, ("agent", agent.lab_id, c, arguments.template, steps), pack, observed_s=self.observed_s(c, arguments.template, steps)) for c, _ in arms]  # fmt: skip
-            per_trial, total = (
-                [p for sizes, _ in quotes for p in sizes],
-                sum(t for _, t in quotes),
-            )
-            job = sum(self.quote(template, steps, seeds, ("agent", agent.lab_id, c, arguments.template, steps), pack, observed_s=self.observed_s(c, arguments.template, steps), whole=True)[1] for c, _ in arms) if pack else total  # fmt: skip
+        ):  # one decision: pack unless the packed call is large or dearer; then size the unpacked one
+            per_trial, total = price(pack)
+            # ``per_batch`` bounds the jobs the call ends up in, earlier trials of a joined job included (D-214); a join that costs more than
+            # the call's own jobs (a shared job grown past ``qos.shared.max_gpus`` to a full node) is not made: ``reserved_milli`` rounds each trial
+            # up by at most 1 milli, so only a difference above that counts (D-214 review).
             large = (
-                max(per_trial) > limits.per_trial or job > limits.per_batch
-            )  # the whole job a packed call joins, not its growth: small calls packed together must not pass ``per_batch`` unasked (D-214)
-            if not large:
+                max(per_trial) > limits.per_trial
+                or price(pack, whole=True)[1] > limits.per_batch
+            )
+            if not large and not (
+                pack and total > price(False)[1] + len(seeds) * len(arms)
+            ):
                 break
         self.check_budgets(
             "agent", problem, agent.lab_id, total, len(seeds) * len(arms)
