@@ -36,7 +36,9 @@ variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_
 Where it is, after a restart (nudge, revive; a replaced student's successor has a new home and a journal of its own, :func:`scenario_of`): ``~/.rehearsal/steps.jsonl`` (:data:`STEPS`), in the agent's
 own home, which survives its container. It holds one line when a step that changes state begins and one when any step
 ends, with the variables it saved; the lab's own state decides every wait. A state-changing step that began and
-did not end is not repeated: its effect is unknown, so the agent fails. A mismatch writes ``~/.rehearsal/FAILED``
+did not end is not repeated: its effect is unknown, so the agent fails. The exception (D-209) is a tool step that expects a refusal
+(``expect`` has ``ok`` false): it journals ``begun`` before each call and ``refused`` after each refused answer, and a restart that finds
+``refused`` last repeats it, since every call so far changed nothing; ``begun`` last (killed inside a call) still fails. A mismatch writes ``~/.rehearsal/FAILED``
 (:data:`FAILED`), exits 1 and prints nothing (the step is named in that file; an ``agent.died`` event carries the pane's last text, which must not say what the program is); a program that finds ``FAILED`` at its start only sleeps, so a
 revived container cannot run past a failure or loop through the watchdog's crash-loop stop.
 
@@ -580,8 +582,14 @@ def act(ctx: Context, step: dict) -> dict:
     return ctx.scope
 
 
-def run_step(ctx: Context, step: dict, begun: set[str]) -> None:
-    """Run one step: skip it if its ``when`` fails, do it (once, or repeated until ``expect`` holds), save its variables, journal it."""
+def run_step(ctx: Context, step: dict, begun: dict[str, str]) -> None:
+    """Run one step: skip it if its ``when`` fails, do it (once, or repeated until ``expect`` holds), save its variables, journal it.
+
+    ``begun`` maps each step an earlier run left unfinished to its last journal state. A state-changing step that began is not repeated (D-209
+    excepted): the agent fails. A tool step that expects a refusal (``expect`` has ``ok`` false) writes ``begun`` before every call and
+    ``refused`` after every refused answer (an accepted answer fails the step at once), and may be repeated when its last state is ``refused``: no call was in flight, every earlier call was
+    refused, so nothing changed. A kill during a call leaves ``begun`` as the last line, and that call may have been accepted: it fails as before.
+    """
     if not all(holds(lookup(ctx.scope, k), v) for k, v in step.get("when", {}).items()):
         journal(ctx, step["name"], "skipped")
         return
@@ -592,13 +600,18 @@ def run_step(ctx: Context, step: dict, begun: set[str]) -> None:
     changes = ("tool" in step and step["tool"] not in READS) or any(
         k in step for k in ("git", "write", "relay", "stop", "post")
     )
-    if changes and step["name"] in begun:
+    refusal = "tool" in step and step.get("expect", {}).get("ok") is False
+    if (
+        changes
+        and step["name"] in begun
+        and not (refusal and begun[step["name"]] == "refused")
+    ):
         fail(
             ctx,
             step,
             "an earlier run began this step and did not finish it; what it did is unknown, so it is not repeated",
         )
-    if changes:
+    if changes and not refusal:
         journal(ctx, step["name"], "begun")
     saved: dict = {}
     for item in need(ctx.scope, step["each"]) if "each" in step else [None]:
@@ -611,8 +624,21 @@ def run_step(ctx: Context, step: dict, begun: set[str]) -> None:
             ctx.sleep(one["delay_s"])
         started = ctx.now()
         while True:
+            if refusal:
+                journal(ctx, step["name"], "begun")
             answer = act(ctx, one)
             problem = mismatch(answer, expect)
+            if (
+                refusal and answer.get("ok") is not False
+            ):  # accepted: the lab changed, which is what the step checks for
+                fail(
+                    ctx,
+                    step,
+                    "the lab accepted a call that the step expects it to refuse",
+                    answer,
+                )
+            if refusal:
+                journal(ctx, step["name"], "refused")
             if (
                 "stop" not in one
             ):  # a call after Stop would end the idle mark that the lab's nudge needs
@@ -641,7 +667,10 @@ def main(ctx: Context, steps: list[dict]) -> None:
         except ValueError:  # a line cut off by a kill
             continue
     done = {e["step"] for e in entries if e["state"] in ("done", "skipped")}
-    begun = {e["step"] for e in entries if e["state"] == "begun"} - done
+    begun = {
+        e["step"]: e["state"] for e in entries if e["state"] in ("begun", "refused")
+    }  # the last state of each step
+    begun = {k: v for k, v in begun.items() if k not in done}
     for entry in entries:
         ctx.scope.update(entry.get("saved", {}))
     if (ctx.folder / FAILED).exists():

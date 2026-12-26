@@ -431,6 +431,63 @@ def test_a_state_changing_step_that_began_and_did_not_finish_is_not_repeated_and
     assert log3 == []
 
 
+REFUSED = {
+    "ok": False,
+    "code": "review_pending",
+}  # not the expected code: the step polls on
+POLL = [
+    {
+        "name": "p",
+        "tool": "open_pull_request",
+        "args": {},
+        "poll_s": 5,
+        "expect": {"ok": False, "code": "review_failed"},
+    }
+]
+
+
+def test_a_polling_step_that_expects_a_refusal_is_repeated_after_a_restart_when_every_call_so_far_was_refused(
+    tmp_path,
+):
+    """D-209: killed while sleeping between two refused calls, nothing can have changed: the restart polls on and finishes."""
+    ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+    with pytest.raises(Killed):
+        agent.main(ctx, POLL)  # refused, then killed in the sleep
+    ctx, log2 = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+    with pytest.raises(Killed):
+        agent.main(ctx, POLL)  # polls again, killed again
+    assert not (tmp_path / "home" / "FAILED").exists()
+    assert [n for n, _ in log2].count("open_pull_request") == 1
+
+
+def test_a_polling_step_that_expects_a_refusal_fails_after_a_restart_if_it_was_killed_inside_a_call(
+    tmp_path,
+):
+    """D-209: the call in flight may have been accepted (a pull request opened), so a later "already open" refusal must not pass."""
+    ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": Killed()})
+    with pytest.raises(Killed):
+        agent.main(ctx, POLL)
+    ctx, log2 = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
+    with pytest.raises(SystemExit):
+        agent.main(ctx, POLL)
+    assert "open_pull_request" not in [n for n, _ in log2]
+    assert (
+        "an earlier run began this step" in (tmp_path / "home" / "FAILED").read_text()
+    )
+
+
+def test_a_polling_step_that_expects_a_refusal_fails_at_once_when_the_lab_accepts_instead_of_polling_on(
+    tmp_path,
+):
+    ctx, log = fake_context(tmp_path, {**QUIET, "open_pull_request": {"ok": True}})
+    with pytest.raises(SystemExit):
+        agent.main(ctx, POLL)
+    assert (
+        "accepted a call" in (tmp_path / "home" / "FAILED").read_text()
+        and [n for n, _ in log].count("open_pull_request") == 1
+    )
+
+
 def test_a_successor_runs_its_slots_whole_scenario_from_the_first_step_with_a_journal_of_its_own(
     tmp_path,
 ):
