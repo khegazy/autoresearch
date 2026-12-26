@@ -465,7 +465,7 @@ SweptKey = Annotated[
 class CheckFinding(Strict):
     """Why a report's ``checks`` is ``failed`` (spec Sec. 5.5.2, item 4.3): one finding of the config check.
 
-    ``check`` is ``not_varied`` (no two trials differ in ``key`` among the lab-recorded overrides), ``no_effect`` (two trials that
+    ``check`` is ``not_varied`` (no two trials differ in ``key`` among the values the lab recorded: overrides, else the configuration composed at the commit), ``no_effect`` (two trials that
     differ only in ``key`` wrote identical declared output files) or ``config_mismatch`` (a trial's ``config_reported.yaml`` does not
     show the value the lab recorded for ``key``, or is absent). ``config_unread`` and ``outputs_unread`` say the lab could not read the
     trial's configuration, or has no hashes of its declared outputs, so the check could not run for it (they fail the checks, like a mismatch,

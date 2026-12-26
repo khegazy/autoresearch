@@ -41,6 +41,7 @@ import httpx
 import yaml
 from pydantic import Field, ValidationError
 
+from autoresearch import rread
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
@@ -113,7 +114,7 @@ from autoresearch.sealed import (
 from autoresearch.sessions import NOTEBOOK_MOUNT, role_of
 from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, Submission, milli
-from autoresearch.trial import parse_override, utc_now, write_durable
+from autoresearch.trial import override_arg, parse_override, utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
 BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
@@ -2386,7 +2387,9 @@ class FlowTools:
         """Return the findings of the config check of a report's ``swept`` keys over its trials (spec Sec. 5.5.2, item 4.3; D-121, D-136).
 
         A key's value in a trial is what the lab recorded (:func:`canonical`): its override in the run record, and for the template's seed and
-        step keys the run's ``seed`` and ``steps``. A trial that does not set the key has the value ``null``. For each key:
+        step keys the run's ``seed`` and ``steps``; else, if the template names a Hydra file (``templates.<t>.config``), the value in the
+        configuration the lab composes at the trial's commit (an ``rread`` ``compose`` child: the YAML at that commit and the run record's
+        overrides, seed and steps, interpolations left as text; D-211); else ``null``. For each key:
 
         1. ``not_varied``: fewer than two different values among the trials.
         2. ``no_effect``: two trials with one commit, template, seed, step count and every other value, differing only in this key, whose
@@ -2397,7 +2400,8 @@ class FlowTools:
            does not show the value the lab recorded for the key, or has none (the trial's ``out/.hydra/config.yaml`` was absent, refused by
            R-READ or not YAML). Any error in reading a value is a mismatch, never a crash. Each file is parsed once.
         4. ``config_unread``: the lab has no reading of the trial's configuration (``result.json`` ``reported`` is not ``read``: not yet, or
-           the lab failed to read it :data:`~autoresearch.records.REPORTED_ATTEMPTS` times). The lab's fault, said apart from a mismatch.
+           the lab failed to read it :data:`~autoresearch.records.REPORTED_ATTEMPTS` times), or could not compose it at the trial's commit
+           (the key is not set by an override; the reason is one of the child's phrases). The lab's fault, said apart from a mismatch.
         5. ``outputs_unread``: a trial has no recorded output hashes, so ``no_effect`` cannot be checked for it (fail closed).
 
         Parameters
@@ -2414,12 +2418,35 @@ class FlowTools:
         """
         sub, findings = self.sub, []
         values: dict[str, dict[str, str]] = {}
+        templates = {}  # trial -> its template
         for t in trial_ids:
             run = sub.runs[t]
             if (template := sub.lab.templates.get(run.template)) is None:
                 raise Refusal("invalid", f"{t} ran template {run.template!r}, which is not in lab.yaml any more, so the config check cannot read its seed and step keys")  # fmt: skip
             recorded = {k.removeprefix("+"): v for k, v in map(parse_override, run.overrides)}  # fmt: skip
+            templates[t] = template
             values[t] = {k: canonical(v) for k, v in {**recorded, template.seed_key: run.seed, template.steps_key: run.steps}.items()}  # fmt: skip
+        composing = [t for t in values if templates[t].config and any(k not in values[t] for k in swept)]  # fmt: skip
+        uncomposed: dict[
+            str, str
+        ] = {}  # trial -> why the lab could not compose its configuration
+        if composing:  # one child for all: Hydra's import is the cost, each composition is short (D-211)
+            items = [{"trial": t, "commit": sub.runs[t].commit, "config": templates[t].config, "overrides": [  # the arguments the launcher passes (``trial.launch``)
+                *sub.runs[t].overrides, override_arg(templates[t].seed_key, sub.runs[t].seed), override_arg(templates[t].steps_key, sub.runs[t].steps),
+            ]} for t in composing]  # fmt: skip
+            child = rread.Child({"op": "compose", "repo": str(sub.root / "project"), "keys": swept, "items": items}, rread.READ_TIMEOUT_S, output_cap=rread.CONFIG_LINE_BYTES * len(composing))  # fmt: skip
+            child.wait()
+            lines = {line["trial"]: line for line in child.lines}
+            for t in composing:
+                try:  # a recorded value (an override) still wins over the composed one
+                    values[t] = {
+                        **{k: canonical(v) for k, v in lines[t]["values"].items()},
+                        **values[t],
+                    }
+                except (KeyError, ValueError):
+                    uncomposed[t] = lines.get(t, {}).get(
+                        "error", "the lab's child gave no usable answer in time"
+                    )
         runs = {t: sub.results.get(t) for t in values}
         outputs = {t: {o.path: o.sha256 for o in r.outputs} if r else {} for t, r in runs.items()}  # fmt: skip
         reported = {t: read_reported_config(sub.state_dir / "runs" / t / "config_reported.yaml") for t in values} if swept else {}  # each file parsed once, whatever the number of keys  # fmt: skip
@@ -2437,6 +2464,8 @@ class FlowTools:
                 findings.append(CheckFinding(check="no_effect", key=key, detail=f"two trials that differ only in {key} wrote identical output files: the key may have had no effect"))  # fmt: skip
             for t, v in values.items():
                 if key not in v:
+                    if t in uncomposed:
+                        findings.append(CheckFinding(check="config_unread", key=key, detail=f"the lab could not compose the configuration of {t} from {templates[t].config} at its commit ({uncomposed[t]}): the value of {key} is not known for it"))  # fmt: skip
                     continue
                 if (
                     runs[t] is None or runs[t].reported != "read"

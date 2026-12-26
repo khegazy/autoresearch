@@ -42,6 +42,7 @@ from helpers import (
     write_file,
 )
 from test_checkers import (  # noqa: F401  (the fixture)
+    CHEAP,
     audit_fields,
     cover,
     git,
@@ -59,9 +60,16 @@ def digest(text: str) -> str:
 
 
 def trial(
-    rig, overrides=(), seed=0, outputs="same", cases=None, config=True, reported="read"
+    rig,
+    overrides=(),
+    seed=0,
+    outputs="same",
+    cases=None,
+    config=True,
+    reported="read",
+    shown=None,
 ):
-    """Submit one trial of A-001 with ``overrides`` and give it what the lab keeps of a finished trial: a score record, the hash of one declared output file in ``result.json`` (``outputs``; None: no output) and, with ``config``, a ``config_reported.yaml`` that shows what the lab recorded."""
+    """Submit one trial of A-001 with ``overrides`` and give it what the lab keeps of a finished trial: a score record, the hash of one declared output file in ``result.json`` (``outputs``; None: no output) and, with ``config``, a ``config_reported.yaml`` that shows what the lab recorded and, besides, the dotted keys of ``shown`` (what the program wrote from its committed defaults)."""
     if (
         rig.sub.lab.lab.phase >= 2
     ):  # the lab's early review holds a batch on code no review covers (Q-REVIEW-1)
@@ -79,17 +87,18 @@ def trial(
     write_durable(rig.sub.state_dir / "runs" / ident / "result.json", rig.sub.dump_result(ident, exit_code=0, outputs=kept, reported=reported))  # fmt: skip
     if config:
         run, template = rig.sub.runs[ident], rig.sub.lab.templates["poisson"]
-        shown: dict = {}
+        written: dict = {}
         for key, value in [
             *(parse_override(o) for o in run.overrides),
+            *(shown or {}).items(),
             (template.seed_key, run.seed),
             (template.steps_key, run.steps),
         ]:
             *path, leaf = key.removeprefix("+").split(".")
-            reduce(lambda node, part: node.setdefault(part, {}), path, shown)[leaf] = (
-                value
-            )
-        reported_config(rig, ident, yaml.safe_dump(shown))
+            reduce(lambda node, part: node.setdefault(part, {}), path, written)[
+                leaf
+            ] = value
+        reported_config(rig, ident, yaml.safe_dump(written))
     return ident
 
 
@@ -443,6 +452,153 @@ def test_the_reported_configuration_is_read_safely_and_an_absent_file_is_a_misma
     else:
         reported_config(rig, a, text)
     assert kinds_of(report(rig, [a, b], swept=["optim.lr"])) == found
+
+
+# ------------------------------------------------------------------------------------------ the config check reads a committed default (D-211)
+
+CONF = "defaults: [_self_]\nseed: 0\ntrainer: {{steps: 1}}\noptim: {{lr: 0.001, weight_decay: {wd}}}\n"
+
+
+@pytest.fixture
+def conf_rig(make_rig):  # noqa: F811
+    """The ``rig`` with a template that names its Hydra file, ``conf/config.yaml``."""
+    rig = make_rig(evaluation={**SUBMISSION_LAB["evaluation"], "overfit_gap": 0.7}, templates={"poisson": {**CHEAP["poisson"], "config": "conf/config.yaml"}})  # fmt: skip
+    [path] = glob_records(rig.p.notebook, Report)
+    path.unlink()
+    return rig
+
+
+def conf_trial(rig, wd=None, files=None, overrides=(), **kw):
+    """Commit ``conf/`` (the file ``CONF`` with ``weight_decay`` ``wd``, or ``files``) on ``idea/1``, cover it by a review, and submit a trial of that commit whose program wrote ``wd`` (``kw``: see :func:`trial`)."""
+    project = rig.p.root / "project"
+    for name, text in (files or {"conf/config.yaml": CONF.format(wd=wd)}).items():
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(text)
+    (
+        git(project, "add", "-A"),
+        git(project, "commit", "-qm", f"conf {wd}", "--allow-empty"),
+    )
+    sha = git(project, "rev-parse", "HEAD")
+    git(
+        project,
+        "push",
+        "-q",
+        "-f",
+        rig.p.root / "mirror.git",
+        f"{sha}:refs/heads/idea/1",
+    )  # the mirror a review clones from
+    cover(rig, sha)
+    rig.sub.fetch = lambda *a: sha
+    return trial(
+        rig,
+        overrides,
+        shown={
+            **({"optim.weight_decay": wd} if wd is not None else {}),
+            **kw.pop("shown", {}),
+        },
+        **kw,
+    )
+
+
+def test_a_key_set_by_committed_defaults_alone_is_varied_when_the_composed_values_differ(
+    conf_rig,
+):
+    a, b = conf_trial(conf_rig, 0.0), conf_trial(conf_rig, 1e-4)
+    got = report(conf_rig, [a, b], swept=["optim.weight_decay"])
+    assert (got["checks"], got["check_findings"]) == ("passed", [])
+
+
+def test_a_key_with_one_committed_default_in_every_trial_is_not_varied(conf_rig):
+    a, b = conf_trial(conf_rig, 0.0), conf_trial(conf_rig, 0.0)
+    assert kinds_of(report(conf_rig, [a, b], swept=["optim.weight_decay"])) == [
+        "not_varied"
+    ]
+
+
+def test_without_a_config_in_the_template_a_committed_default_is_not_read(rig):
+    project = rig.p.root / "project"
+    shas = []
+    for wd in (0.0, 1e-4):
+        (project / "conf").mkdir(exist_ok=True)
+        (project / "conf/config.yaml").write_text(CONF.format(wd=wd))
+        git(project, "add", "-A"), git(project, "commit", "-qm", "conf")
+        shas.append(git(project, "rev-parse", "HEAD"))
+        git(
+            project,
+            "push",
+            "-q",
+            "-f",
+            rig.p.root / "mirror.git",
+            f"{shas[-1]}:refs/heads/idea/1",
+        )
+    cover(rig, *shas)
+    ids = []
+    for sha, wd in zip(shas, (0.0, 1e-4), strict=True):
+        rig.sub.fetch = lambda *a, sha=sha: sha
+        ids.append(trial(rig, shown={"optim.weight_decay": wd}))
+    got = report(rig, ids, swept=["optim.weight_decay"])
+    assert kinds_of(got) == [
+        "not_varied"
+    ]  # the lab records no value for the key: today's behavior
+
+
+def test_a_reported_configuration_that_disagrees_with_the_composed_default_is_config_mismatch(
+    conf_rig,
+):
+    a, b = conf_trial(conf_rig, 0.0), conf_trial(conf_rig, 1e-4)
+    reported_config(
+        conf_rig, b, "seed: 0\ntrainer:\n  steps: 1\noptim:\n  weight_decay: 0.0\n"
+    )  # the program says 0.0, the commit says 1e-4
+    got = report(conf_rig, [a, b], swept=["optim.weight_decay"])
+    assert (
+        kinds_of(got) == ["config_mismatch"] and b in got["check_findings"][0]["detail"]
+    )
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"conf/config.yaml": "optim: &x {lr: 1}\nother: *x\n"},  # an alias
+        {"conf/config.yaml": "defaults: [missing]\n"},  # a group that is not there
+        {"unrelated.txt": "the folder holds no YAML at this commit"},
+    ],
+    ids=["alias", "missing-default", "no-folder"],
+)
+def test_a_configuration_the_lab_cannot_compose_is_config_unread_with_the_labs_own_reason_and_never_a_crash(
+    conf_rig, files
+):
+    a = conf_trial(conf_rig, 0.0)
+    project = conf_rig.p.root / "project"
+    if "unrelated.txt" in files:
+        git(project, "rm", "-rq", "conf")
+    b = conf_trial(conf_rig, files=files)
+    got = report(conf_rig, [a, b], swept=["optim.weight_decay"])
+    unread = [f for f in got["check_findings"] if f["check"] == "config_unread"]
+    assert got["checks"] == "failed" and [f["key"] for f in unread] == [
+        "optim.weight_decay"
+    ]
+    assert (
+        f"could not compose the configuration of {b} from conf/config.yaml at its commit ("
+        in unread[0]["detail"]
+    )
+    assert "Traceback" not in unread[0]["detail"]
+
+
+def test_an_override_still_decides_the_value_where_it_sets_the_key(conf_rig):
+    a, b = (
+        conf_trial(conf_rig, 0.0, overrides=["optim.lr=0.01"]),
+        conf_trial(conf_rig, 1e-4, shown={"optim.lr": 0.001}),
+    )
+    assert (
+        kinds_of(report(conf_rig, [a, b], swept=["optim.lr"])) == []
+    )  # 0.01 by override, 0.001 by the committed default
+    c, d = (
+        conf_trial(conf_rig, 0.0, overrides=["optim.lr=0.01"]),
+        conf_trial(conf_rig, 1e-4, overrides=["optim.lr=0.01"]),
+    )
+    assert kinds_of(report(conf_rig, [c, d], stage="full", swept=["optim.lr"])) == [
+        "not_varied"
+    ]
 
 
 # ------------------------------------------------------------------------------------------ the number check
