@@ -219,10 +219,11 @@ def make_handler(
                 raise Refusal("not_offered", f"{name} belongs to phase {tool.phase}; the lab is in phase {phase}")  # fmt: skip
             try:
                 arguments = tool.model.model_validate({} if body is None else body)
-            except ValidationError as error:
-                first = error.errors()[0]
-                where = ".".join(str(p) for p in first["loc"]) or "body"
-                raise Refusal("invalid", f"{where}: {first['msg']}") from error
+            except ValidationError as error:  # the first three errors and the argument names, so a wrong name is fixed at once (D-195)
+                found = error.errors()
+                errors = "; ".join(f"{'.'.join(str(p) for p in e['loc'])[:80] or 'body'}: {e['msg'][:200]}" for e in found[:3])  # fmt: skip
+                more = f"; {len(found) - 3} more" if len(found) > 3 else ""
+                raise Refusal("invalid", f"{errors}{more} ({name} takes {', '.join(tool.model.model_fields) or 'no arguments'})") from error  # fmt: skip
             if tool.prepare is None:
                 return 200, {
                     "ok": True,
