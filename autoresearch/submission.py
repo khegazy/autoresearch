@@ -3290,7 +3290,9 @@ class Submission:
                 self.move([trial], "reviewed", review="placeholder")
             if self.state(trial) == "reviewed":
                 self.move([trial], "counted", review="placeholder")
-        queue = sorted(  # visible runs first: a backlog of hidden scoring never delays an agent's score (R-VIEW)
+        # Visible runs first: a backlog of hidden scoring never delays an agent's score (R-VIEW). Among them a problem's noise runs come last:
+        # they are the lab's own bookkeeping, about 20 for each problem opened, and a review's test run or an agent's trial waits on none of them (D-205).
+        queue = sorted(
             (
                 t
                 for t in self.last
@@ -3300,7 +3302,11 @@ class Submission:
                     or self.runs[t].kind in HIDDEN_SCORED
                 )
             ),
-            key=lambda t: (self.runs[t].kind in HIDDEN_SCORED, t),
+            key=lambda t: (
+                self.runs[t].kind in HIDDEN_SCORED,
+                self.runs[t].kind == "noise",
+                t,
+            ),
         )
         # What-if scorings of visible runs (spec Sec. 5.5.7, item 2) wait behind the visible trials and before the hidden ones; an ``HW-``
         # unit (item 5) starts only when nothing else is queued or running, and then holds the scorer for the whole timeout.
