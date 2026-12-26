@@ -362,7 +362,17 @@ def check_failed(ctx: Ctx) -> None:
         counting the jobs.
     """
     records = agents(ctx)
-    for who in (*sorted(p.name for p in (ctx.lab / "agents").glob("*")), "standin"):
+    for who in (
+        *sorted(
+            e.name
+            for e in (
+                os.scandir(ctx.lab / "agents") if (ctx.lab / "agents").is_dir() else ()
+            )
+            if e.is_dir(follow_symlinks=False) or e.is_symlink()
+        ),
+        "standin",
+    ):  # a plain file there is no agent (the type comes with the listing: no second call that a removal could race); a link at the agent's folder is followed,
+        # and only a link at ``.rehearsal`` or at a file in it is refused (:func:`open_folder`, :func:`agent_file`)
         if (text := agent_file(ctx, who, FAILED)) is None:
             continue
         if (
@@ -1782,31 +1792,37 @@ def live_check(ctx: Ctx) -> None:
     previous item's ``<item>-done`` step is in the planter's journal). Then every row of :func:`phase2_rows` is evaluated once and printed as
     PASS or PENDING, and each check of :func:`faults` as PASS or FAIL. Only a row's description, a rule name, an exception's type or the first line of a lab
     text is printed (:func:`scrub`: a line that names a hidden run is replaced by a pointer), never a record. A step that crashes is PENDING (a row, the release)
-    or FAIL (a check), by the exception's type.
+    or FAIL (a check), by the exception's type. An error of :func:`hand_over` is a FAIL too, whatever its kind (D-197).
 
     Raises
     ------
     StageError
-        If a check of :func:`faults` fails, after printing everything.
+        If a check of :func:`faults` fails or :func:`hand_over` failed, after printing everything.
     """
     bad = 0
     try:
         hand_over(ctx)
-    except OSError as error:
-        print(f"hand over to the planter: PENDING ({type(error).__name__} copying the go files)")
-    except StageError as error:  # a link or pipe in a predecessor's folder: a fault, and the rows are still printed
+    except (OSError, StageError) as error:  # a link or pipe in a predecessor's folder, or a lock or go file that cannot be written (no permission, a full disk): the successor would wait for its go file for ever, so a fault (D-197); the rows are still printed
         bad += 1
-        print(f"{'FAIL':8}hand over to the planter: {scrub(str(error), 'see the lab journal; the text names a hidden run')}")
+        text = str(error) if isinstance(error, StageError) else f"{type(error).__name__} in the hand-over (lock or go files)"  # an OSError's text holds a path: the kind only
+        print(f"{'FAIL':8}hand over to the planter: {scrub(text, 'see the lab journal; the text names a hidden run')}")
     items, folder = planter_items(ctx), folder_of(ctx, ctx.planter)
     print(f"lab.phase is {ctx.phase} (the acceptance run is at 2); the planter's slot is run by {ctx.planter}")
     for n, item in enumerate(items):
         if not (folder / f"go_{item}").exists():
             try:
-                if folder.is_dir() and go_ready(ctx, items, n):
-                    tell(ctx, ctx.planter, f"go_{item}", "go\n", replace=False)
-                print(f"go_{item}: " + ("released now" if (folder / f"go_{item}").exists() else "not yet" + ("" if folder.is_dir() else " (the planter has not started)")))
-            except Exception as error:
+                ready = folder.is_dir() and go_ready(ctx, items, n)
+            except Exception as error:  # a record that is not whole yet: the next heartbeat looks again
                 print(f"go_{item}: PENDING ({type(error).__name__} reading the records)")
+                break
+            try:
+                if ready:
+                    tell(ctx, ctx.planter, f"go_{item}", "go\n", replace=False)
+            except (OSError, StageError) as error:  # a go file that cannot be written: the planter would wait for it for ever, as in the hand-over (D-197)
+                bad += 1
+                print(f"{'FAIL':8}go_{item}: {type(error).__name__} writing the go file")
+                break
+            print(f"go_{item}: " + ("released now" if (folder / f"go_{item}").exists() else "not yet" + ("" if folder.is_dir() else " (the planter has not started)")))
             break
     else:
         print(f"every go file is written ({len(items)})")
