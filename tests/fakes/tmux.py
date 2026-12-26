@@ -8,10 +8,11 @@ tmux server, the panes outlive the process that created them: each pane is a det
 that runs the command, writes its output and exit status, and (without ``remain-on-exit``)
 removes the session. ``new-session`` of an existing name fails as the real one does.
 
-A pane outlives the ``tmux`` client that made it but not the test run: when the process that adopted it (the test
-worker, a child subreaper) ends, with no teardown (the run was interrupted, and execnet killed the worker), the
-wrapper kills its command. Each pane is a session of its own, so nothing else would ever end it (25-26 Dec 2026:
-panes and ``podman-hpc`` left with parent 1 for hours on a login node).
+A pane outlives the ``tmux`` client that made it but not the test run: ``conftest.no_process_outlives_the_tests`` puts the
+worker's pid in ``AUTORESEARCH_TEST_WORKER``, and when that process has ended with no teardown (the run was interrupted, and
+execnet killed the worker), the wrapper kills its whole process group, the command and the children that share it (``serve``'s
+trial steps, a container's ``claude``). Each pane is a session of its own, so nothing else would ever end it (25-26 Dec 2026:
+panes and ``podman-hpc`` left with parent 1 for hours on a login node). Without the variable nothing is killed.
 """
 
 import contextlib
@@ -26,7 +27,6 @@ from pathlib import Path
 
 from process_alive import (
     alive,
-    orphaned,
 )  # written next to this program by ``conftest.write_fake``
 
 
@@ -46,8 +46,8 @@ def save(path, info):
     os.replace(temporary, path)
 
 
-def pane(folder, name, client, command):
-    """The detached wrapper: run ``command``, record how it ended. ``client`` is the pid of the ``tmux`` client that made it."""
+def pane(folder, name, command):
+    """The detached wrapper: run ``command``, record how it ended."""
     state = folder / f"{name}.json"
     out = (folder / f"{name}.out").open("ab")
     keys = (folder / f"{name}.in").open(
@@ -59,18 +59,20 @@ def pane(folder, name, client, command):
         info["child"] = child.pid
         save(state, info)
     signal.signal(signal.SIGHUP, lambda *a: child.terminate())
-    adopter = None  # whoever adopts this wrapper once its client has ended: the worker, or process 1
+    worker = int(
+        os.environ.get("AUTORESEARCH_TEST_WORKER", 0)
+    )  # 0: not under the test fixture
     while True:
         try:
             status = child.wait(0.1)
             break
         except subprocess.TimeoutExpired:
-            if adopter is None and os.getppid() != client:
-                adopter = os.getppid()
-            elif adopter is not None and orphaned(
-                adopter
-            ):  # the worker is gone: no teardown will come
-                child.kill()  # its own children (``podman-hpc run``, ``claude``) end when theirs does (``orphaned``)
+            if worker and not alive(
+                worker
+            ):  # the worker is gone, so no teardown will come
+                os.killpg(
+                    os.getpgrp(), signal.SIGKILL
+                )  # the wrapper is its session's leader: this ends it too
     with locked(folder):
         try:
             info = json.loads(state.read_text())
@@ -85,7 +87,7 @@ def pane(folder, name, client, command):
 
 def main(argv):
     if argv[0] == "--pane":
-        pane(Path(argv[1]), argv[2], int(argv[3]), argv[4:])
+        pane(Path(argv[1]), argv[2], argv[3:])
         return 0
     assert argv[0] == "-S", argv
     folder = Path(argv[1]).parent / "fake_tmux"
@@ -116,7 +118,7 @@ def main(argv):
             if not (folder / f"{name}.in").exists():
                 os.mkfifo(folder / f"{name}.in")
             wrapper = subprocess.Popen(
-                [sys.executable, __file__, "--pane", str(folder), name, str(os.getpid()), *rest[:end]],
+                [sys.executable, __file__, "--pane", str(folder), name, *rest[:end]],
                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, cwd=before[before.index("-c") + 1] if "-c" in before else None,
             )  # fmt: skip  # ``-c``: the start directory

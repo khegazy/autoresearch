@@ -23,6 +23,7 @@ from helpers import (
     processes_under,
     reap_orphan_zombies,
     wait_for,
+    write_fake,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -129,13 +130,13 @@ def test_the_fake_panes_end_when_the_worker_that_started_them_is_killed(tmp_path
         "    Path(__file__).with_name('holder').write_text(str(lab.holder))  # the lab's folder outside tmp_path\n"
         "    os.kill(os.getpid(), signal.SIGKILL)\n"
     )  # fmt: skip
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", "test_killed.py", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--basetemp", "inner"],
-        cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")]))},
-        capture_output=True, text=True, timeout=120,
-    )  # fmt: skip
-    assert done.returncode == -signal.SIGKILL, done.stdout + done.stderr
-    try:
+    try:  # the run, too, is inside: a timeout or a run that dies before it writes ``holder`` still reaches the cleanup
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "test_killed.py", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--basetemp", "inner"],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")]))},
+            capture_output=True, text=True, timeout=120,
+        )  # fmt: skip
+        assert done.returncode == -signal.SIGKILL, done.stdout + done.stderr
         wait_for(
             lambda: not processes_under(tmp_path),
             "the killed run's fake panes, containers and agents to end",
@@ -146,3 +147,28 @@ def test_the_fake_panes_end_when_the_worker_that_started_them_is_killed(tmp_path
                 os.kill(pid, signal.SIGKILL)
         if (tmp_path / "holder").exists():
             shutil.rmtree((tmp_path / "holder").read_text(), ignore_errors=True)
+
+
+def test_a_pane_started_after_its_worker_has_ended_is_killed_with_all_its_processes(
+    tmp_path,
+):
+    """The worker is gone before the pane's first look (a run killed while the ``tmux`` client still runs, or before the wrapper
+    starts): the wrapper must still end its command and the command's own children, which share its process group."""
+    worker = subprocess.Popen(["true"])
+    worker.wait()
+    write_fake(tmp_path, "tmux", "tmux")
+    (tmp_path / "main").mkdir()
+    try:
+        subprocess.run(
+            [tmp_path / "tmux", "-S", str(tmp_path / "main" / "tmux.sock"), "new-session", "-d", "-s", "x", "-c", str(tmp_path), "--", "sh", "-c", "sleep 65 & wait"],
+            env={**os.environ, "AUTORESEARCH_TEST_WORKER": str(worker.pid)}, check=True, timeout=30,
+        )  # fmt: skip
+        wait_for(
+            lambda: not processes_under(tmp_path),
+            "the pane and its processes to end",
+            timeout=10,
+        )
+    finally:
+        for pid, _ in processes_under(tmp_path):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
