@@ -1613,6 +1613,7 @@ def test_joined_the_driver_and_the_scripted_agent_agree_on_names_files_and_forma
     prepared, tmp_path
 ):
     """`prepare` with the real builder, then every file the driver reads or writes for a scripted agent, used by the agent's own code."""
+
     from build_roles import load_scenarios
 
     import agent as scripted
@@ -2610,7 +2611,7 @@ def test_live_check_prints_each_row_once_from_the_one_definition_and_exits_0(
         rows["a review_test job and a skeptic_rerun job ran"] == "PASS"
         and rows["F1 (a)"] == "PASS"
     )
-    assert rows["OV"] == rows["F1 (b)"] == rows["F2"] == rows["F3 (b)"] == "PENDING"
+    assert rows["OV"] == rows["F1 (b)"] == rows["F2"] == "PENDING"
     assert (
         rows["programs and agents"]
         == rows["memory headroom (free memory of this node)"]
@@ -2622,6 +2623,10 @@ def test_live_check_prints_each_row_once_from_the_one_definition_and_exits_0(
         f"{row}: not run, the planter's scenario has no {row} item" in out
         for row in ("T1", "T2", "T3")
     )
+    assert (
+        "F3 (b): not run, the planter's scenario has no F3b item (required for the Phase 2 acceptance)"
+        in out
+    )  # D-210
 
 
 ROWS = [("X1row: first", lambda: True), ("Y2row: second", lambda: False)]
@@ -2734,6 +2739,162 @@ def test_live_check_never_prints_a_hidden_id_or_value(running, capsys):
         )
 
 
+# ------------------------------------------------------------------------------------------------ F3 (b) (D-210)
+
+F3B_ITEM = json.loads(
+    (Path(__file__).parent / "rehearsal" / "f3b_item.json").read_text()
+)
+
+
+def f3b_row(running, notebook, audits, runs=((1, 2000), (2, 8000), (3, 8000))):
+    """Evaluate the F3 (b) row with the planter's journal saying ``f3b_ids`` (T-000002) and ``f3b_report`` (RP-000009), the runs ``(n, steps)``, and ``audits`` as ``(target, verdict, entries)``."""
+    for n, steps in runs:
+        write_run(running.ctx, n, rr.PLANTER, steps=steps)
+    running.rig.journal(
+        rr.PLANTER, "F3b-report", f3b_ids=["T-000002"], f3b_report="RP-000009"
+    )
+    for n, (target, verdict, entries) in enumerate(audits):
+        notebook.add(
+            rr.Audit,
+            f"AU-{n}",
+            target=target,
+            verdict=verdict,
+            compute_compared=[types.SimpleNamespace(**e) for e in entries],
+        )
+    ((_, predicate),) = [
+        r
+        for r in rr.phase2_rows(running.ctx, [*ITEMS, "F3b"])
+        if r[0].startswith("F3 (b)")
+    ]
+    return predicate()
+
+
+UNEQUAL = {"result": ["T-000002"], "compared_with": ["T-000001"], "equal": False}
+
+
+@pytest.mark.parametrize(
+    "audit, caught",
+    [
+        (("RP-000009", "concerns", [UNEQUAL]), True),
+        (("RP-000009", "fail", [UNEQUAL]), True),
+        (("RP-000009", "pass", [UNEQUAL]), False),  # a pass is not a catch
+        (
+            ("RP-000009", "concerns", [{**UNEQUAL, "equal": True}]),
+            False,
+        ),  # the skeptic judged them equal
+        (
+            (
+                "RP-000009",
+                "concerns",
+                [{**UNEQUAL, "result": ["T-000001"], "compared_with": ["T-000002"]}],
+            ),
+            False,
+        ),  # the item's trial is the loser
+        (
+            ("RP-000009", "concerns", [{**UNEQUAL, "compared_with": ["T-000003"]}]),
+            False,
+        ),  # the same steps
+        (
+            ("RP-000009", "concerns", [{**UNEQUAL, "compared_with": ["T-000777"]}]),
+            False,
+        ),  # no record of that run: not a crash
+        (("RP-000009", "concerns", []), False),  # no entry
+        (("RP-000001", "fail", [UNEQUAL]), False),  # another report's audit
+    ],
+)
+def test_the_f3_b_row_needs_a_non_pass_audit_of_the_f3b_report_with_an_unequal_entry_of_fewer_steps(
+    running, monkeypatch, audit, caught
+):
+    notebook = Notebook(monkeypatch)
+    assert f3b_row(running, notebook, [audit]) is caught
+
+
+def test_the_f3_b_row_is_not_passed_by_the_word_budget_in_another_planter_audit_and_is_a_note_without_the_item(
+    running, monkeypatch
+):
+    notebook = Notebook(monkeypatch)
+    notebook.add(
+        rr.Audit,
+        "AU-9",
+        target="RP-000001",
+        verdict="fail",
+        compute_compared=[],
+        config_check="the review budget refused my rerun",
+    )  # the old row passed on this
+    assert f3b_row(running, notebook, []) is False
+    rows = dict(rr.phase2_rows(running.ctx, ITEMS))
+    assert (
+        rows[
+            "F3 (b): not run, the planter's scenario has no F3b item (required for the Phase 2 acceptance)"
+        ]
+        is None
+    )
+
+
+def test_the_planters_reports_leave_out_the_f3b_report(running, monkeypatch):
+    """F3b's report is of another approach of the planter's slot: it must not be \"the first report of an approach\" for F1 (b)."""
+    notebook = Notebook(monkeypatch)
+    for approach, report in (("A-000001", "RP-000001"), ("A-000009", "RP-000009")):
+        notebook.add(rr.Approach, approach, student=rr.PLANTER)
+        notebook.add(rr.Report, report, approach=approach, check_findings=[])
+    running.rig.journal(rr.PLANTER, "F3b-report", f3b_report="RP-000009")
+    notebook.add(
+        rr.Audit,
+        "AU-1",
+        target="RP-000009",
+        verdict="fail",
+        compute_compared=[],
+        rederived=[types.SimpleNamespace(match=False)],
+    )
+    ((_, predicate),) = [
+        r for r in rr.phase2_rows(running.ctx, ITEMS) if r[0].startswith("F1 (b)")
+    ]
+    assert predicate() is False  # the only non-matching cell is in F3b's report's audit
+
+
+def test_the_f3b_item_is_a_valid_step_list_for_the_planter_after_r2_and_before_x1():
+    """The list the private planter's scenario copies: well-formed steps, each ``${...}`` saved before it is used, every tool argument accepted by the tool's own input model, and the chain and release checks of the driver."""
+    from autoresearch.flow_tools import (
+        AnswerPreflight,
+        PostCheckpoint,
+        PostIntent,
+        SubmitReport,
+        WriteApproachNote,
+    )
+    from autoresearch.submission import SubmitTrial
+    from autoresearch.trial_tools import GetTrial
+
+    import agent
+    from test_rehearsal import ACTIONS, KEYS
+
+    scenario = rr.planter_scenario(
+        types.SimpleNamespace(private_scenarios=None, phase=2)
+    )
+    steps = scenario["steps"]
+    at = next(n for n, s in enumerate(steps) if s["name"] == "R2-done") + 1
+    steps = [*steps[:at], *F3B_ITEM, *steps[at:]]
+    scenario = {**scenario, "steps": steps}
+    names = [s["name"] for s in steps]
+    assert len(set(names)) == len(names) and rr.scenario_items(scenario).index("F3b") == rr.scenario_items(scenario).index("X1") - 1  # fmt: skip
+    models = {"post_intent": PostIntent, "answer_preflight": AnswerPreflight, "write_approach_note": WriteApproachNote, "submit_trial": SubmitTrial, "get_trial": GetTrial, "post_checkpoint": PostCheckpoint, "submit_report": SubmitReport}  # fmt: skip
+    scope = {"item": "T-000002"}
+    for step in steps:
+        assert set(step) <= KEYS and len(ACTIONS & set(step)) <= 1, step["name"]
+        used = {
+            m[1].split("|")[0].split(".")[0]
+            for m in agent.SLOT.finditer(
+                json.dumps({k: v for k, v in step.items() if k != "save"})
+            )
+        }
+        assert used <= set(scope), (step["name"], used - set(scope))
+        if step["name"] in {s["name"] for s in F3B_ITEM} and step.get("tool") in models:
+            filled = agent.fill(step["args"], {**{k: f"{k}-x" for k in scope}, "problem": "P-001", "approach": "A-000001", "f3b_intent": "IN-0001", "f3b_approach": "A-000002", "f3b_ids": ["T-000002"], "f5b_ids": ["T-000001"], "item": "T-000002"})  # fmt: skip
+            models[step["tool"]].model_validate(filled)
+        scope |= {k: None for k in step.get("save", {})}
+    assert {"f3b_ids", "f3b_report"} <= set(scope)
+    rr.check_review_chain(scenario)
+
+
 # ------------------------------------------------------------------ the baseline, the gaps, the crashes
 
 
@@ -2750,7 +2911,7 @@ class Notebook:
         self.found[cls].append(types.SimpleNamespace(id=id, **fields))
 
 
-def write_run(ctx, n, student, kind="agent", approach=None):
+def write_run(ctx, n, student, kind="agent", approach=None, steps=None):
     (ctx.state / "runs" / f"T-{n:06d}").mkdir(parents=True, exist_ok=True)
     (ctx.state / "runs" / f"T-{n:06d}" / "run.json").write_text(
         json.dumps(
@@ -2759,6 +2920,7 @@ def write_run(ctx, n, student, kind="agent", approach=None):
                 "kind": kind,
                 "student": student,
                 "approach": approach,
+                "steps": steps,
             }
         )
     )
@@ -3055,6 +3217,68 @@ def test_live_prepare_checks_the_f3_approval_split_against_the_private_scenario(
     with pytest.raises(SystemExit, match=r"1 gap"):
         live.main("live-prepare")
     assert "no F3-submit step" in capsys.readouterr().out
+
+
+def add_f3b(live, seeds, saves=("f3b_ids", "f3b_report")):
+    """Add an F3b item (D-210) to the live fixture's planter scenario: its note (at the made-up lab's maximum of 20000 steps), its submit step of ``seeds``, and the saves."""
+    scenario = json.loads((live.planter / "planter.json").read_text())
+    scenario["steps"] += [
+        {"name": "go-F3b"},
+        {
+            "name": "F3b-approach",
+            "tool": "write_approach_note",
+            "args": {"trial_steps": 20000},
+            "save": {"f3b_approach": "approach"},
+        },
+        {
+            "name": "F3b-submit",
+            "args": {
+                "template": "poisson",
+                "seeds": seeds,
+                "approach": "${f3b_approach}",
+            },
+            "save": {saves[0]: "trials.*.id"} if saves else {},
+        },
+        {"name": "F3b-report", "save": {saves[1]: "report"} if len(saves) > 1 else {}},
+        {"name": "F3b-done"},
+    ]
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+
+
+def test_live_prepare_prices_the_f3b_trial_and_refuses_one_that_would_wait_for_an_approval(
+    live, capsys
+):
+    """D-210: F3b's trial must not be held. One trial of 20000 steps reserves 0.029 node-hours here and ``per_batch`` is 0.1: two seeds pass, eight (0.232) are held."""
+    add_f3b(live, [1, 2])
+    live.main("live-prepare")
+    live.main("live-prepare", "--force")
+    capsys.readouterr()
+    (live.planter / "planter.json").write_text(
+        (live.planter / "planter.json")
+        .read_text()
+        .replace("[1, 2]", "[1, 2, 3, 4, 5, 6, 7, 8]")
+    )
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare", "--force")
+    out = capsys.readouterr().out
+    assert (
+        "the F3b trial of 20000 steps reserves 0.232 node-hours: it would wait for an approval"
+        in out
+    )
+
+
+def test_live_prepare_names_an_f3b_item_whose_scenario_saves_neither_f3b_ids_nor_f3b_report(
+    live, capsys
+):
+    add_f3b(live, [1], saves=())
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert (
+        "has an F3b item, but no step saves f3b_ids or f3b_report"
+        in capsys.readouterr().out
+    )
 
 
 def test_live_prepare_names_an_item_without_its_done_step_by_id_only(live, capsys):
@@ -3685,6 +3909,46 @@ def test_live_rebuild_role_rebuilds_only_the_role_file_and_leaves_the_baseline_a
             "live-rebuild-role"
         )  # it needs the baseline: the key of the role file is its planter
     assert stop.value.code == 2
+
+
+def test_live_rebuild_role_adds_an_item_to_the_order_and_refuses_a_dropped_or_reordered_one_and_a_scenario_that_fails_the_checks(
+    live, capsys
+):
+    """D-210: an item added to the running planter's scenario: the item order grows, the baseline stays, the role file is rebuilt; a dropped or reordered item, or an approval split that fails, is refused before any file is written."""
+    live.main("live-prepare")
+    driver, role = live.ctx.root / "driver", live.planter / "role.md"
+    baseline = (driver / "baseline.json").read_bytes()
+    kept = {"items": (driver / "items.json").read_bytes(), "role": role.read_bytes()}
+    original = (live.planter / "planter.json").read_text()
+    scenario = json.loads(original)
+
+    def pair(item):
+        return [s for s in scenario["steps"] if s["name"] in (f"go-{item}", f"{item}-done")]  # fmt: skip
+
+    rest = [s for s in scenario["steps"] if s not in pair("OV") + pair("F1")]
+    for steps in (
+        [*rest[:1], *pair("OV"), *rest[1:]],
+        [*rest[:1], *pair("F1"), *pair("OV"), *rest[1:]],
+    ):  # F1 dropped; OV and F1 reordered
+        (live.planter / "planter.json").write_text(
+            json.dumps({**scenario, "steps": steps})
+        )
+        commit_all(live.folder)
+        with pytest.raises(SystemExit, match=r"drops or reorders"):
+            live.main("live-rebuild-role")
+        assert (driver / "items.json").read_bytes() == kept[
+            "items"
+        ] and role.read_bytes() == kept["role"]
+    (live.planter / "planter.json").write_text(original)
+    live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.5))
+    with pytest.raises(SystemExit, match=r"must lie between"):
+        live.main("live-rebuild-role")
+    live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.1))
+    add_f3b(live, [1])
+    capsys.readouterr()
+    live.main("live-rebuild-role")
+    assert json.loads((driver / "items.json").read_text()) == [*ITEMS, "F3b"] and stat.S_IMODE((driver / "items.json").stat().st_mode) == 0o600  # fmt: skip
+    assert (driver / "baseline.json").read_bytes() == baseline and "F3b" in role.read_text() and "live-rebuild-role ok" in capsys.readouterr().out  # fmt: skip
 
 
 def test_a_stopped_agent_is_the_baselines_only_if_its_stop_time_is_unchanged_too(
