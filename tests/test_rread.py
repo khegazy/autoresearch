@@ -1063,3 +1063,40 @@ def test_compose_passes_on_the_first_line_of_hydras_message_cut_clean_and_withou
         detail["T-4"] == ""
     )  # a file name too long is an ``OSError`` that names a file of the lab's Python
     assert str(repo.parent / "work") not in " ".join(detail.values())
+
+
+def test_compose_detail_never_shows_the_value_of_an_environment_variable(
+    tmp_path, monkeypatch
+):
+    """Review of D-213: Hydra resolves a defaults-list interpolation, so ``${oc.env:PATH}`` in a committed group option puts the
+    lab's ``PATH`` (host folders of the owner) into Hydra's first line, which ``submit_trial`` shows to the student when only the
+    call's group override selects that option."""
+    repo, _ = conf_repo(tmp_path, decay=("0.0",))
+    sha = commit_files(
+        repo, {"conf/optim/sgd.yaml": "defaults:\n  - sub: ${oc.env:PATH}\nlr: 0.1\n"}
+    )
+    with_, without = run_compose(
+        monkeypatch, repo, [("T-1", sha, ["optim=sgd"]), ("T-2", sha, [])]
+    ).lines
+    assert (
+        with_["error"] == rread.COMPOSE_HYDRA and "values" in without
+    )  # gate 3.7 would refuse with this detail
+    first = os.environ["PATH"].split(":")[0]
+    assert first not in with_["detail"]
+
+
+def test_compose_flags_a_group_option_it_cannot_find_and_not_a_key_the_config_lacks(
+    tmp_path, monkeypatch
+):
+    """Review of D-213 (L1): a group option may come from the program's own ``ConfigStore`` or a search path the child never reads, so
+    ``submit_trial`` must not refuse it; a key the configuration lacks is the error gate 3.7 is for."""
+    repo, [a] = conf_repo(tmp_path, decay=("0.0",))
+    missing, lacking = run_compose(
+        monkeypatch,
+        repo,
+        [("T-1", a, ["optim=nowhere"]), ("T-2", a, ["optim.momentum=0.9"])],
+    ).lines
+    assert missing["error"] == rread.COMPOSE_HYDRA and missing["option_missing"] is True
+    assert (
+        lacking["error"] == rread.COMPOSE_HYDRA and lacking["option_missing"] is False
+    )

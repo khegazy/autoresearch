@@ -1570,10 +1570,12 @@ relative to that stored value is not applied; it files a `direction_change` requ
       P14).
    7. *Overrides compose at the commit* (D-213). For a call with overrides on a template that names a
       `config` (a comparison batch takes no overrides, so it is not checked), the lab composes the commit's Hydra configuration with the call's
-      overrides, the seed and the steps in the `rread` `compose` child (under the lock, because only now is the
-      commit in `project/`); if Hydra refuses that but composes the same commit without the call's overrides, the
-      call is refused with `invalid` and Hydra's first message line, before any trial or reservation. Every other
-      outcome (no Hydra, a limit, the deadline, a base configuration that fails alone) lets the call go on.
+      overrides, the seed and the steps in the `rread` `compose` child (under the lock, because only from gate 3.3 is the
+      commit in `project/`; it runs after gates 4 to 9, so a call they refuse starts no child); if Hydra refuses that,
+      for a reason other than a group option it cannot locate (which may come from the program's `ConfigStore` or a search
+      path the child never reads), but composes the same commit without the call's overrides, the call is refused with
+      `invalid` and Hydra's first message line, with every value of the child's environment cut out, before any trial or
+      reservation. Every other outcome (no Hydra, a limit, the deadline, a base configuration that fails alone) lets the call go on.
 4. **Pause.** Usage pause or professor pause refuses with `paused`.
 5. **Key-finding gate.** No key finding without a response or an open question to its author
    (Plan L404).

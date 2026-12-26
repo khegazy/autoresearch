@@ -744,8 +744,14 @@ def test_no_compose_child_starts_without_a_config_or_without_overrides(
         "import sys; sys.exit('no hydra here')",
         "import time; time.sleep(30)",
         f"import json; print(json.dumps({{'trial': 'with', 'error': {rread.COMPOSE_NO_HYDRA!r}}}))",
+        f"import json; print(json.dumps({{'trial': 'with', 'error': {rread.COMPOSE_HYDRA!r}, 'detail': 'x', 'option_missing': True}})); print(json.dumps({{'trial': 'without', 'values': {{}}}}))",
     ],
-    ids=["child crashes", "child times out", "no Hydra"],
+    ids=[
+        "child crashes",
+        "child times out",
+        "no Hydra",
+        "a group option the child cannot find (ConfigStore, search path)",
+    ],
 )
 def test_a_check_that_cannot_run_does_not_block_the_call(conf_rig, monkeypatch, child):
     conf_commit(conf_rig, 0.0)
@@ -1666,3 +1672,20 @@ def test_nothing_a_trigger_writes_or_says_names_a_hidden_run_or_its_timing(rig):
         "skeptic-C-P-001-01",
         "skeptic-RP-001",
     ]  # the candidate's audit started at its release, the report's at its submission
+
+
+def test_a_paused_agent_holds_the_lock_for_no_compose_child(conf_rig, monkeypatch):
+    """Review of D-213: a committed 1 MiB ``conf/config.yaml`` keeps the child busy to its 11 s deadline (measured on a login node),
+    all under the lab's lock; a call that a later cheap gate (pause, budget) refuses must not pay that hold each time."""
+    conf_commit(conf_rig, 0.0)
+
+    def refuse(*args, **kw):
+        raise AssertionError(
+            "a compose child started for a call the pause gate refuses"
+        )
+
+    monkeypatch.setattr(rread, "Child", refuse)
+    monkeypatch.setattr(conf_rig.sub, "agent_state", lambda agent: "paused")
+    with pytest.raises(Refusal) as refused:
+        submit(conf_rig, "optim.lr=0.5")
+    assert refused.value.code == "paused"

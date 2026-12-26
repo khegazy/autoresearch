@@ -633,8 +633,9 @@ def compose(request: dict[str, Any]) -> None:
     leaves nothing behind), ``keys`` (dotted Hydra keys) and ``items``, each ``{"trial", "commit", "config", "overrides"}``: ``config``
     is the primary file's path in the project (it has a folder) and ``overrides`` the trial's, as the launcher passes them. One line per
     item, in order: ``{"trial", "values"}`` (the keys the composed configuration holds, as the plain data of
-    ``OmegaConf.to_container(resolve=False)``: an interpolation stays its text, so no resolver runs and no environment variable is read,
-    as in the ``.hydra/config.yaml`` Hydra writes) or ``{"trial", "error"}`` with one of the phrases :data:`COMPOSE_FILES`,
+    ``OmegaConf.to_container(resolve=False)``: an interpolation in a value stays its text,
+    as in the ``.hydra/config.yaml`` Hydra writes; Hydra does resolve one in a defaults list, so the child runs with only ``PATH`` and ``LANG``
+    and a ``detail`` shows neither) or ``{"trial", "error"}`` with one of the phrases :data:`COMPOSE_FILES`,
     :data:`COMPOSE_YAML`, :data:`COMPOSE_HYDRA` (with ``detail``: the first line of Hydra's message, at most :data:`COMPOSE_DETAIL` characters,
     printable characters only, the folder it composed in written ``<config>``, empty unless the error is Hydra's or OmegaConf's own; D-213), :data:`COMPOSE_NO_HYDRA`. The caller gives it the deadline of :data:`COMPOSE_BASE_S` and :data:`COMPOSE_ITEM_S`; it composes each item it is given, so the caller sends each distinct (commit, config, overrides) once.
 
@@ -775,8 +776,12 @@ def compose(request: dict[str, Any]) -> None:
             print(json.dumps({"trial": item["trial"], "values": values}), flush=True)
         except Exception as error:  # the first line only, cut: ``submit_trial`` shows it to a student (D-213)
             first = str(error).split("\n")[0].replace(str(staged[where]), "<config>").replace(str(work), "<config>")  # fmt: skip
+            for value in sorted({v for env in os.environ.values() for v in (env, *env.split(os.pathsep)) if len(v) >= 4}, key=len, reverse=True):  # fmt: skip
+                first = first.replace(
+                    value, "<environment>"
+                )  # Hydra resolves ``${oc.env:...}`` in a defaults list, so a message can hold the child's PATH (D-213 review)
             detail = "".join(c for c in first if c.isprintable())[:COMPOSE_DETAIL] if type(error).__module__.split(".")[0] in ("hydra", "omegaconf") else ""  # an ``OSError`` names the lab's own files  # fmt: skip
-            print(json.dumps({"trial": item["trial"], "error": COMPOSE_HYDRA, "detail": detail}), flush=True)  # fmt: skip
+            print(json.dumps({"trial": item["trial"], "error": COMPOSE_HYDRA, "detail": detail, "option_missing": type(error).__name__ == "MissingConfigException"}), flush=True)  # a group option Hydra cannot find may come from the program's own ``ConfigStore`` or a search path, which the child never reads (D-213 review)  # fmt: skip
 
 
 def compose_lines(
