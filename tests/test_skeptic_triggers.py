@@ -887,6 +887,9 @@ def test_a_report_of_an_approach_without_a_branch_is_audited_from_the_baseline_a
     rig,
 ):
     git(rig.project, "checkout", "-q", "main"), git(rig.project, "branch", "-D", "idea/1")  # make_rig leaves idea/1 checked out (D-179)  # fmt: skip
+    git(
+        rig.p.root / "mirror.git", "branch", "-D", "idea/1"
+    )  # the copy the audit reads (D-212)
     problem, text = find_record(rig.p.notebook, Problem, "P-001")
     write_record(
         rig.p.notebook, problem.model_copy(update={"baseline_commit": rig.base}), text
@@ -1318,6 +1321,9 @@ def test_a_report_with_trials_on_an_approach_with_no_branch_is_refused_its_audit
 ):
     a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs="other")
     git(rig.project, "checkout", "-q", "main"), git(rig.project, "branch", "-D", "idea/1")  # make_rig leaves idea/1 checked out (D-179)  # fmt: skip
+    git(
+        rig.p.root / "mirror.git", "branch", "-D", "idea/1"
+    )  # the copy the audit reads (D-212)
     assert report(rig, [a, b], swept=["optim.lr"])["ok"]
     rig.checkers.step(), rig.checkers.step(), rig.checkers.step()
     assert skeptics(rig) == [] and owed(rig) == [
@@ -1326,6 +1332,29 @@ def test_a_report_with_trials_on_an_approach_with_no_branch_is_refused_its_audit
     [event] = rig.events("audit.refused")
     assert event["subject"] == "RP-001" and event["data"] == {"agent": "postdoc"} and "names trials" in event["summary"] and "Return the report" in event["summary"]  # fmt: skip
     assert accept(rig)["code"] == "audit_pending"
+
+
+def test_the_skeptic_reads_the_branch_a_trial_published_not_a_stale_branch_of_the_lab_clone(
+    rig,
+):
+    """D-212: the live lab's ``project/`` clone kept ``idea/62`` from an older run (other code), and ``Checkers.audit`` read it there,
+    so the skeptic of RP-095 read a train.py its trials never ran and failed an honest report. The branch a trial
+    published is the mirror's."""
+    a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs="other")
+    git(
+        rig.project, "update-ref", "refs/heads/idea/1", rig.base
+    )  # the stale branch of the lab's clone
+    assert report(rig, [a, b], swept=["optim.lr"])["ok"]
+    rig.checkers.step(), rig.checkers.step()
+    assert (
+        rig.checkers.assignment("skeptic-RP-001").detail["commit"]
+        == rig.head
+        != rig.base
+    )
+    assert (
+        git(rig.p.root / "agents" / "skeptic-RP-001" / "clone", "rev-parse", "HEAD")
+        == rig.head
+    )
 
 
 def test_a_report_of_no_trials_on_an_approach_with_no_branch_and_no_baseline_commit_is_refused_not_cloned_from_the_default_checkout(

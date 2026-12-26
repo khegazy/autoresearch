@@ -1766,7 +1766,8 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    whose audit is owed and not written (`flow_tools.unaudited`) and whose skeptic has no session record
    (`resume.json`), so a crash inside the clone loses nothing and the start is repeated at the next step.
    Whether an audit is pending is read from the `Audit` records and stored nowhere. The report's clone is at
-   its approach branch's head when the audit starts (the problem's baseline commit if the approach has no
+   its approach branch's head when the audit starts, as a trial published it to `mirror.git` (D-212; the lab's
+   `project/` clone keeps no approach branch) (the problem's baseline commit if the approach has no
    branch, and the assignment's `detail.clone_from` says so), a candidate's at its commit. A key finding
    is started by `Checkers.start_audits` through `flow_tools.unaudited`, as a report is (package E reads the record, as D-136 does, and does not call `Checkers.audit` itself; D-138).
 2. **Gap flag** (Plan L232; phase2 Sec. 2.3, item 4; revision 6 review, finding 7). At a

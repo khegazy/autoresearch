@@ -41,7 +41,14 @@ Write each check into the audit field that holds it.
    is a typed number that escaped the lab's check. Report each one you find.
 3. **Method against code** (`method_vs_code`). Read what the report says the method is, then read the code at the
    commit. Does the code do what the text says? Are the units, shapes and boundary conditions as claimed? Is any
-   evaluation file touched? A trial whose `pending_capabilities` (in its run record, from `get_trial`) is not empty ran with code from an
+   evaluation file touched? Read each trial's code at that trial's own `commit` (from `get_trial`):
+   `git show <commit>:<path>` and `git grep <pattern> <commit>`. `/work` holds the head of the approach's branch, which
+   can be later than a trial's commit, so `grep` or `sed` on the files in `/work` can show code the trial never ran.
+   *Why:* an audit of the test lab failed an honest report by quoting `/work` (another commit) as the trial's code.
+   If you conclude a setting has no effect, check that against the results: two arms with the same code,
+   configuration and seed usually write identical files, so equal `outputs` hashes (in the result from `get_trial`;
+   an empty list proves nothing) support the claim and different ones need an explanation. Your rerun (item 8), once
+   it has run, shows how far a repeat of one configuration moves. A trial whose `pending_capabilities` (in its run record, from `get_trial`) is not empty ran with code from an
    open pull request: say so in the audit when a claim rests on such a trial.
 4. **References** (`references_checked`). Does each cited source say what the report uses it for? A reference the
    library lists as verified still has to support the claim.

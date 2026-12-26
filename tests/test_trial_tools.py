@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import pytest
 from autoresearch.records import (
@@ -94,6 +95,23 @@ def test_a_wrong_argument_name_is_refused_with_every_error_and_the_tools_argumen
         got["reason"]
         == "trial: Field required; id: Extra inputs are not permitted (get_trial takes trial)"
     )
+
+
+def test_an_argument_holding_tool_call_markup_is_refused_by_name(tmp_path):
+    """The live test lab's skeptic ran three ``write_audit`` arguments into ``config_check`` (``</config_check>``, then
+    ``<parameter name="rederived">``), and the audit was stored with no re-derived cells and no body (D-212)."""
+    lab = make_phase1(tmp_path)
+    got = lab.call(
+        lab.agent,
+        "get_trial",
+        trial='T-000001\n<parameter name="x">1</parameter>',
+    )
+    assert got["code"] == "invalid" and got["reason"].startswith(
+        "trial holds '<parameter name=': tool-call markup"
+    )
+    assert (
+        lab.call(lab.agent, "get_trial", trial="T-000001")["code"] != "invalid"
+    )  # a clean call reaches the tool
 
 
 def test_get_trial_returns_state_run_result_score_and_the_two_log_tails(tmp_path):
@@ -850,3 +868,24 @@ def test_a_visible_trial_never_shows_an_hb_id(tmp_path):
     ids = submit(lab, seeds=(0, 1))
     shown = json.dumps([lab.call(lab.agent, "get_trial", trial=t) for t in ids])
     assert "HB-" not in shown and "B-000001" in shown
+
+
+def test_review_tool_call_markup_check_lets_a_dolfin_parameters_file_through():
+    """Adversarial review of D-212: legacy FEniCS/DOLFIN parameter files are XML of ``<parameter key=... value=.../>``
+    lines, so a PDE report or note quoting one is legitimate text, not merged tool-call arguments."""
+    from autoresearch.lab_tools import TOOL_CALL_TEXT
+
+    assert not re.search(
+        TOOL_CALL_TEXT,
+        json.dumps('<parameter key="linear_solver" type="string" value="gmres"/>'),
+    )
+
+
+def test_review_tool_call_markup_check_catches_a_close_tag_named_after_the_argument(
+    tmp_path,
+):
+    """Adversarial review of D-212: AU-034's merge began with ``</config_check>`` (the argument's own name); a merge that
+    then opens the next argument by its name carries no ``<parameter`` and must still be refused."""
+    lab = make_phase1(tmp_path)
+    got = lab.call(lab.agent, "get_trial", trial="T-000001</trial>\n<other>1</other>")
+    assert got["code"] == "invalid" and "'</trial>'" in got["reason"]
