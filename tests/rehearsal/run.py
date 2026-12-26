@@ -122,6 +122,7 @@ from agent import (  # tests/rehearsal is on the path: pyproject.toml, and a scr
     FAILED,
     FOLDER,
     GO,
+    SLOT,
     STEPS,
     USAGE_REQUEST,
 )
@@ -1154,6 +1155,12 @@ def check_approval_split(
                 raise StageError(f"the {submit} step names the template {step['args'].get('template')!r}, which is not a template of the lab")  # fmt: skip
             single, batch = (quote(template, trial_steps, s)[1] for s in ([0], seeds))
         approval = lab.budget.approval
+        if (
+            submit == "F3b-submit" and trial_steps > template.max_steps
+        ):  # write_approach_note refuses it
+            raise StageError(
+                f"the F3b note asks for {trial_steps} steps, more than the template's {template.max_steps}"
+            )
         if submit == "F3b-submit" and (single > approval.per_trial or batch > approval.per_batch):  # fmt: skip
             raise StageError(f"the F3b trial of {trial_steps} steps reserves {max(single, batch) / 1000:g} node-hours: it would wait for an approval (per_trial {approval.per_trial / 1000:g}, per_batch {approval.per_batch / 1000:g})")  # fmt: skip
         if submit == "F3-submit":
@@ -1163,6 +1170,29 @@ def check_approval_split(
                 raise StageError(f"budget.approval.per_trial of {approval.per_trial / 1000:g} node-hours holds one trial of {trial_steps} steps ({single / 1000:g})")  # fmt: skip
             if not single < approval.per_batch < batch:
                 raise StageError(f"budget.approval.per_batch of {approval.per_batch / 1000:g} must lie between one trial of {trial_steps} steps ({single / 1000:g}) and the F3 batch of {len(seeds)} seeds ({batch / 1000:g}) node-hours")  # fmt: skip
+
+
+def check_slots(scenario: dict) -> None:
+    """Every ``${variable}`` of a step of the planter's ``scenario`` must be saved by an earlier step (``item`` is the ``each`` step's own): a scenario that fails here would stop at that step in the live lab, hours in.
+
+    Raises
+    ------
+    StageError
+        Naming the step and the variables (never a value).
+    """
+    saved = {"item"}
+    for step in scenario["steps"]:
+        used = {
+            m[1].split("|")[0].split(".")[0]
+            for m in SLOT.finditer(
+                json.dumps({k: v for k, v in step.items() if k != "save"})
+            )
+        }
+        if used - saved:
+            raise StageError(
+                f"step {step['name']} uses {', '.join(sorted(used - saved))} before a step saves it"
+            )
+        saved |= set(step.get("save", {}))
 
 
 REVIEW_MAY_FAIL = (
@@ -1872,6 +1902,7 @@ def live_prepare(ctx: Ctx) -> None:
     attempt(lambda: (load_config(ctx.private), Settings.model_validate(s)))  # the lab's models: ``serve`` reads lab.yaml with them
     attempt(lambda: check_config_repos(ctx.private, Path(s["paths"]["site_file"])))  # both configuration repositories committed: ``serve`` checks them at its start
     attempt(lambda: check_approval_split(s, yaml.safe_load(Path(s["paths"]["site_file"]).read_text()), scenario, strict=True))  # the F3 (a) batch is held, a single trial is not
+    attempt(lambda: check_slots(scenario))  # no step uses a variable that no earlier step saved
     attempt(lambda: check_review_chain(scenario))  # no failed review of F5b, F6, F4 or T3 may end the approach before the items that follow it (D-200)
 
     def serve_stopped() -> None:  # what it does between the baseline and its restart would count
@@ -1917,25 +1948,29 @@ def live_rebuild_role(ctx: Ctx) -> None:
     Raises
     ------
     StageError
-        If the scenario folder cannot be built into a role file (:func:`build_private_role_file`: outside the public repository, a scenario for the slot, its output folder mode 700), the new scenario fails the review-chain or approval-split check, an item of the old order is dropped or reordered, or git cannot say whether the file is tracked.
+        If the scenario folder cannot be built into a role file (:func:`build_private_role_file`: outside the public repository, a scenario for the slot, its output folder mode 700), the new scenario fails the review-chain or approval-split check, an item of the old order is dropped or reordered, an item is inserted before one the planter has started and not finished, or git cannot say whether the file is tracked.
     """
     folder, role, s = ctx.private / "planter", ctx.private / "planter" / "role.md", raw(ctx.private)
     try:
         (scenario,) = (sc for a, sc in load_scenarios(folder=folder).items() if a.split("-")[0] == PLANTER_SLOT)  # fmt: skip
-    except ValueError as error:
-        raise StageError(f"the planter's scenario cannot be read from {folder}: {error!r}") from error
-    check_review_chain(scenario)
-    check_approval_split(s, yaml.safe_load(Path(s["paths"]["site_file"]).read_text()), scenario, strict=True)
-    old, new = planter_items(ctx), scenario_items(scenario)
+        check_slots(scenario)
+        check_review_chain(scenario)
+        check_approval_split(s, yaml.safe_load(Path(s["paths"]["site_file"]).read_text()), scenario, strict=True)
+    except Exception as error:  # a failed check's own sentence (it names steps and items only); any other error by its type: its text may hold a path or a lab.yaml value
+        raise StageError(scrub(str(error) if isinstance(error, StageError) else type(error).__name__, "see the planter's scenario", type(error).__name__)) from error  # fmt: skip
+    old, new, done = planter_items(ctx), scenario_items(scenario), done_steps(ctx, ctx.planter)
     kept = iter(new)  # ``in`` on an iterator consumes it up to the match: a subsequence test
     if not all(item in kept for item in old):
         raise StageError(f"the new scenario drops or reorders an item of the running one: {old} is not a subsequence of {new}")  # fmt: skip
-    write_items(ctx, scenario)
+    for started in (i for i in old if f"go-{i}" in done and f"{i}-done" not in done):  # an item the planter is in the middle of
+        if any(new.index(i) < new.index(started) for i in new if i not in old):
+            raise StageError(f"an item is inserted before {started}, which the planter has started and not finished: its steps would run first, in the middle of {started}")  # fmt: skip
     try:
         build_private_role_file(folder, role, PLANTER_SLOT, ctx.first_planter)
         check_private(role)  # mode 600 in a mode-700 folder
     except (ValueError, KeyError, OSError) as error:
         raise StageError(f"the planter's role file cannot be built from {folder}: {error!r}") from error
+    write_items(ctx, scenario)  # last: a failed build leaves the order as it was
     try:
         tracked = lab_git(ctx.private, "ls-files", "--", "planter/role.md")
     except RuntimeError as error:

@@ -1643,9 +1643,16 @@ class Checkers:
                 raise Refusal("invalid", "equal is true, but these trials were trained differently: " + ", ".join(f"{t} {r.steps} steps, template {r.template}" for t, r in runs.items()))  # fmt: skip
         if assignment.target.startswith("RP-"):
             text = f"{report.claim} {report.summary}"
+            cited = set(report.trial_ids)
             for t in sorted(set(LAB_ID.findall(text))):
-                if t.startswith("T-") and t in visible and t not in {*report.trial_ids, *compared}:  # fmt: skip
-                    raise Refusal("invalid", f"{assignment.target}'s claim or summary names {t}, which it does not cite: compare its training compute with the report's trials in compute_compared")  # fmt: skip
+                weighed = any((t in c.result and cited & {*c.compared_with}) or (t in c.compared_with and cited & {*c.result}) for c in a.compute_compared)  # fmt: skip
+                if (
+                    t.startswith("T-")
+                    and t in visible
+                    and t not in cited
+                    and not weighed
+                ):
+                    raise Refusal("invalid", f"{assignment.target}'s claim or summary names {t}, which it does not cite: compare its training compute with the report's trials in compute_compared (an entry with {t} on one side and a trial of the report on the other)")  # fmt: skip
         if a.rerun_trial and not any(
             t == a.rerun_trial
             and r.student == agent.lab_id

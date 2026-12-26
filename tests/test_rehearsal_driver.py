@@ -2877,20 +2877,14 @@ def test_the_f3b_item_is_a_valid_step_list_for_the_planter_after_r2_and_before_x
     names = [s["name"] for s in steps]
     assert len(set(names)) == len(names) and rr.scenario_items(scenario).index("F3b") == rr.scenario_items(scenario).index("X1") - 1  # fmt: skip
     models = {"post_intent": PostIntent, "answer_preflight": AnswerPreflight, "write_approach_note": WriteApproachNote, "submit_trial": SubmitTrial, "get_trial": GetTrial, "post_checkpoint": PostCheckpoint, "submit_report": SubmitReport}  # fmt: skip
-    scope = {"item": "T-000002"}
+    rr.check_slots(scenario)  # each ${variable} is saved by an earlier step
+    scope = set()
     for step in steps:
         assert set(step) <= KEYS and len(ACTIONS & set(step)) <= 1, step["name"]
-        used = {
-            m[1].split("|")[0].split(".")[0]
-            for m in agent.SLOT.finditer(
-                json.dumps({k: v for k, v in step.items() if k != "save"})
-            )
-        }
-        assert used <= set(scope), (step["name"], used - set(scope))
         if step["name"] in {s["name"] for s in F3B_ITEM} and step.get("tool") in models:
-            filled = agent.fill(step["args"], {**{k: f"{k}-x" for k in scope}, "problem": "P-001", "approach": "A-000001", "f3b_intent": "IN-0001", "f3b_approach": "A-000002", "f3b_ids": ["T-000002"], "f5b_ids": ["T-000001"], "item": "T-000002"})  # fmt: skip
+            filled = agent.fill(step["args"], {"problem": "P-001", "approach": "A-000001", "f3b_intent": "IN-0001", "f3b_approach": "A-000002", "f3b_ids": ["T-000002"], "f5b_ids": ["T-000001"], "item": "T-000002"})  # fmt: skip
             models[step["tool"]].model_validate(filled)
-        scope |= {k: None for k in step.get("save", {})}
+        scope |= set(step.get("save", {}))
     assert {"f3b_ids", "f3b_report"} <= set(scope)
     rr.check_review_chain(scenario)
 
@@ -3949,6 +3943,85 @@ def test_live_rebuild_role_adds_an_item_to_the_order_and_refuses_a_dropped_or_re
     live.main("live-rebuild-role")
     assert json.loads((driver / "items.json").read_text()) == [*ITEMS, "F3b"] and stat.S_IMODE((driver / "items.json").stat().st_mode) == 0o600  # fmt: skip
     assert (driver / "baseline.json").read_bytes() == baseline and "F3b" in role.read_text() and "live-rebuild-role ok" in capsys.readouterr().out  # fmt: skip
+
+
+def test_live_rebuild_role_refuses_an_item_inserted_before_one_the_planter_has_started_and_writes_the_items_last(
+    live, capsys, monkeypatch
+):
+    """D-210 review: an item added before F2 while F2 is begun (go done, F2-done not) would run mid-item; one added after is fine. A failed role build leaves items.json as it was."""
+    live.main("live-prepare")
+    items = live.ctx.root / "driver" / "items.json"
+    live.rig.journal(rr.PLANTER, "go-F2")
+    scenario = json.loads((live.planter / "planter.json").read_text())
+    at = next(n for n, s in enumerate(scenario["steps"]) if s["name"] == "go-F2")
+    added = [{"name": "go-F3b"}, {"name": "F3b-done"}]
+    scenario["steps"][at:at] = added  # before F2
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+    before = items.read_bytes()
+    with pytest.raises(SystemExit, match=r"inserted before F2"):
+        live.main("live-rebuild-role")
+    assert items.read_bytes() == before
+    scenario["steps"][at : at + 2] = []
+    scenario["steps"] += added  # after F2: the planter reaches it only once F2 is done
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+    monkeypatch.setattr(
+        rr,
+        "build_private_role_file",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("disk")),
+    )
+    with pytest.raises(SystemExit, match=r"role file cannot be built"):
+        live.main("live-rebuild-role")
+    assert items.read_bytes() == before  # M1
+    monkeypatch.undo()
+    live.main("live-rebuild-role")
+    assert json.loads(items.read_text()) == [*ITEMS, "F3b"]
+
+
+def test_live_rebuild_role_prints_no_traceback_and_no_settings_value_for_a_broken_site_file_or_scenario(
+    live, capsys
+):
+    """D-210 review: a crash of a check is named by its type only."""
+    live.main("live-prepare")
+    live.edit(lambda raw: raw["paths"].update(site_file="/no/such/secret-site.yaml"))
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stop:
+        live.main("live-rebuild-role")
+    out = capsys.readouterr()
+    assert "secret-site" not in out.out + out.err + str(stop.value) and "Traceback" not in out.out + out.err  # fmt: skip
+
+
+def test_live_prepare_names_a_variable_used_before_it_is_saved_and_an_f3b_note_above_the_templates_maximum(
+    live, capsys
+):
+    add_f3b(live, [1])
+    scenario = json.loads((live.planter / "planter.json").read_text())
+    next(s for s in scenario["steps"] if s["name"] == "F3b-submit")["args"][
+        "approach"
+    ] = "${never_saved}"
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"gap\(s\) above"):
+        live.main("live-prepare")
+    assert (
+        "step F3b-submit uses never_saved before a step saves it"
+        in capsys.readouterr().out
+    )
+    next(s for s in scenario["steps"] if s["name"] == "F3b-submit")["args"][
+        "approach"
+    ] = "${f3b_approach}"
+    next(s for s in scenario["steps"] if s["name"] == "F3b-approach")["args"][
+        "trial_steps"
+    ] = 20001
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"gap\(s\) above"):
+        live.main("live-prepare", "--force")
+    assert (
+        "the F3b note asks for 20001 steps, more than the template's 20000"
+        in capsys.readouterr().out
+    )
 
 
 def test_a_stopped_agent_is_the_baselines_only_if_its_stop_time_is_unchanged_too(

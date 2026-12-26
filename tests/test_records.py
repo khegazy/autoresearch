@@ -197,6 +197,8 @@ def test_an_audit_without_compute_compared_validates_and_the_field_round_trips()
     assert record_sha256(make("audit"), "") == record_sha256(make("audit", compute_compared=[]), "")  # fmt: skip
     with pytest.raises(ValidationError):
         make("audit", compute_compared=[{**entry, "compared_with": []}])
+    with pytest.raises(ValidationError):  # at most 64 trials a side
+        make("audit", compute_compared=[{**entry, "result": ["T-000002"] * 65}])
 
 
 def test_assignment_is_validated_too():

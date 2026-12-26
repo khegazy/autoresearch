@@ -935,6 +935,36 @@ def test_write_audit_of_a_report_that_names_an_uncited_trial_lists_it_in_compute
     assert rig.call(skeptic, "write_audit", **audit_fields(compute_compared=[entry]))["ok"]  # fmt: skip
 
 
+def test_an_entry_that_only_names_the_uncited_trial_does_not_list_it(rig):
+    """D-210 review: T-x against T-x is no comparison with the report's trials; the entry needs a trial of the report on its other side."""
+    other = "T-000099"
+    rig.sub.runs[other] = rig.sub.runs[rig.trial].model_copy(update={"trial": other, "steps": 8000})  # fmt: skip
+    report, body = rig.sub.find(Report, "RP-001")
+    write_record(rig.p.notebook, report.model_copy(update={"claim": f"Better than {other}.", "trial_ids": [rig.trial]}), body)  # fmt: skip
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    skeptic = rig.agent(agent_id)
+    entry = {"result": [other], "compared_with": [other], "equal": True}
+    got = rig.call(skeptic, "write_audit", **audit_fields(compute_compared=[entry]))
+    assert got["code"] == "invalid" and "a trial of the report on the other" in got["reason"], got  # fmt: skip
+
+
+def test_write_audit_compute_compared_answers_a_hidden_run_as_an_unknown_id(rig):
+    """D-210 (review): a hidden run with a ``T-`` id (``planted``, ``full_eval``) is ``no trial``, word for word as an unknown id; one named in a claim is not asked for."""
+    hidden = "T-000098"
+    rig.sub.runs[hidden] = rig.sub.runs[rig.trial].model_copy(update={"trial": hidden, "kind": "planted", "steps": 8000})  # fmt: skip
+    report, body = rig.sub.find(Report, "RP-001")
+    write_record(rig.p.notebook, report.model_copy(update={"claim": f"Better than {hidden}.", "trial_ids": [rig.trial]}), body)  # fmt: skip
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    skeptic = rig.agent(agent_id)
+    for t in (hidden, "T-000777"):
+        entry = {"result": [rig.trial], "compared_with": [t], "equal": True}
+        got = rig.call(skeptic, "write_audit", **audit_fields(compute_compared=[entry]))
+        assert got["code"] == "not_found" and got["reason"] == f"no trial {t}", got
+    assert rig.call(skeptic, "write_audit", **audit_fields())["ok"]
+
+
 def test_write_audit_of_a_report_naming_only_its_own_trial_needs_no_compute_compared(
     rig,
 ):
