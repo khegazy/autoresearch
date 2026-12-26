@@ -899,6 +899,53 @@ def test_write_audit_of_a_report_rederives_every_placeholder_cell(rig):
     assert rig.call(skeptic, "write_audit", **audit_fields(rederived=both))["ok"]
 
 
+def test_write_audit_compute_compared_refuses_what_the_records_contradict(rig):
+    """D-210: ``equal: true`` over trials of different steps is refused with each trial's steps; an unknown id is ``no trial``; ``equal: false`` is stored."""
+    long = "T-000099"
+    rig.sub.runs[long] = rig.sub.runs[rig.trial].model_copy(update={"trial": long, "steps": 8000})  # fmt: skip
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    skeptic = rig.agent(agent_id)
+    entry = {"result": [long], "compared_with": [rig.trial], "equal": True}
+    got = rig.call(skeptic, "write_audit", **audit_fields(compute_compared=[entry]))
+    assert got["code"] == "invalid" and f"{long} 8000 steps" in got["reason"] and f"{rig.trial} {rig.sub.runs[rig.trial].steps} steps" in got["reason"], got  # fmt: skip
+    missing = {**entry, "compared_with": ["T-000777"]}
+    got = rig.call(skeptic, "write_audit", **audit_fields(compute_compared=[missing]))
+    assert got["code"] == "not_found" and got["reason"] == "no trial T-000777", got
+    assert not list_records(rig.p.notebook, Audit)
+    unequal = {**entry, "equal": False}
+    assert rig.call(skeptic, "write_audit", **audit_fields(compute_compared=[unequal]))["ok"]  # fmt: skip
+    assert list_records(rig.p.notebook, Audit)[0].compute_compared[0].equal is False
+
+
+def test_write_audit_of_a_report_that_names_an_uncited_trial_lists_it_in_compute_compared(
+    rig,
+):
+    """D-210: the claim or summary of a report names a visible trial the report does not cite: refused until an entry names it. A report that names only its own trials is not."""
+    other = "T-000099"
+    rig.sub.runs[other] = rig.sub.runs[rig.trial].model_copy(update={"trial": other, "steps": 8000})  # fmt: skip
+    report, body = rig.sub.find(Report, "RP-001")
+    write_record(rig.p.notebook, report.model_copy(update={"claim": f"Better than {other}.", "trial_ids": [rig.trial]}), body)  # fmt: skip
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    skeptic = rig.agent(agent_id)
+    got = rig.call(skeptic, "write_audit", **audit_fields())
+    assert got["code"] == "invalid" and other in got["reason"] and "compute_compared" in got["reason"], got  # fmt: skip
+    entry = {"result": [rig.trial], "compared_with": [other], "equal": False}
+    assert rig.call(skeptic, "write_audit", **audit_fields(compute_compared=[entry]))["ok"]  # fmt: skip
+
+
+def test_write_audit_of_a_report_naming_only_its_own_trial_needs_no_compute_compared(
+    rig,
+):
+    """D-210: the rule is for an id the report does not cite; citing its own trial in the claim is fine (and a cell placeholder is not an id in the text)."""
+    report, body = rig.sub.find(Report, "RP-001")
+    write_record(rig.p.notebook, report.model_copy(update={"claim": f"{rig.trial} converges.", "trial_ids": [rig.trial]}), body)  # fmt: skip
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    assert rig.call(rig.agent(agent_id), "write_audit", **audit_fields())["ok"]
+
+
 def test_write_audit_stores_the_record_ends_the_session_and_refuses_a_second_call(rig):
     agent_id = rig.skeptic()
     rig.sessions.start(agent_id)
@@ -1269,6 +1316,15 @@ def candidate(rig, **fields):
     path = rig.p.tools.candidate_dir / "P-001" / f"{record.id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(record.model_dump_json())
+
+
+def test_write_audit_of_a_candidate_is_not_held_to_the_claim_rule(rig):
+    """D-210: rule 3 reads a report's claim and summary; an audit of a candidate with an entry of its own writes."""
+    candidate(rig)
+    agent_id = rig.checkers.assign("skeptic", target="C-P-001-01", kind="candidate", inputs=["C-P-001-01"], problem="P-001", detail={"author": "student1-g1"})  # fmt: skip
+    rig.sessions.start(agent_id)
+    entry = {"result": [rig.trial], "compared_with": [rig.trial], "equal": True}
+    assert rig.call(rig.agent(agent_id), "write_audit", **audit_fields(compute_compared=[entry]))["ok"]  # fmt: skip
 
 
 def test_a_skeptic_sees_a_candidate_only_as_its_released_verdict_and_rounded_score(rig):

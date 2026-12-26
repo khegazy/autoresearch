@@ -104,6 +104,9 @@ Each role has `checkers.<role>.max_tool_calls` and `max_minutes` (Section 2.3; t
   counts). A retry stands for the run it retries, the newest batch is that of the highest root trial id, and a lab-faulted run with no
   retry yet has not passed; a lab fault is neither passed nor failed in `tests_run`. An investigation's `answers` has exactly the seven keys of Plan
   L993-999, and its `verdict` may not be `not_finished`.
+  An audit's `compute_compared` (D-210) lists each comparison the target makes as `{result, compared_with, equal}` over trials; `write_audit` refuses an id that is not a visible
+  trial (`not_found`, "no trial X"), `equal: true` over trials whose recorded steps or templates differ (`invalid`, naming each trial's steps), and an audit of a report whose claim or summary
+  names a visible trial that the report neither cites nor an entry lists (`invalid`).
 - **`lab_state`.** The `assignment` key gives the target, the inputs (ids and notebook paths), what may still run, and the tool calls
   and minutes left. A skeptic whose target is a candidate sees only its released verdict and rounded score. A reviewer also gets the
   range, the purpose, the existing tests at the head (the new setting `project.test_paths`), the `citation.flagged` events of

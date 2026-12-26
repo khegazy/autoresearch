@@ -41,6 +41,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import (
     BODY_MAX_CHARS,
     HELD,
+    LAB_ID,
     FlowTools,
     finding_view,
     hold_audit,
@@ -84,6 +85,7 @@ from autoresearch.records import (
     write_record,
     write_state_json,
 )
+from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sessions import CHECKER_ROLES, MIRROR_MOUNT, Sessions, role_of
 from autoresearch.show import show
 from autoresearch.submission import (
@@ -1612,6 +1614,10 @@ class Checkers:
         An audit of a report re-derives every number of its tables (Plan L551): ``rederived`` holds at least as many distinct
         ``cell`` values (stripped and lower-cased) as the tables have placeholder cells, or the audit is refused with the cells listed. The rule
         catches an empty or repeated audit; it cannot judge whether an entry is right, which is the skeptic's role and the audit reviewer's.
+
+        ``compute_compared`` (D-210) is refused for an id that is not a visible trial (``not_found``, the sentence of ``get_trial``), for ``equal: true``
+        over trials whose recorded steps or templates differ, and, for a report, when its claim or summary names a visible trial that
+        the report does not cite and no entry lists.
         """
         assignment = self.open_assignment(agent)
         if assignment.target.startswith("RP-"):
@@ -1622,6 +1628,24 @@ class Checkers:
             named = {e.cell.strip().lower() for e in a.rederived}
             if len(named) < len(cells):
                 raise Refusal("invalid", f"rederived holds {len(named)} distinct cells; {assignment.target}'s tables have {len(cells)} placeholder cells ({', '.join(cells)}): re-derive each one, naming it as '<table> / <row>'")  # fmt: skip
+        compared = {
+            t for c in a.compute_compared for t in (*c.result, *c.compared_with)
+        }
+        visible = {
+            t for t, r in self.sub.runs.items() if r.kind in VISIBLE_KINDS
+        }  # as TrialTools.get_trial
+        for t in sorted(compared):
+            if t not in visible:  # a hidden run answers as an unknown id (R-VIEW)
+                raise Refusal("not_found", f"no trial {t}")
+        for c in a.compute_compared:
+            runs = {t: self.sub.runs[t] for t in (*c.result, *c.compared_with)}
+            if c.equal and len({(r.steps, r.template) for r in runs.values()}) > 1:
+                raise Refusal("invalid", "equal is true, but these trials were trained differently: " + ", ".join(f"{t} {r.steps} steps, template {r.template}" for t, r in runs.items()))  # fmt: skip
+        if assignment.target.startswith("RP-"):
+            text = f"{report.claim} {report.summary}"
+            for t in sorted(set(LAB_ID.findall(text))):
+                if t.startswith("T-") and t in visible and t not in {*report.trial_ids, *compared}:  # fmt: skip
+                    raise Refusal("invalid", f"{assignment.target}'s claim or summary names {t}, which it does not cite: compare its training compute with the report's trials in compute_compared")  # fmt: skip
         if a.rerun_trial and not any(
             t == a.rerun_trial
             and r.student == agent.lab_id

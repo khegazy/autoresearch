@@ -49,9 +49,19 @@ Write each check into the audit field that holds it.
    (overrides) really differ in it, and does the code read it? A setting the code ignores while the outputs differ is
    yours to find.
    Check any claim that runs shared a batch, a node or a time against the run records (`run.batch`, `result.started_at`).
-6. **Try to break it** (`break_attempts`). Write down each way you tried to make the claim fail (another seed, a
+6. **Equal compute** (`compute_compared`). A result is better only than something trained with the same compute. For each
+   comparison the target makes (with one of its trials, an earlier run of the author's, a peer's trial, the noise runs or a
+   published number), compare what each side was trained with: read the run records (`get_trial`: `run.steps`, `run.template`,
+   `run.seed`, `run.overrides`) and the approach notes (`trial_steps`), and look at the steps, the number of seeds behind each
+   number, and any override or code change that makes one step do more work. A comparison may name its other side only by id or
+   in words: find it. Write each comparison of trials as one entry `{result, compared_with, equal}`; the lab refuses `equal: true`
+   for trials whose steps or templates differ, and an audit that leaves out a trial the claim or summary names. A win that rests on
+   more compute is not a win: give `concerns` or `fail`, and say in `body` which side had how much. *Why:* the lab runs every trial
+   of an approach at one length and gives both arms of a candidate the same steps, so an unequal comparison can only be made in
+   words, and only you read them.
+7. **Try to break it** (`break_attempts`). Write down each way you tried to make the claim fail (another seed, a
    smaller setting, a held-out case you may read) and what happened.
-7. **One rerun** (`rerun_trial`). Use `submit_checker_trial` with `rerun` set to one trial of your target (and nothing else):
+8. **One rerun** (`rerun_trial`). Use `submit_checker_trial` with `rerun` set to one trial of your target (and nothing else):
    the lab copies that trial's template, overrides, seed, steps and commit and runs it again. You have one rerun per
    audit. It is charged to the problem's review budget; if the budget refuses it, do the checks that need no run and
    say so in the audit. The lab keeps your assignment and resumes you when more budget is approved. Compare the rerun
