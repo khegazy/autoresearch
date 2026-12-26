@@ -998,7 +998,7 @@ def test_a_reviewer_cannot_write_the_lab_only_verdict_not_finished(rig):
     """D-186: ``not_finished`` is the lab's own verdict, so the tool takes ``pass`` or ``fail`` only."""
     agent_id = rig.reviewer()
     refused = rig.call(rig.agent(agent_id), "submit_review", **review_fields(verdict="not_finished"))  # fmt: skip
-    assert not refused["ok"] and refused["reason"] == "verdict: Input should be 'pass' or 'fail'"  # fmt: skip
+    assert not refused["ok"] and refused["reason"].startswith("verdict: Input should be 'pass' or 'fail' (")  # fmt: skip
     assert list_records(rig.p.notebook, Review) == []
 
 
