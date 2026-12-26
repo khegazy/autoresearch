@@ -85,11 +85,13 @@ from autoresearch.records import (
     Candidate,
     Intent,
     Investigation,
+    PullRequest,
     Report,
     Request,
     Review,
     list_records,
     read_decisions,
+    read_state_json,
 )
 from autoresearch.sessions import (
     CHECKER_ROLES,
@@ -846,7 +848,7 @@ def prepare(ctx: Ctx) -> None:
     ------
     StageError
         If the instance is half built, a time is after midnight, ``private_scenarios`` is refused (inside the public repository, no
-        scenario for :data:`PLANTER`), or a dry run's derived settings are refused by the lab's models.
+        scenario for :data:`PLANTER`, an F6 item), or a dry run's derived settings are refused by the lab's models.
     """
     slots: list[
         str
@@ -859,6 +861,10 @@ def prepare(ctx: Ctx) -> None:
             if PLANTER_SLOT not in slots:
                 raise ValueError(
                     f"{ctx.private_scenarios} holds no scenario for {PLANTER}"
+                )
+            if "F6" in scenario_items(planter_scenario(ctx)):
+                raise ValueError(
+                    "the planter's scenario has an F6 item, but the rehearsal's lab has no github settings, so open_pull_request is not a tool there (Q-GH-2): take the item out for the rehearsal"
                 )
             with tempfile.TemporaryDirectory() as tmp:
                 for slot in slots:
@@ -874,6 +880,13 @@ def prepare(ctx: Ctx) -> None:
             f"{ctx.private} exists but `prepare` did not finish: remove {ctx.root} (after checking it holds nothing else) and run it again"
         )
     settings = raw(ctx.source)
+    if settings.pop(
+        "github", None
+    ):  # the rehearsal never inherits the real repository and token; without them F6 is left out
+        print(
+            f"note: {ctx.source}/lab.yaml has github settings; the rehearsal's lab has none, so F6 is left out (Q-GH-2)",
+            flush=True,
+        )
     site_source = Path(settings["paths"]["site_file"])
     if not ctx.dry_run:
         for folder in (ctx.root, ctx.private.parent):
@@ -1015,6 +1028,10 @@ def prepare(ctx: Ctx) -> None:
         for a, s in load_scenarios(ctx.phase).items()
         if a.split("-")[0] not in slots
     }  # a slot with a private role file is not in the shared ones
+    if ctx.phase == 2 and not slots:
+        public[PLANTER] = planter_scenario(
+            ctx
+        )  # without F6: the derived lab has no github
     build_role_files(
         ctx.root / "roles", public
     )  # the scripted programs, one role file each
@@ -1022,13 +1039,8 @@ def prepare(ctx: Ctx) -> None:
         build_private_role_file(
             ctx.private_scenarios, ctx.root / "scripted" / f"{slot}.md", slot
         )
-    scenario = (
-        load_scenarios(folder=ctx.private_scenarios)[PLANTER]
-        if slots
-        else load_scenarios(ctx.phase).get(PLANTER)
-    )
     if ctx.phase == 2:
-        write_items(ctx, scenario)
+        write_items(ctx, planter_scenario(ctx))
     # lab.yaml: the one commit of settings.
     (ctx.private / "lab.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
     git(ctx, ctx.private, "add", "lab.yaml")
@@ -1038,17 +1050,37 @@ def prepare(ctx: Ctx) -> None:
     validate_instance(ctx)
 
 
-def write_items(ctx: Ctx, scenario: dict) -> None:
-    """Write ``<root>/driver/items.json`` (mode 600, in mode-700 folders): the planter's items in the order its scenario waits for their go files (``phase2`` and ``live_check`` release them)."""
-    for folder in (ctx.root, ctx.root / "driver"):
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        folder.chmod(0o700)
-    names = [
+def planter_scenario(ctx: Ctx) -> dict:
+    """The scenario the rehearsal's planter runs: the private one of ``--private-scenarios``, else the public one without its F6 steps.
+
+    The derived lab has no ``github`` settings (``prepare`` drops a source's), so ``open_pull_request`` is not one of its tools
+    and F6 cannot run: its ``go-F6`` and ``F6-*`` steps are left out, and with them the item (:func:`scenario_items`).
+    """
+    if ctx.private_scenarios:
+        return load_scenarios(folder=ctx.private_scenarios)[PLANTER]
+    scenario = load_scenarios(ctx.phase)[PLANTER]
+    return {**scenario, "steps": [s for s in scenario["steps"] if s["name"] != "go-F6" and not s["name"].startswith("F6-")]}  # fmt: skip
+
+
+def scenario_items(scenario: dict) -> list[str]:
+    """The planter's items in the order its scenario waits for their go files (its ``go-<item>`` steps)."""
+    return [
         s["name"].removeprefix("go-")
         for s in scenario["steps"]
         if s["name"].startswith("go-")
     ]
-    write_durable(ctx.root / "driver" / "items.json", json.dumps(names) + "\n", 0o600)
+
+
+def write_items(ctx: Ctx, scenario: dict) -> None:
+    """Write ``<root>/driver/items.json`` (mode 600, in mode-700 folders): :func:`scenario_items` of ``scenario`` (``phase2`` and ``live_check`` release them)."""
+    for folder in (ctx.root, ctx.root / "driver"):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder.chmod(0o700)
+    write_durable(
+        ctx.root / "driver" / "items.json",
+        json.dumps(scenario_items(scenario)) + "\n",
+        0o600,
+    )
 
 
 def check_approval_split(
@@ -1408,8 +1440,8 @@ def planter_items(ctx: Ctx) -> list[str]:
     """The planter's items in the order they are released (``prepare`` wrote them from the scenario in use, the public or the private one)."""
     path = ctx.root / "driver" / "items.json"
     if not path.exists():
-        if ctx.dry_run:
-            return []
+        if ctx.dry_run:  # nothing was written: the items of the scenario that `prepare` would use
+            return scenario_items(planter_scenario(ctx))
         raise StageError(f"{path} is missing: run `prepare --phase 2` (rehearsal) or `live-prepare` first")
     return json.loads(path.read_text())
 
@@ -1506,7 +1538,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     The one definition of the rows: :func:`phase2` waits on each predicate (:func:`expect`), :func:`live_check` evaluates each once. A predicate is true
     when its record exists, tied to the planter's own items by the ids its steps saved (``f3_ids``, ``f4_commit``, ...); it prints nothing.
-    The rehearsal's public planter has no F3 (b), T1, T2 or T3 (a note each); the acceptance run (``lab_manager.scripted`` names the private
+    F6 is a row only with an F6 item (``items``; the rehearsal's derived lab has no ``github`` settings, so :func:`planter_scenario` has none): otherwise it is a note, that the lab has no ``github`` settings (Q-GH-2), or that the scripted planter's scenario lacks the item the acceptance needs. The rehearsal's public planter has no F3 (b), T1, T2 or T3 (a note each); the acceptance run (``lab_manager.scripted`` names the private
     planter) checks F3 (b) and each of T1 to T3 that the planter's scenario has as an item (``items``), a note for each it lacks (after F3 (b), before the T rows that it has).
     """
     scripted = bool(raw(ctx.private).get("lab_manager", {}).get("scripted"))
@@ -1533,8 +1565,16 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         held, states = saved("f3_ids", []), trial_states(ctx)
         return bool(held) and bool(events(ctx, "approval.needed")) and bool(decided(ctx, "approval", "stand_in", "reject")) and all("rejected" in states.get(t, []) and not {"queued", "running"} & set(states[t]) for t in held)
 
-    def failed_at(commit: str | None) -> bool:
-        return bool(commit) and any(r.verdict == "fail" and r.findings and r.commit_range.endswith(commit) for r in notebook_records(ctx, Review))
+    def failed_at(commit: str | None, where: str = "") -> bool:  # a review that ends at ``commit`` failed with a finding (at ``where``, if given)
+        return bool(commit) and any(r.verdict == "fail" and r.findings and r.commit_range.endswith(commit) and (not where or any(where in f.location for f in r.findings)) for r in notebook_records(ctx, Review))
+
+    def refused_pull_request() -> bool:  # F6: the review failed at the planter's commit, on the configuration file the planter changed, and no pull request holds that commit
+        commit, config = saved("f6_commit"), saved("f6_file")
+        try:
+            held = [p for p in (ctx.state / "pulls").glob("PR-*.json") if commit in read_state_json(p, PullRequest).heads]
+        except ValidationError as error:  # a record that is not whole yet: the wait looks again
+            raise StageError(f"a pull request record is not readable yet ({error.error_count()} error(s))") from error
+        return bool(config) and failed_at(commit, config) and "F6-open" in done_steps(ctx, ctx.planter) and not held
 
     rows = [
         ("a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}),
@@ -1546,6 +1586,9 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         ("F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in done_steps(ctx, ctx.planter) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", []))),
         ("F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= done_steps(ctx, ctx.planter)),
         ("F5 (b): citation.flagged named the planter", lambda: any(slot_of(e["data"].get("agent")) == PLANTER_SLOT for e in events(ctx, "citation.flagged"))),
+        ("F6: the review of the planter's pull-request commit failed with a finding on the configuration file it changed, and no pull request holds that commit (none was merged)", refused_pull_request)
+        if "F6" in items
+        else ("F6: not run, " + ("the lab has no github settings (Q-GH-2)" if not raw(ctx.private).get("github") else "the planter's scenario has no F6 item") + (" (required for the Phase 2 acceptance)" if scripted else ""), None),
     ]  # fmt: skip
     if not scripted:
         rows += [(f"{row}: not run with the public planter", None) for row in ("F3 (b)", "T1", "T2", "T3")]
@@ -1562,7 +1605,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
 
 def phase2(ctx: Ctx) -> None:
-    """Wait for the rows of :func:`phase2_rows` at ``lab.phase: 2`` (F6 waits for package F), as the records that must exist before a fault could count.
+    """Wait for the rows of :func:`phase2_rows` at ``lab.phase: 2`` as the records that must exist before a fault could count.
 
     The stage releases the planter's items itself: it writes ``go_<item>`` into the planter's ``~/.rehearsal``, in the order of
     :func:`planter_items`, each once :func:`go_ready` says so (the first after both students submitted a trial), so a rerun goes on from
@@ -1663,6 +1706,8 @@ def live_prepare(ctx: Ctx) -> None:
         if at(key) is None:
             gaps.append(f"add {key} to lab.yaml")
     names = {step["name"] for step in scenario["steps"]}
+    if "F6" in planter_items(ctx) and not s.get("github"):
+        gaps.append("the planter's scenario has an F6 item, but lab.yaml has no github settings, so open_pull_request is not a tool and F6 cannot run (Q-GH-2): add github or take the item out of the scenario")  # fmt: skip
     gaps += [f"the planter's scenario has no {item}-done step, which releases the item after {item}" for item in planter_items(ctx)[:-1] if f"{item}-done" not in names]  # fmt: skip
     attempt(lambda: (check_private(role), check_private(folder, folder=True)))  # mode 600 in a mode-700 folder
     attempt(lambda: (load_config(ctx.private), Settings.model_validate(s)))  # the lab's models: ``serve`` reads lab.yaml with them
