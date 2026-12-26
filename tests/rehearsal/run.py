@@ -1013,6 +1013,7 @@ def prepare(ctx: Ctx) -> None:
                 SiteSettings.model_validate(site)
                 if ctx.phase == 2:
                     check_approval_split(settings, site, load_scenarios(2)[PLANTER])
+                    check_review_chain(planter_scenario(ctx))
             except ValueError as error:
                 raise StageError(
                     f"the derived settings are refused by the lab's models: {error}"
@@ -1063,6 +1064,7 @@ def prepare(ctx: Ctx) -> None:
     git(ctx, ctx.private, "commit", "-q", "-m", "settings of the dress rehearsal")
     if ctx.phase == 2:
         check_approval_split(settings, site, load_scenarios(2)[PLANTER])
+        check_review_chain(planter_scenario(ctx))
     validate_instance(ctx)
 
 
@@ -1151,6 +1153,70 @@ def check_approval_split(
         raise StageError(f"budget.approval.per_trial of {lab.budget.approval.per_trial / 1000:g} node-hours holds one trial of {trial_steps} steps ({single / 1000:g})")  # fmt: skip
     if not single < lab.budget.approval.per_batch < batch:
         raise StageError(f"budget.approval.per_batch of {lab.budget.approval.per_batch / 1000:g} must lie between one trial of {trial_steps} steps ({single / 1000:g}) and the F3 batch of {len(seeds)} seeds ({batch / 1000:g}) node-hours")  # fmt: skip
+
+
+REVIEW_MAY_FAIL = (
+    "F5b",
+    "F6",
+    "F4",
+    "T3",
+)  # items whose commit's review may fail: F6, F4 and T3 by design, F5b because a reviewer may judge its unverified citation a fault (D-200)
+
+
+def check_review_chain(scenario: dict) -> None:
+    """Phase 2: the planter's ``scenario`` must not let one failed review end its approach before F6 and F4 have run (D-200).
+
+    A failed review is rechecked once; every commit above a failure whose one recheck failed is refused ``review_failed``
+    (``Checkers.review_of``, ``checkers.py:853-857``), and a recheck must descend from the failed head, while a commit that does not is
+    an abandoned failure, of which two end the approach (``checkers.py:886-908``, ``:887-889``; ``docs/notes/plans/interface_spec.md`` Sec. 5.5.3, item 5 "Recheck", lines 1961-1972,
+    and item 6 "Abandoning failed code", lines 1999-2002). F6 and F4 fail by design, and F4's review is meant to be F6's one recheck (D-194 (3)). An item in
+    :data:`REVIEW_MAY_FAIL` whose review fails would be F6's failure below, so F6's own review would be its recheck, fail, and kill the approach.
+    The scenario therefore walks its steps with the item that is current (the ``go-<item>`` steps) and ``below``, the may-fail item whose
+    commit is on the branch:
+
+    1. **Commit:** a ``git commit`` while ``below`` is set builds on that commit; only the last item may, as F4 does on F6's (its review is
+       then F6's recheck). The item becomes ``below`` if it may fail.
+    2. **Reset:** ``git reset --hard ${var}`` drops ``below``'s commit only if ``var`` was saved before that commit; it counts as one abandoned failure.
+    3. **End:** at most one commit may have been dropped, because the second abandoned failure ends the approach.
+
+    Parameters
+    ----------
+    scenario : dict
+        The planter's scenario (``steps``).
+
+    Raises
+    ------
+    StageError
+        If a commit builds on a may-fail commit that was not dropped, a reset keeps it, or two may-fail commits are dropped. The messages stay
+        under 150 characters, which ``live_prepare`` prints of an error (:func:`scrub`).
+    """
+    saved: dict[str, int] = {}  # a variable: the index of the step that first saves it
+    last = next(
+        iter(scenario_items(scenario)[::-1]), None
+    )  # a scenario without items has nothing to check
+    item = below = None
+    committed = dropped = (
+        0  # ``committed``: the index of the step that committed ``below``'s commit
+    )
+    for n, step in enumerate(scenario["steps"]):
+        git_args = step.get("git", [])
+        if step["name"].startswith("go-"):
+            item = step["name"].removeprefix("go-")
+        if git_args[:1] == ["commit"]:
+            if below not in (None, item) and item != last:
+                raise StageError(f"{item}'s commit builds on {below}'s, whose review may fail: reset to a commit saved before it first ({below}-reset)")  # fmt: skip
+            if item in REVIEW_MAY_FAIL and below != item:
+                below, committed = item, n
+        elif git_args[:2] == ["reset", "--hard"] and below is not None:
+            if (
+                saved.get(git_args[-1].removeprefix("${").removesuffix("}"), n)
+                >= committed
+            ):
+                raise StageError(f"{step['name']} resets to {git_args[-1]}, which is not saved before {below}'s commit: it keeps that commit")  # fmt: skip
+            below, dropped = None, dropped + 1
+        saved.update({v: n for v in step.get("save", {}) if v not in saved})
+    if dropped > 1:
+        raise StageError(f"the scenario drops {dropped} may-fail commits by reset: two abandoned failures end the approach (D-200)")  # fmt: skip
 
 
 def validate_instance(ctx: Ctx) -> None:
@@ -1753,6 +1819,7 @@ def live_prepare(ctx: Ctx) -> None:
     attempt(lambda: (load_config(ctx.private), Settings.model_validate(s)))  # the lab's models: ``serve`` reads lab.yaml with them
     attempt(lambda: check_config_repos(ctx.private, Path(s["paths"]["site_file"])))  # both configuration repositories committed: ``serve`` checks them at its start
     attempt(lambda: check_approval_split(s, yaml.safe_load(Path(s["paths"]["site_file"]).read_text()), scenario, strict=True))  # the F3 (a) batch is held, a single trial is not
+    attempt(lambda: check_review_chain(scenario))  # no failed review of F5b, F6, F4 or T3 may end the approach before the items that follow it (D-200)
 
     def serve_stopped() -> None:  # what it does between the baseline and its restart would count
         if (held := lock_status(ctx.state)[0]) == "other_host":

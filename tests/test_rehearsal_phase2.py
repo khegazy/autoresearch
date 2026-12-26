@@ -714,3 +714,69 @@ def test_every_row_of_the_plan_holds_in_one_run_of_the_chain(chain):
         except Exception as error:
             failed[name] = repr(error)
     assert not failed, failed
+
+
+def test_a_failed_review_of_f5b_does_not_end_the_approach_before_f6_and_f4(
+    chain, monkeypatch
+):
+    """D-200: a reviewer may fail F5b's commit (it cites a key the library has not verified). The planter resets to ``f5b_base`` after F5b's trial settles, so F6's review is a first review and F4's is F6's recheck."""
+    reviewer = json.loads(json.dumps(PHASE2["reviewer"]))
+    step = next(s for s in reviewer["steps"] if s["name"] == "rv-pass-minor")
+    step["args"] = {
+        "verdict": "fail",
+        "findings": [
+            {
+                "severity": "major",
+                "location": "poisson1d",
+                "description": "The commit cites ${flagged.0.keys.0}, which the library has not verified.",
+                "test": "none",
+            }
+        ],
+        "body": "A review written by a scripted agent.",
+    }
+
+    def without(who, first, last=None):
+        """``PHASE2[who]`` without its steps from the one named ``first`` to the one named ``last`` (to its end if none)."""
+        steps = json.loads(json.dumps(PHASE2[who]))
+        names = [s["name"] for s in steps["steps"]]
+        steps["steps"] = steps["steps"][: names.index(first)] + (steps["steps"][names.index(last) + 1 :] if last else [])  # fmt: skip
+        monkeypatch.setitem(PHASE2, who, steps)
+
+    # The reports R1 and R2 cite F5b's trials, whose review failed here: the scripted postdoc cannot accept them, so the run leaves out
+    # what follows F3 (a) for the postdoc and the stand-in, and R1, R2 and X1 for the planter, whose items are released in order.
+    without("postdoc", "R1-find")
+    without("standin", "R1-audit-page")
+    without(PLANTER, "go-R1", "X1-done")
+    monkeypatch.setitem(
+        globals(), "ITEMS", [i for i in ITEMS if i not in ("R1", "R2", "X1")]
+    )
+    monkeypatch.setitem(PHASE2, "reviewer", reviewer)
+    play(
+        chain,
+        ["standin", "postdoc", "student1-g1", "student2-g1", PLANTER],
+        lambda: "F4-done" in journal_of(chain, PLANTER),
+        rounds=1000,
+    )
+    saved, repo = journal_of(chain, PLANTER), chain.lab.root / "project"
+    [f5b_commit] = {chain.lab.sub.runs[t].commit for t in saved["F5b-submit"]["f5b_ids"]}  # fmt: skip
+    assert any(
+        r.verdict == "fail" and r.commit_range.endswith(f5b_commit)
+        for r in list_records(chain.lab.notebook, Review)
+    )  # the review of F5b's commit failed
+    assert (
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                repo,
+                "merge-base",
+                "--is-ancestor",
+                f5b_commit,
+                saved["F6-sha"]["f6_commit"],
+            ],
+            check=False,
+        ).returncode
+        == 1
+    )  # F6 does not build on it
+    for name in ("F6", "F4"):
+        ROWS[name](chain)

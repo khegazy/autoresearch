@@ -24,6 +24,7 @@ import types
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -974,6 +975,97 @@ def test_prepare_at_phase_2_refuses_a_planter_scenario_whose_approach_note_has_n
         SystemExit, match="no write_approach_note step with an integer trial_steps"
     ):
         rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
+
+
+def chain_steps(*, drop=(), after=()):
+    """The public planter's steps without those named in ``drop`` and with each ``(name, step)`` of ``after`` inserted after the step of that name."""
+    steps = [s for s in rr.load_scenarios(2)[rr.PLANTER]["steps"] if s["name"] not in drop]  # fmt: skip
+    for name, step in after:
+        steps.insert(next(n for n, s in enumerate(steps) if s["name"] == name) + 1, step)  # fmt: skip
+    return {"steps": steps}
+
+
+def test_the_public_planter_and_the_rehearsals_copy_without_f6_pass_the_review_chain_check(
+    rig,
+):
+    """The scenario that ``prepare`` checks: with F6, and without it (the derived lab has no ``github``, ``planter_scenario``)."""
+    rr.check_review_chain(rr.load_scenarios(2)[rr.PLANTER])
+    rr.check_review_chain(
+        rr.planter_scenario(SimpleNamespace(private_scenarios=None, phase=2))
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario, match",
+    [
+        (chain_steps(drop=["F5b-reset"]), r"F6's commit builds on F5b's.*F5b-reset"),
+        (  # the base is saved after the commit it should come before
+            chain_steps(
+                drop=["F5b-base"],
+                after=[
+                    (
+                        "F5b-commit",
+                        {
+                            "name": "F5b-base",
+                            "git": ["rev-parse", "HEAD"],
+                            "save": {"f5b_base": "out"},
+                        },
+                    )
+                ],
+            ),
+            r"F5b-reset resets to \$\{f5b_base\}, which is not saved before F5b's commit",
+        ),
+        (  # a reset to something that is no saved variable keeps the commit too
+            {
+                "steps": [
+                    s | {"git": ["reset", "--hard", "HEAD~1"]}
+                    if s["name"] == "F5b-reset"
+                    else s
+                    for s in chain_steps()["steps"]
+                ]
+            },
+            r"F5b-reset resets to HEAD~1",
+        ),
+        (  # F6 is reset away as well: two abandoned failures end the approach
+            chain_steps(
+                after=[
+                    (
+                        "F6-wait",
+                        {"name": "F6-reset", "git": ["reset", "--hard", "${f5b_base}"]},
+                    )
+                ]
+            ),
+            r"drops 2 may-fail commits",
+        ),
+        (  # a commit by an item that is not the last one, on F5b's
+            chain_steps(
+                drop=[
+                    "F5b-reset",
+                    "go-F6",
+                    "F6-checkpoint",
+                    "F6-file",
+                    "F6-add",
+                    "F6-commit",
+                    "F6-changed",
+                    "F6-submit",
+                    "F6-wait",
+                    "F6-sha",
+                    "F6-open",
+                    "F6-done",
+                ],
+                after=[("go-R1", {"name": "R1-commit", "git": ["commit", "-m", "x"]})],
+            ),
+            r"R1's commit builds on F5b's",
+        ),
+    ],
+)
+def test_a_planter_scenario_that_builds_on_a_commit_whose_review_may_fail_is_refused(
+    scenario, match
+):
+    """D-200: the live run's F4 was dead because F6's review became the (failed) recheck of F5b's."""
+    with pytest.raises(rr.StageError, match=match) as error:
+        rr.check_review_chain(scenario)
+    assert len(str(error.value)) < 150  # live-prepare prints the first 150 characters
 
 
 def test_a_dry_run_of_prepare_at_phase_2_fails_loudly_when_the_lab_refuses_the_settings(
@@ -2821,6 +2913,21 @@ def test_live_prepare_names_an_item_without_its_done_step_by_id_only(live, capsy
     with pytest.raises(SystemExit, match=r"1 gap"):
         live.main("live-prepare")
     assert "no F1-done step" in capsys.readouterr().out
+
+
+def test_live_prepare_names_a_commit_that_builds_on_one_whose_review_may_fail(
+    live, monkeypatch, capsys
+):
+    monkeypatch.setattr(rr, "REVIEW_MAY_FAIL", ("OV",))
+    steps = json.loads((live.planter / "planter.json").read_text())
+    for item in ("OV", "F1"):  # F2 is the last item of the live fixture's scenario
+        at = next(n for n, s in enumerate(steps["steps"]) if s["name"] == f"go-{item}")
+        steps["steps"].insert(at + 1, {"name": f"{item}-commit", "git": ["commit", "-m", "x"]})  # fmt: skip
+    (live.planter / "planter.json").write_text(json.dumps(steps))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare")
+    assert "F1's commit builds on OV's" in capsys.readouterr().out
 
 
 def test_live_prepare_prints_every_gap_even_when_a_check_crashes_or_the_models_refuse_the_file(
