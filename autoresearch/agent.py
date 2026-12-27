@@ -677,7 +677,7 @@ def agent_run_command(
         prompt,  # last: the one positional argument (every option above uses the ``=`` form)
     ]  # fmt: skip
     return [
-        "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty", "--name", name,
+        "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty", "--sig-proxy=false", "--name", name,  # D-216
         *agent_flags,  # before the lab's own flags, which win where podman takes the last
         f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}",
         "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS,

@@ -145,9 +145,11 @@ def main(argv):
             fmt = args[args.index("-F") + 1]
             status = "" if info["status"] is None else str(info["status"])
             print(
-                fmt.replace("#{pane_dead_status}", status).replace(
-                    "#{pane_dead}", "1" if dead else "0"
-                )
+                fmt.replace("#{pane_dead_status}", status)
+                .replace("#{pane_dead}", "1" if dead else "0")
+                .replace(
+                    "#{pane_pid}", str(info["child"] or "")
+                )  # the pane's command, as tmux gives it
             )
         elif command == "capture-pane":
             print((folder / f"{name}.out").read_text(errors="replace"))

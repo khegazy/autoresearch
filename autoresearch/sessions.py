@@ -28,6 +28,7 @@ adds the lifecycle around it. The design and the measurements behind each step a
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ import posixpath
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import threading
@@ -1246,9 +1248,13 @@ class Sessions:
     def _launch(self, name: str, argv: list[str]) -> None:
         """Run the container as the command of a new tmux session; return when the container runs.
 
-        The command is ``env -i <cleaned environment> podman-hpc run ...``: tmux would
+        The command is ``env -i sh -c 'trap "" HUP; exec env -i "$@"' sh <cleaned environment> podman-hpc run ...``: tmux would
         otherwise hand the container tool its own environment (podman-hpc mounts host
-        folders from ``MOUNT_*`` variables; ``docs/sites/perlmutter.qmd`` section 3).
+        folders from ``MOUNT_*`` variables; ``docs/sites/perlmutter.qmd`` section 3). The client starts with
+        SIGHUP ignored, which its children keep: podman-hpc's step that unmounts the image once the container
+        ends runs in the pane's process group, and the SIGHUP sent when the client (the session's leader)
+        exits killed it before a busy mount could be removed (D-216; the agent's ``--sig-proxy=false`` keeps
+        podman from catching the signal again).
         ``remain-on-exit`` keeps a dead pane, so its text (the podman error) can be read
         before the session is removed. A failure whose text contains :data:`TRANSIENT_START_FAILURE` is
         tried again, up to :data:`START_ATTEMPTS` times in all.
@@ -1256,7 +1262,7 @@ class Sessions:
         env = [
             f"{key}={value}" for key, value in podman_env(self.podman_scratch).items()
         ]
-        command = ["/usr/bin/env", "-i", *env, self.podman, *argv[1:]]
+        command = ["/usr/bin/env", "-i", "/bin/sh", "-c", 'trap "" HUP; exec /usr/bin/env -i "$@"', "sh", *env, self.podman, *argv[1:]]  # fmt: skip
         for attempt in range(1, START_ATTEMPTS + 1):
             run_tmux(
                 self.sockets, "new-session", "-d", "-s", name, "--", *command,
@@ -1294,12 +1300,23 @@ class Sessions:
         The session is killed only once its ``podman run`` client has exited (its pane is dead or gone), or after
         :data:`CLIENT_EXIT_S`: the client unmounts the image's layers (podman-hpc's ``squashfuse_ll`` mounts) as it exits, and a
         session killed at once left them mounted. On one login node 752 such mounts made every file read slow, a score
-        took up to 9 minutes and a Python import 14 s against 0.5 s (live run, 21 Dec 2026; D-117).
+        took up to 9 minutes and a Python import 14 s against 0.5 s (live run, 21 Dec 2026; D-117). A client still alive
+        then (one still starting its container, so there was none to remove) ignores the SIGHUP of ``kill-session``
+        (D-216), so it is sent SIGTERM itself, not its process group (podman-hpc's unmount step is in that group), and
+        its container is removed again.
         """
         remove_container(name, self.podman, podman_env(self.podman_scratch))
         deadline = time.monotonic() + CLIENT_EXIT_S
-        while pane_dead(self.sockets, name) is False and time.monotonic() < deadline:
+        while (
+            alive := pane_dead(self.sockets, name) is False
+        ) and time.monotonic() < deadline:
             time.sleep(START_POLL_S)
+        if alive:
+            pane = run_tmux(self.sockets, "list-panes", "-t", f"={name}:", "-F", "#{pane_pid}", check=False)  # fmt: skip
+            if pane.returncode == 0 and pane.stdout.strip().isdigit():
+                with contextlib.suppress(ProcessLookupError):  # it ended meanwhile
+                    os.kill(int(pane.stdout.strip()), signal.SIGTERM)
+            remove_container(name, self.podman, podman_env(self.podman_scratch))
         run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
 
     def revive(self, agent_id: str) -> str | None:
