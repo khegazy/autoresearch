@@ -467,7 +467,7 @@ only a shortened graduation fits, which changes his own criteria (Q-P3-1 (b)).
 ## 7. Questions for the owner
 
 Each would change what is built. Until he answers, the build follows each recommendation, marked provisional. They
-are listed here and not in `open.md`; the lead copies them there.
+are copied into `open.md`, where the answers go.
 
 ### Q-P3-1. What does "finished within 1.5 days" mean?
 
