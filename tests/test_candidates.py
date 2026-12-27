@@ -196,6 +196,40 @@ def test_a_nomination_reaches_accepted_or_rejected_and_writes_one_acceptance_dec
     # the leaderboard shows the released verdict
     row = lab.call(lab.agent, "leaderboard", problem="P-001")["candidates"][0]
     assert row["status"] == expected and row["full_rounded"] == got.rounded_full_score
+    # D-221: the released verdict comes with a reason built from values agents may see (no reference in Phase 1)
+    [released] = [e for x in lab.events.path.read_text().splitlines() if (e := Event.model_validate_json(x)).event == "verdict.released"]  # fmt: skip
+    gain = "a gain" if expected == "accepted" else "no gain"
+    assert released.summary == f"the verdict of {got.id} is released: {expected} (the test found {gain} larger than delta 0.05 over the reference at level {got.level:.3g}; full score, rounded to delta: {got.rounded_full_score:g})"  # fmt: skip
+    assert not [
+        v for v in (got.statistic, got.bound) if v and f"{v:.3g}" in released.summary
+    ]  # nothing but the shown values (a rejected test may have 0.0)
+    assert "H-" not in released.summary and len(released.summary) < 200
+
+
+def test_a_released_verdict_names_its_reference_and_stays_within_the_summary_limit_for_the_longest_ids(
+    tmp_path,
+):
+    """D-221: ``compared_with`` is named; ids of 6 digits and a delta of 6 significant digits still leave the summary whole."""
+    lab = make_lab(tmp_path, delta=0.0123457)
+    nominate(lab)
+    path = next(lab.tools.candidate_dir.glob("*/*.json"))
+    c = record(lab)
+    c.compared_with = "C-P-999999-999999"
+    path.write_text(c.model_dump_json())
+    advance(
+        lab, scores(challenger=1.02)
+    )  # worse than the best: a rejected test with a statistic and a bound that are not 0
+    assert verdict_of(lab) == "rejected"
+    got = record(lab)
+    [released] = [e for x in lab.events.path.read_text().splitlines() if (e := Event.model_validate_json(x)).event == "verdict.released"]  # fmt: skip
+    assert got.statistic and got.bound and not [v for v in (got.statistic, got.bound) if f"{v:.3g}" in released.summary]  # fmt: skip
+    assert (
+        "larger than delta 0.0123457 over C-P-999999-999999 at level"
+        in released.summary
+    )
+    assert (
+        not released.summary.endswith("...") and len(released.summary) <= 200
+    )  # ``emit`` cuts a longer one, with ``...``
 
 
 def test_a_challenger_score_that_is_not_a_number_makes_it_not_judged_without_a_rerun(

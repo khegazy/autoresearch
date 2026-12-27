@@ -798,6 +798,10 @@ class TrialTools:
                     c.kind == "refinement" and c.verdict != "not_judged"
                 ):  # the baseline's tuned version: no acceptance test, it replaces the reference or not
                     text = {"adopted": ", so it is now the problem's reference", "not_adopted": ", so the reference stays" + (f" ({c.not_judged_reason})" if c.not_judged_reason else "")}[c.verdict]  # fmt: skip
+                if (
+                    c.kind == "candidate" and c.verdict in ("accepted", "rejected")
+                ):  # D-221: a reason from values agents may see (delta, the level, the reference, the rounded score); never the statistic, the bound, an unrounded score or a hidden run id
+                    text = f" (the test found {'a' if c.verdict == 'accepted' else 'no'} gain larger than delta {sub.lab.acceptance.delta:g} over {c.compared_with or 'the reference'} at level {c.level:.3g}; full score, rounded to delta: {c.rounded_full_score:g})"  # fmt: skip
                 emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id}, your tuned baseline, is released: {c.verdict}{text}" if c.kind == "refinement" else f"the verdict of {c.id} is released: {c.verdict}{text}", data={"agent": student})  # fmt: skip
             if (
                 c.id in given and c.verdict == "adopted" and c.id not in adopted
