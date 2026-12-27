@@ -87,6 +87,7 @@ from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import (
     AUDIT_RANK,
     BODY_MAX_CHARS,
+    ITEMS,
     ClearAlert,
     FlowTools,
     RaiseAlert,
@@ -857,7 +858,17 @@ class Console:
             for request in needs["approvals"]:
                 s = request.subject
                 change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
-                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{by(request.requested_by, request.note)}{self.study_html(request, by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                view = f"<pre>{t(change)}</pre>"
+                if (
+                    s.type == "direction_change" and "node_hours_milli" not in s.change
+                ):  # the proposed fields beside the current ones (D-223)
+                    now = sub.find(ITEMS[s.target.partition("-")[0]], s.target)[
+                        0
+                    ].model_dump(mode="json")
+                    text = lambda v: v if isinstance(v, str) else json.dumps(v, sort_keys=True)  # noqa: E731  # fmt: skip
+                    rows = "".join(f"<tr><th>{t(k)}</th><td>{t(text(now[k]))}</td><td>{t(text(v))}</td></tr>" for k, v in sorted(s.change.items()))  # fmt: skip
+                    view = f"<table><tr><th>field</th><th>now</th><th>proposed, written by {t(request.requested_by)}</th></tr>{rows}</table>"
+                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3>{view}{by(request.requested_by, request.note)}{self.study_html(request, by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'

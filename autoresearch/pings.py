@@ -73,6 +73,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "problem.ready": ("journal", False, "research"),  # a problem's noise runs have ended and the release time came (``Submission.open_problems``); news for the postdoc (``data.agent``; ``lab_view.ADDRESSED``), which may now allocate budgets
     "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it; or the lab lowered a replaced student's share to what it spent (``FlowTools.lower_replaced_shares``): news for the postdoc
     "alert.cleared": ("professor", False, "research"),
+    "direction.waiting": ("journal", False, "research"),  # a direction_change request on an item was filed (``FlowTools.ask_approval``): news for the students of the approaches it touches (``data.agent``; ``lab_view.ADDRESSED``), whose trials gate 10 holds until it is decided (D-224)
+    "direction.decided": ("journal", False, "research"),  # that request was closed, applied or not (``FlowTools.apply_approved``): news for the same students, whose held trials go on (D-224)
     "lab.paused": ("owner", True, "usage"),
     "agent.paused": ("owner", True, "security"),
     "agent.policy_refusals": ("owner", False, "security"),

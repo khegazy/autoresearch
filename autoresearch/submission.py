@@ -92,6 +92,7 @@ from autoresearch.records import (
     Assignment,
     Commit,
     Finding,
+    IdeaCard,
     PoolExtension,
     Problem,
     Record,
@@ -265,6 +266,9 @@ class Budgets(Keys):
     project: dict[str, Milli]
     lab_checks: Milli
     review: Milli
+    professor_share_cut: float = Field(
+        0.25, ge=0, le=1
+    )  # from phase 3: a larger cut of the professor's share is a direction change (spec Sec. 2.3, 5.2)
 
 
 class LabIds(Keys):
@@ -2454,6 +2458,49 @@ class Submission:
             return self.clock() < datetime.fromisoformat(held["filled_at"]) + timedelta(seconds=held["walltime_s"] * (1 + RERUNS_PER_ARM))  # fmt: skip
         return not held["released"]
 
+    def touched(self, *items: str) -> list[Approach]:
+        """Return the approaches that a change to any of ``items`` (``P-``, ``I-`` or ``DIR-`` ids) touches (spec Sec. 10, item 2; D-224).
+
+        Computed from the lab's own records, not the_lab.api's idea graph: every approach on a problem that is an item or has an item as its
+        direction, and every approach whose ``builds_on`` names an idea card that is an item or has an item as its direction; then, repeated
+        until nothing is added, every approach whose ``builds_on`` names a touched approach.
+        """
+        wanted = set(items)
+        problems = {
+            p.id
+            for p in list_records(self.notebook, Problem)
+            if wanted & {p.id, p.direction}
+        }
+        cards = {
+            c.id
+            for c in list_records(self.notebook, IdeaCard)
+            if wanted & {c.id, c.direction}
+        }
+        approaches = list_records(self.notebook, Approach)
+        found = {
+            a.id
+            for a in approaches
+            if a.problem in problems or cards & set(a.builds_on)
+        }
+        while more := {
+            a.id for a in approaches if a.id not in found and found & set(a.builds_on)
+        }:
+            found |= more
+        return [a for a in approaches if a.id in found]
+
+    def open_changes(self) -> list[ApprovalRequest]:
+        """Return the ``direction_change`` requests the lab has not closed (D-224).
+
+        A request is closed when ``FlowTools.apply_approved`` has written its ``direction_decision`` entry (value ``{approval, result}``),
+        after the professor decided (and, if approved, after the change was applied), so the hold of gate 10 lasts until the change is in.
+        """
+        closed = {d.value["approval"] for d in read_decisions(self.decisions.path) if d.kind == "direction_decision" and isinstance(d.value, dict)}  # fmt: skip
+        return [
+            r
+            for r, _ in self.approvals()
+            if r.subject.type == "direction_change" and r.id not in closed
+        ]
+
     def open_alerts(self) -> list[Alert | None]:
         """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
         cleared = {
@@ -2522,6 +2569,7 @@ class Submission:
         and are not counted), ``total_jobs`` (``jobs.total_max``, D-020), ``qos_limit`` (the short
         QOS's ``max_queued`` and ``max_running``, and the back-off after Slurm itself refused a
         batch for a limit), ``alert`` (an open alert matches the commit or the template's data),
+        ``direction_change`` (from phase 3: an open request on an item that touches an ``agent`` trial's approach, D-224),
         ``pack`` (a part-filled batch waits ``packing.wait_minutes`` for company, counted from
         its oldest trial), and ``queue_hold`` while the owner's ``--hold-queue`` or a usage pause
         holds the queue (:func:`autoresearch.control.queue_held`). A batch occupies a slot from
@@ -2575,6 +2623,23 @@ class Submission:
             nonlocal alerts
             alerts = self.open_alerts() if alerts is None else alerts
             return self.alert_holds(trial, alerts, trees)
+
+        changing: set[str] | None = None
+
+        def changing_holds(trial: str) -> bool:
+            """Whether an open ``direction_change`` request touches this ``agent`` trial's approach (D-224; from phase 3; read once per pass)."""
+            nonlocal changing
+            if changing is None:
+                items = (
+                    [r.subject.target for r in self.open_changes()]
+                    if self.lab.lab.phase >= 3
+                    else []
+                )
+                changing = {a.id for a in self.touched(*items)} if items else set()
+            return (
+                self.runs[trial].kind == "agent"
+                and self.runs[trial].approach in changing
+            )
 
         for batch, all_trials in sorted(batches.items()):
             trials = [t for t in all_trials if self.state(t) == "pending"]
@@ -2635,6 +2700,8 @@ class Submission:
                     holds.append("pack")
                 if not holds and alerted(trials[0]):
                     holds.append("alert")
+                if not holds and changing_holds(trials[0]):
+                    holds.append("direction_change")
                 if not holds:
                     slots.append((run.student, qos))
             self.move(trials, "pending" if holds else "approved", waiting_for=holds)

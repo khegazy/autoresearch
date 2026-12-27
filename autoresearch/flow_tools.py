@@ -34,6 +34,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
+from fractions import Fraction
 from functools import reduce
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -121,6 +122,18 @@ from autoresearch.trial_tools import TrialTools
 logger = logging.getLogger(__name__)
 
 BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
+ITEMS = {
+    "P": Problem,
+    "DIR": Direction,
+    "I": IdeaCard,
+}  # the kinds ``amend_item`` edits, by id prefix (D-223)
+# The fields that "redefine" an item (spec Sec. 10, item 1): of a problem or idea card the claim, success test, kill criterion and expected effect, of a direction its goal.
+LOCKED = {"claim", "success_test", "kill_criterion", "expected_effect", "goal"}
+PROFESSORS = {
+    "professor",
+    "professor_present",
+    "stand_in",
+}  # originators that count as the professor's (spec Sec. 3.2), unless the item was disowned
 # Spec Sec. 3.3 and Plan L410-420: what a student supplies for each reason it may give (judged ones count against the allowance from phase 3).
 REQUEST_FIELDS = {
     "blocked": ("attempts", "searched"), "problem_change": ("change", "evidence"), "more_budget": ("used", "would_buy"),
@@ -410,6 +423,14 @@ class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
 
     body: str = Field("", max_length=BODY_MAX_CHARS)
     professor_words: str | None = WORDS
+
+
+class AmendItem(Strict):
+    """Edit a problem, a direction or an idea card (D-223)."""
+
+    item: str = Field(pattern=r"^(?:P|DIR|I)-[0-9]+$")
+    fields: dict[str, Any] = Field(description="The A fields of the item's kind and their new values. A locked field (claim, success_test, kill_criterion, expected_effect, goal) of an item that counts as the professor's is not applied: the lab asks him instead, and the answer names the request. Not `pool` (use extend_pool).")  # fmt: skip
+    reason: str = Field(min_length=1, max_length=600, description="Why; it is the note of the request to the professor when one is filed.")  # fmt: skip
 
 
 class WriteDigestCommentary(Strict):
@@ -729,6 +750,7 @@ class FlowTools:
             Tool("extend_pool", p, 1, ExtendPool, self.extend_pool),
             Tool("write_problem_statement", p, 1, WriteProblemStatement, self.write_problem_statement),
             Tool("write_digest_commentary", p, 1, WriteDigestCommentary, self.write_digest_commentary),
+            Tool("amend_item", p, 3, AmendItem, self.amend_item),
             Tool("post_intent", s, 2, PostIntent, self.post_intent),
             Tool("answer_preflight", s, 2, AnswerPreflight, self.answer_preflight),
             Tool("preflight", s | p, 2, Preflight, self.preflight),
@@ -1347,6 +1369,7 @@ class FlowTools:
         | Intent
         | Finding
         | Direction
+        | IdeaCard
         | Audit
         | Review
         | Investigation
@@ -2857,6 +2880,12 @@ class FlowTools:
             "trials": a.trials,
         }
         self.check_shares(problem, a.student, change)
+        if sub.lab.lab.phase >= 3 and self.cuts_share(problem, a.student, change):
+            return self.ask_approval(
+                agent,
+                Subject(type="direction_change", target=problem.id, base=record_sha256(problem, body), change={**change, "student": a.student}),
+                f"the allocation lowers the professor's share of {problem.id} by more than budget.professor_share_cut",
+            )  # fmt: skip
         if node_milli <= sub.lab.budget.approval.per_student:
             append_decision(
                 sub.decisions,
@@ -2877,6 +2906,52 @@ class FlowTools:
                 change=change,
             ),
         )
+
+    def cuts_share(
+        self, problem: Problem, student: str, change: dict[str, Any]
+    ) -> bool:
+        """Whether the allocation ``change`` for ``student`` lowers the professor's share of ``problem`` by more than ``budget.professor_share_cut``.
+
+        Spec Sec. 5.2, "The professor's share": the share is the node-hours allocated to approaches that descend from an item that counts as the
+        professor's (:meth:`~autoresearch.submission.Submission.touched`), divided by the pool. A student's allocation is not split by approach, so
+        it counts in the fraction of the student's approaches on the problem that descend; a student with none yet counts whole when the problem or
+        its direction is the professor's. The stored value is the share at the latest decision of the professor (or stand-in) on the problem or
+        its items, replayed from the log: the allocations then in force. Both shares are measured against the pool now, so a larger pool is not a
+        cut (my reading). Without such a decision nothing is stored and nothing is checked. A cut counts when it is strictly above the setting.
+        """
+        sub = self.sub
+        decisions = read_decisions(sub.decisions.path)
+        disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
+        items = [r.id for cls in ITEMS.values() for r in list_records(sub.notebook, cls) if r.originator in PROFESSORS and r.id not in disowned]  # fmt: skip
+        mine = [
+            a for a in list_records(sub.notebook, Approach) if a.problem == problem.id
+        ]
+        descend = {a.id for a in sub.touched(*items)}
+        ids = {problem.id, *(a.id for a in mine), *(r.id for r in list_records(sub.notebook, Report) if r.problem == problem.id)}  # fmt: skip
+        ids |= {
+            r.id
+            for r, _ in sub.approvals()
+            if {r.subject.target, r.subject.change.get("problem")} & ids
+        }
+        since = max((d.seq for d in decisions if d.by in ("professor", "stand_in") and d.kind in ("approval", "mark", "direction_decision") and d.target in ids), default=None)  # fmt: skip
+        if since is None:
+            return False
+
+        def share(allocated: dict[str, int]) -> Fraction:
+            total = Fraction(0)
+            for who, milli_hours in allocated.items():
+                own = [a for a in mine if a.student == who]
+                total += milli_hours * (Fraction(sum(a.id in descend for a in own), len(own)) if own else Fraction(bool({problem.id, problem.direction} & set(items))))  # fmt: skip
+            return total
+
+        then = {d.target: d.value["node_hours_milli"] for d in decisions if d.kind == "budget_allocation" and d.value["problem"] == problem.id and d.seq <= since}  # fmt: skip
+        now = {
+            who: v["node_hours_milli"] for who, v in sub.allocations(problem.id).items()
+        } | {student: change["node_hours_milli"]}
+        old = share(then)
+        return (
+            old - share(now) > Fraction(str(sub.lab.budget.professor_share_cut)) * old
+        )  # exact: a cut equal to the setting is not above it
 
     def extend_pool(self, agent: Agent, a: ExtendPool) -> dict[str, Any]:
         """Set a problem's pool to larger values: a decision within ``budget.problem.ceiling``, else a ``beyond_ceiling`` approval request.
@@ -2962,7 +3037,29 @@ class FlowTools:
                 "too_many_open",
                 "too many of your questions and approval requests are open; wait for an answer",
             )
-        return {"approval": sub.file_approval(agent.lab_id, subject, note)}
+        number = sub.file_approval(agent.lab_id, subject, note)
+        if subject.type == "direction_change":
+            self.tell_students(number, subject.target, "direction.waiting", f"{number}: a change to {subject.target} waits for the professor; the trials of the approaches it touches are held until he decides")  # fmt: skip
+        return {"approval": number}
+
+    def tell_students(self, request: str, item: str, event: str, summary: str) -> None:
+        """Emit ``event`` (``direction.waiting`` or ``direction.decided``) about a ``direction_change`` request, addressed to the students of the approaches ``item`` touches (D-224)."""
+        students = sorted({a.student for a in self.sub.touched(item)})
+        if students:
+            emit(
+                self.sub.events,
+                event,
+                item,
+                summary,
+                data={"agent": students, "request": request},
+            )
+
+    def check_site(self, site: str) -> None:
+        """Refuse (``invalid``) a problem for another site than the lab's: the one check of ``write_problem_statement`` and ``amend_item``."""
+        if site != self.sub.site.site:
+            raise Refusal(
+                "invalid", f"this lab runs at {self.sub.site.site}, not {site!r}"
+            )
 
     def write_problem_statement(
         self, agent: Agent, a: WriteProblemStatement
@@ -2975,10 +3072,7 @@ class FlowTools:
             raise Refusal(
                 "invalid", "directions are a phase 3 record; leave direction empty"
             )
-        if a.site != sub.site.site:
-            raise Refusal(
-                "invalid", f"this lab runs at {sub.site.site}, not {a.site!r}"
-            )
+        self.check_site(a.site)
         if a.pool and (
             a.pool.node_hours_milli > ceiling.node_hours
             or a.pool.trials > ceiling.trials
@@ -3002,6 +3096,69 @@ class FlowTools:
         )  # journal only: a student sees a problem once it has a share of it, and ``budget.allocated`` wakes it
         return {"problem": number, **said}
 
+    def amend_item(self, agent: Agent, a: AmendItem) -> dict[str, Any]:
+        """Edit a problem, a direction or an idea card: the one edit path of the three kinds (D-223).
+
+        Fields that are not locked are written at once, through the model of the kind and the checks of the tool that creates it, and the item keeps
+        its originator. For an item that counts as the professor's (originator ``professor``, ``professor_present`` or ``stand_in``, not disowned)
+        the locked fields (:data:`LOCKED`) are not applied: one ``direction_change`` request is filed whose ``base`` is the hash of the item
+        with the unlocked fields written and whose ``change`` is the locked fields' new values; the lab applies it after the professor approves
+        (:meth:`apply_approved`). Nothing is written if the request is refused.
+
+        Returns
+        -------
+        dict
+            ``{applied: [field names], request: AR id or None}``.
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for no field, ``pool``, a field that is not an A field of the kind, a value equal to the current one or an unknown direction;
+            ``pending`` for a locked field while a ``direction_change`` request on the item is open.
+        """
+        sub = self.sub
+        cls = ITEMS[a.item.partition("-")[0]]
+        try:
+            old, body = sub.find(cls, a.item)
+        except Refusal as refusal:  # spec Sec. 5.2: an unknown item is ``invalid``
+            raise Refusal("invalid", refusal.reason) from None
+        editable = {
+            n
+            for n, f in cls.model_fields.items()
+            if "A" in f.json_schema_extra["owner"]
+        }
+        if not a.fields or "pool" in a.fields or set(a.fields) - editable:
+            raise Refusal("invalid", f"give at least one of the A fields of a {cls.KIND}: {sorted(editable - {'pool'})} (a pool is changed by extend_pool)")  # fmt: skip
+        if "site" in a.fields:
+            self.check_site(a.fields["site"])
+        if isinstance(a.fields.get("direction"), str):
+            sub.find(Direction, a.fields["direction"])
+        new = self.make(cls, **{**old.model_dump(), **a.fields})
+        if same := [n for n in a.fields if getattr(new, n) == getattr(old, n)]:
+            raise Refusal("invalid", f"{same} already has that value in {old.id}")
+        disowned = {
+            d.target
+            for d in read_decisions(sub.decisions.path)
+            if d.kind == "originator_disowned"
+        }
+        locked = [n for n in a.fields if n in LOCKED] if old.originator in PROFESSORS and old.id not in disowned else []  # fmt: skip
+        request = None
+        if locked:
+            if opened := [
+                r.id for r in sub.open_changes() if r.subject.target == old.id
+            ]:
+                raise Refusal("pending", f"{opened[0]} already asks the professor to change {old.id}; wait for his decision")  # fmt: skip
+            kept = new.model_copy(
+                update={n: getattr(old, n) for n in locked}
+            )  # the item with the unlocked fields written: the base of the request
+            change = {n: new.model_dump(mode="json")[n] for n in locked}
+            request = self.ask_approval(agent, Subject(type="direction_change", target=old.id, base=record_sha256(kept, body), change=change), a.reason)["approval"]  # fmt: skip
+            new = kept
+        applied = [n for n in a.fields if n not in locked]
+        if applied:
+            write_record(sub.notebook, new, body)
+        return {"applied": applied, "request": request}
+
     def write_digest_commentary(
         self, agent: Agent, a: WriteDigestCommentary
     ) -> dict[str, Any]:
@@ -3022,10 +3179,13 @@ class FlowTools:
     # ---------------------------------------------------------------------------------- step
 
     def apply_approved(self) -> None:
-        """Apply each approved allocation and pool extension once (a decision with ``approval: AR-id``).
+        """Apply each approved allocation, pool extension and (from phase 3) direction change once, and close each decided direction change.
 
         An extension writes the larger of the requested and the current pool values, so an approval that arrives after another extension
-        cannot lower the pool.
+        cannot lower the pool. A ``direction_change`` (D-223, D-224) is either a cut of the professor's share (its ``change`` holds ``student`` and the
+        allocation, applied as an allocation) or new values for the locked fields of a problem, direction or idea card (written, the item keeping its
+        originator). Its closing is one ``direction_decision`` entry by the lab, value ``{approval, result}`` (``applied``, ``reject``, ``send_back`` or
+        ``stale``), and a ``direction.decided`` event to the students of the approaches it touches; until then gate 10 goes on holding them.
 
         The request is applied only if the professor's decision names the request as it is, the problem is as
         it was, and an allocation still fits the pool (:meth:`check_shares`: another share may have been made
@@ -3035,34 +3195,61 @@ class FlowTools:
         sub = self.sub
         decisions = read_decisions(sub.decisions.path)
         done = {d.value["approval"] for d in decisions if d.kind in ("budget_allocation", "pool_extension") and isinstance(d.value, dict) and "approval" in d.value}  # fmt: skip
+        closed = {d.value["approval"] for d in decisions if d.kind == "direction_decision" and isinstance(d.value, dict)}  # fmt: skip
         for request, decision in sub.approvals():
-            subject = request.subject
-            if decision is None or decision.value != "approve" or request.id in done or subject.type not in ("beyond_ceiling", "large_compute") or subject.target.startswith("A-"):  # fmt: skip
+            subject, change = request.subject, request.subject.change
+            direct = subject.type == "direction_change" and sub.lab.lab.phase >= 3
+            if decision is None or request.id in (closed if direct else done) or subject.target.startswith("A-"):  # fmt: skip
                 continue
-            kind, problem_id = ("pool_extension", subject.target) if subject.type == "beyond_ceiling" else ("budget_allocation", subject.change["problem"])  # fmt: skip
-            problem, body = sub.find(Problem, problem_id)
+            if not direct and (decision.value != "approve" or subject.type not in ("beyond_ceiling", "large_compute")):  # fmt: skip
+                continue
+            share = "node_hours_milli" in change
+            kind = "pool_extension" if subject.type == "beyond_ceiling" else "budget_allocation" if share or subject.type == "large_compute" else None  # fmt: skip
+            item = (
+                change["problem"] if subject.type == "large_compute" else subject.target
+            )
+            record, body = sub.find(ITEMS[item.partition("-")[0]], item)
+            who = change.get("student", subject.target)
             reason = None
-            if decision.request_sha256 != request.sha256:
+            if decision.value != "approve":
+                pass  # a rejection, a send back or a stale entry closes a direction change without applying it
+            elif decision.request_sha256 != request.sha256:
                 reason = "the request changed after the professor decided"
-            elif record_sha256(problem, body) != subject.base:
-                reason = "the problem changed before the approval was applied"
+            elif record_sha256(record, body) != subject.base:
+                reason = f"the {record.kind} changed before the approval was applied"
             elif kind == "budget_allocation":
                 try:
-                    self.check_shares(problem, subject.target, subject.change)
+                    self.check_shares(record, who, change)
                 except Refusal as refusal:
                     reason = refusal.reason
             if reason:
                 append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason=reason, request_sha256=request.sha256)  # fmt: skip
-                continue
-            change = subject.change
-            if (
-                kind == "pool_extension"
-            ):  # the pool only grows: a later extension may have raised it past what this one asked
-                now = sub.pool(problem)
-                change = {**change, "node_hours_milli": max(change["node_hours_milli"], now.node_hours), "trials": max(change["trials"], now.trials), "days": max(change["days"], now.days)}  # fmt: skip
-            append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**change, "approval": request.id})  # fmt: skip
-            if kind == "budget_allocation" and has_work(subject.change):
-                emit(sub.events, "budget.allocated", problem.id, f"the approved share of {problem.id} for {subject.target} is applied", data={"agent": subject.target})  # fmt: skip
+                result = "stale"
+            elif decision.value != "approve":
+                result = decision.value
+            else:
+                result = "applied"
+                if (
+                    kind is None
+                ):  # new values for the locked fields: the item keeps its originator
+                    write_record(
+                        sub.notebook,
+                        self.make(type(record), **{**record.model_dump(), **change}),
+                        body,
+                    )
+                else:
+                    value = {k: change[k] for k in ("problem", "node_hours_milli", "trials")} if kind == "budget_allocation" else change  # fmt: skip
+                    if (
+                        kind == "pool_extension"
+                    ):  # the pool only grows: a later extension may have raised it past what this one asked
+                        now = sub.pool(record)
+                        value = {**value, "node_hours_milli": max(value["node_hours_milli"], now.node_hours), "trials": max(value["trials"], now.trials), "days": max(value["days"], now.days)}  # fmt: skip
+                    append_decision(sub.decisions, kind=kind, by="lab_manager", target=who, value={**value, "approval": request.id})  # fmt: skip
+                    if kind == "budget_allocation" and has_work(value):
+                        emit(sub.events, "budget.allocated", record.id, f"the approved share of {record.id} for {who} is applied", data={"agent": who})  # fmt: skip
+            if direct:
+                self.tell_students(request.id, item, "direction.decided", f"{request.id}: the change to {item} was decided ({result})")  # fmt: skip
+                append_decision(sub.decisions, kind="direction_decision", by="lab_manager", target=item, value={"approval": request.id, "result": result})  # fmt: skip
 
     def lower_replaced_shares(self) -> None:
         """Lower each replaced student's share of a problem to what it spent, once its session has ended and none of its trials is in flight (Q-BUDGET-4 (b)).

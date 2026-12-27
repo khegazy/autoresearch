@@ -100,6 +100,8 @@ ADDRESSED = frozenset(
         "request.opened",
         "request.replied",
         "budget.allocated",
+        "direction.waiting",
+        "direction.decided",
         "verdict.released",
         "checker.limit_reached",
         "audit.refused",
