@@ -290,7 +290,11 @@ class Meetings:
             next_id(sub.notebook, Meeting),
         )
         deadline = self.now(sub.lab.communication.position_deadline_hours)
-        thread = flow.open_thread(self.lab, f"meeting {number}", self.said(me, f"Meeting {number} ({a.type}) on {problem.id}, called", f"{a.question} Agenda: {a.agenda} Evidence: {', '.join(a.evidence) or 'none'}. Give your position with submit_position before {deadline}; positions stay sealed until all are in or then, and are posted here after that"), expected)  # fmt: skip
+        text = self.said(me, f"Meeting {number} ({a.type}) on {problem.id}, called", f"{a.question} Agenda: {a.agenda} Evidence: {', '.join(a.evidence) or 'none'}. Give your position with submit_position before {deadline}; positions stay sealed until all are in or then, and are posted here after that")  # fmt: skip
+        flow.messenger.check(
+            agent, {"text": text}
+        )  # the caller's own identity: a student's agenda obeys the student mention rule
+        thread = flow.open_thread(self.lab, f"meeting {number}", text, expected)
         write_sealed(
             sub.state_dir,
             Sealed(target=number, round=1, expected=expected, deadline=deadline),

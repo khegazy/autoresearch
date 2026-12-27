@@ -397,3 +397,9 @@ def test_a_skeptic_that_cannot_start_is_reported_once(mt, monkeypatch):
     mt.meetings.step()
     mt.meetings.step()
     assert [e["subject"] for e in mt.events("audit.start_failed")] == ["M-0001-r1"]
+
+
+@pytest.mark.parametrize("field", ["agenda", "question"])
+def test_a_forbidden_mention_in_the_packet_is_refused(mt, field):
+    refused(call(mt, ONE, **{field: "@postdoc decide now"}), "invalid")
+    assert not list(mt.sub.notebook.glob("meetings/*")) and not mt.p.api.posts
