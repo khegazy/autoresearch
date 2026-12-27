@@ -129,6 +129,7 @@ from autoresearch.records import (
     IdeaCard,
     IdeaNote,
     Investigation,
+    Meeting,
     Memo,
     Problem,
     Question,
@@ -200,13 +201,13 @@ DETAIL = {
     "/students": r"student[1-8]-g[0-9]+",  # the student part of ``records.SESSION_AGENT_RE``
     "/experiments": rf"(?:A-[0-9]{{{WIDTH['A']},}}|P-[0-9]{{{WIDTH['P']},}})",
     "/trials": rf"T-[0-9]{{{WIDTH['T']},}}",  # visible runs only: an H- or L- id is an unknown page, as on get_trial
-    "/meetings": rf"(?:R-[0-9]{{{WIDTH['R']},}}|Q-[0-9]{{{WIDTH['Q']},}})",
+    "/meetings": rf"(?:R-[0-9]{{{WIDTH['R']},}}|Q-[0-9]{{{WIDTH['Q']},}}|M-[0-9]{{{WIDTH['M']},}})",
     "/hidden": rf"C-P-[0-9]{{{WIDTH['P']},}}-(?:[0-9]{{2,}}|R[1-9][0-9]*)",  # a candidate id (``records.Candidate``); the owner's page, after the verdict is released
 }  # fmt: skip
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}", "q": r"[ -~]{0,100}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments",
-    "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
+    "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message", "/meeting": "/meetings",
     "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
 }  # fmt: skip
 NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/findings": "Findings", "/library": "Library", "/plan": "Plan", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
@@ -925,7 +926,7 @@ class Console:
         elif page == "/trials":
             out.append(self.trial_page(ident, reads))
         elif page == "/meetings":
-            out.append(self.meetings(ident, rec, reads))
+            out.append(self.meetings(ident, rec, reads, form=form))
         elif page == "/findings":
             out.append(self.findings(form, query, rec))
         elif page == "/library":
@@ -1116,7 +1117,7 @@ class Console:
             and ident in {c.id for c in self.flow.trials.released_candidates()}
         ):  # the owner's, after release
             return {}
-        if page == "/meetings" and (found := [r for cls in (ThreadRequest, Question) for r in rec(cls) if r.id == ident]):  # fmt: skip
+        if page == "/meetings" and (found := [r for cls in (ThreadRequest, Question, Meeting) for r in rec(cls) if r.id == ident]):  # fmt: skip
             return {"threads": [int(found[0].thread_id)] if found[0].thread_id else []}
         if page == "/experiments" and (subject := self.subject(ident, rec)) is not None:
             return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]]}  # fmt: skip
@@ -1788,23 +1789,28 @@ class Console:
         rec: Callable[[type], list],
         reads: dict[str, Any],
         limit: int | None = None,
+        form: Callable[..., str] | None = None,
     ) -> str:
-        """Return ``/meetings`` (the lab-managed threads, newest first, at most ``limit``) or ``/meetings/<R-id | Q-id>`` (plan Sec. 3.8).
+        """Return ``/meetings`` (the lab-managed threads and meetings, newest first, at most ``limit``) or ``/meetings/<R-id | Q-id | M-id>`` (plan Sec. 3.8; spec Sec. 7, "Phase 4 pages", item 6).
 
-        The list is made from records only. A detail page shows the lab's facts, the postdoc's closing summary, and the
-        thread's newest :data:`THREAD_MESSAGES` messages as read with ``peek=1`` (:meth:`read`), all as inert text.
+        The list is made from records only. A detail page shows the lab's facts, the postdoc's closing summary or, for a meeting, the sections of its
+        file in the order they were written (the packet, the positions once unsealed, the critique, the synthesis or minutes, the professor's decision) and its
+        board of decisions and action items, then the thread's newest :data:`THREAD_MESSAGES` messages as read with ``peek=1`` (:meth:`read`), all as inert
+        text. A meeting's page ends with ``form`` (the comment form of ``/meeting``): its text is posted into the thread as the professor, and the
+        ``decide`` button of a meeting with the professor also appends it to the file (:meth:`~autoresearch.meetings.Meetings.record_decision`).
+        A position is in the file only after the unsealing (:class:`~autoresearch.meetings.Meetings`), so no page can show one before.
         """
         t = self.t
         items = sorted(
-            [*rec(ThreadRequest), *rec(Question)],
+            [*rec(ThreadRequest), *rec(Question), *rec(Meeting)],
             key=lambda r: (r.created_at, r.id),
             reverse=True,
         )
         if ident is None:
             rows = "".join(
-                f"<tr><td>{t(r.created_at)}</td><td>{self.link(r.id)}</td><td>{t(r.reason if isinstance(r, ThreadRequest) else 'question')}</td>"
-                f"<td>{self.link(r.student) + ' and the postdoc' if isinstance(r, ThreadRequest) else 'the postdoc and the professor'}</td><td>{self.link(getattr(r, 'problem', None) or '')}</td>"
-                f"<td>{t(r.status)}</td><td>{'summary written' if getattr(r, 'closing_summary', None) else ''}</td></tr>"
+                f"<tr><td>{t(r.created_at)}</td><td>{self.link(r.id)}</td><td>{t(r.reason if isinstance(r, ThreadRequest) else f'{r.type} meeting' if isinstance(r, Meeting) else 'question')}</td>"
+                f"<td>{self.link(r.student) + ' and the postdoc' if isinstance(r, ThreadRequest) else ', '.join(self.link(i) for i in r.invitees) if isinstance(r, Meeting) else 'the postdoc and the professor'}</td><td>{self.link(getattr(r, 'problem', None) or '')}</td>"
+                f"<td>{t(r.status)}{' (the professor is asked)' if getattr(r, 'professor', None) == 'requested' else ''}</td><td>{t(r.outcome) if isinstance(r, Meeting) else 'summary written' if getattr(r, 'closing_summary', None) else ''}</td></tr>"
                 for r in items[:limit]
             )  # fmt: skip
             return f"<table><tr><th>opened</th><th>thread</th><th>kind</th><th>between</th><th>problem</th><th>state</th><th>outcome</th></tr>{rows}</table>" + ('<p><a href="/meetings">All meetings and discussions</a></p>' if limit else "")  # fmt: skip
@@ -1812,6 +1818,15 @@ class Console:
         if isinstance(r, ThreadRequest):
             out = [f"<p>Request of {self.link(r.student)} to the postdoc ({t(r.reason)}) on {self.link(r.problem)}, opened {t(r.created_at)}, {t(r.status)}.</p>"]  # fmt: skip
             out.append(f'<div class="agent"><p class="by">closing summary, written by the postdoc, not checked by the lab</p>{t(r.closing_summary, True)}</div>' if r.closing_summary else "<p>No closing summary.</p>")  # fmt: skip
+        elif isinstance(r, Meeting):
+            out = [f"<p>{t(r.type)} meeting on {self.link(r.problem or '')}, called by {self.link(r.convener)} with {', '.join(self.link(i) for i in r.invitees)}, opened {t(r.created_at)}; {t(r.status)}" + (f", round {r.round}" if r.round else "") + (f"; the professor is {t(r.professor)}" if r.professor != "none" else "") + ".</p>"]  # fmt: skip
+            # The file's sections: a heading the lab wrote stands at the start of a line, and every line of agent text is quoted (``show``, medium ``notebook``), so a heading in agent text is no section.
+            _, *sections = re.split(
+                r"^## (.+)$", self.sub.find(Meeting, r.id)[1], flags=re.MULTILINE
+            )
+            out += [f'<h2>{t(h)}</h2><div class="agent"><p class="by">quoted text; its author is named in the heading or in the text, and the lab has not checked it</p>{t(text, True)}</div>' for h, text in zip(sections[::2], sections[1::2], strict=True)]  # fmt: skip
+            if r.board:
+                out.append("<h2>Decisions and action items</h2><table><tr><th>kind</th><th>text</th><th>owner</th><th>status</th></tr>" + "".join(f"<tr>{''.join(f'<td>{t(e.get(k, ""))}</td>' for k in ('category', 'text', 'owner', 'status'))}</tr>" for e in r.board) + "</table>")  # fmt: skip
         else:
             out = [f'<p>Question of the postdoc to the professor, opened {t(r.created_at)}, {t(r.status)}.</p><div class="agent"><p class="by">written by {t(r.originator)}, not checked by the lab</p>{t(r.text, True)}</div>']  # fmt: skip
         thread = reads["threads"].get(int(r.thread_id), {}) if r.thread_id else {}
@@ -1826,6 +1841,9 @@ class Console:
         for m in messages:
             m = m if isinstance(m, dict) else {}
             out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(m.get("text", ""))}</pre></div>')  # fmt: skip
+        if isinstance(r, Meeting) and form is not None:
+            box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
+            out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file.</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
         return "".join(out)
 
     def timeline(self, query: dict[str, str], reads: dict[str, Any]) -> str:
@@ -2282,6 +2300,20 @@ class Console:
             except Refusal as refusal:
                 raise Refused(409, refusal.reason) from None
             return f"PR-{number}: {'merge' if path == '/pr_merge' else 'close'} sent to GitHub"
+        if (
+            path == "/meeting"
+        ):  # the comment goes into the thread as ``[professor]``; a decision is also the lab's own section of the file
+            meeting, _ = sub.find(Meeting, need("meeting"))
+            if button not in ("comment", "decide") or meeting.thread_id is None:
+                raise Refused(400, "comment or decide, on a meeting that has a thread")
+            if button == "decide":  # first, so that a refused decision posts nothing
+                try:
+                    self.flow.meetings.record_decision(who, meeting.id, need("text"))  # type: ignore[union-attr]
+                except Refusal as refusal:
+                    raise Refused(409, refusal.reason) from None
+            self.post(need("text"), int(meeting.thread_id))
+            emit(sub.events, "meeting.professor_replied", meeting.id, f"{who} {'decided at' if button == 'decide' else 'wrote in'} meeting {meeting.id}: read its thread", data={"agent": meeting.invitees})  # fmt: skip
+            return f"{meeting.id}: {'decision recorded' if button == 'decide' else 'comment posted'}"
         if path == "/agent":
             if button not in ("pause", "stop", "resume", "replace"):
                 raise Refusal(
