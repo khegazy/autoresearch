@@ -4087,6 +4087,13 @@ def test_live_rebuild_role_adds_an_item_to_the_order_and_refuses_a_dropped_or_re
     capsys.readouterr()
     live.main("live-rebuild-role")
     assert "live-rebuild-role ok" in capsys.readouterr().out
+    add_f3b(
+        live, list(range(1, 21))
+    )  # 20 seeds of 20000 steps (0.58 node-hours) exceed per_batch 0.5: still priced
+    with pytest.raises(SystemExit, match=r"would wait for an approval"):
+        live.main("live-rebuild-role")
+    (live.planter / "planter.json").write_text(original)
+    commit_all(live.folder)
     live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.1))
     add_f3b(live, [1])
     capsys.readouterr()
@@ -4883,3 +4890,18 @@ def test_the_scripted_agent_waits_for_a_tool_as_long_as_lab_mcp(monkeypatch, tmp
         ctx.request.keywords["limit"]
         == ctx.request.func.__globals__["TOOL_REPLY_MAX_BYTES"]
     )
+
+
+def test_live_rebuild_role_still_prices_an_f3_batch_that_only_a_replaced_predecessor_submitted(
+    live,
+):
+    """g1 submitted F3 and was replaced; g2 has a fresh home and journal (D-190) and will submit F3 again, so its batch must still be priced."""
+    rig, slot = live.rig, rr.PLANTER_SLOT
+    live.main("live-prepare")
+    rig.journal(f"{slot}-g1", "F3-submit")
+    rig.agent_record(f"{slot}-g1", state="replaced")
+    rig.agent_record(f"{slot}-g2")
+    assert live.ctx.planter == f"{slot}-g2"
+    live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.5))
+    with pytest.raises(SystemExit, match=r"must lie between"):
+        live.main("live-rebuild-role")
