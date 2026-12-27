@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 import types
 from datetime import UTC, datetime
@@ -208,13 +209,16 @@ def priced(live, per_batch, scenario):
     )  # F3 is done: the live lab moved per_batch after it (D-220)
 
 
-def test_the_pricing_holds_the_ap_batch_only_and_names_the_item_that_would_wait(live):
-    scenario = with_items(["CAP", "AP"])
+def ap_window(live, scenario, monkeypatch):
+    """Set the AP window (``rr.AP_PER_BATCH``) midway between one trial and the AP batch of the live fixture's template; return (one trial, the AP batch) in node-hours."""
+    monkeypatch.setattr(
+        rr, "AP_PER_BATCH", 0.000001
+    )  # below one trial: the message names both sizes
     with pytest.raises(
         rr.StageError,
-        match=r"per_batch of 50 must lie between one trial of 2000 steps \((?P<single>[\d.]+)\) and the AP batch of 16 seeds \((?P<batch>[\d.]+)\)",
+        match=r"must lie between one trial of 2000 steps \((?P<single>[\d.]+)\) and the AP batch of 16 seeds \((?P<batch>[\d.]+)\)",
     ) as refused:
-        priced(live, 50.0, scenario)  # the AP batch would pass without an approval
+        priced(live, 2.0, scenario)
     single, batch = (
         float(x)
         for x in re.search(
@@ -222,26 +226,38 @@ def test_the_pricing_holds_the_ap_batch_only_and_names_the_item_that_would_wait(
             str(refused.value),
         ).groups()
     )
+    monkeypatch.setattr(rr, "AP_PER_BATCH", (single + batch) / 2)
+    return single, batch
+
+
+def test_the_ap_batch_is_held_to_the_ap_window_and_every_other_step_to_the_labs_own_per_batch(
+    live, monkeypatch
+):
+    scenario = with_items(["CAP", "AP"])
+    single, batch = ap_window(live, scenario, monkeypatch)
     priced(
-        live, (single + batch) / 2, scenario
-    )  # one trial and the CAP batches below it, the AP batch above
+        live, 2.0, scenario
+    )  # per_batch 2 as live and as prepare sets it: nothing but the AP batch (against the window) would wait for an approval
+    monkeypatch.setattr(rr, "AP_PER_BATCH", batch * 1.5)
+    with pytest.raises(
+        rr.StageError, match=r"per_batch of [\d.]+ must lie between one trial"
+    ):
+        priced(live, 2.0, scenario)  # the window must stay below the AP batch
+    monkeypatch.setattr(rr, "AP_PER_BATCH", (single + batch) / 2)
     with pytest.raises(
         rr.StageError,
         match=r"the CAP trial of 2000 steps reserves .*it would wait for an approval",
     ):
-        priced(live, single * 1.5, scenario)  # a CAP batch of two seeds is above it
+        priced(
+            live, single * 1.5, scenario
+        )  # the lab's own per_batch bounds a CAP batch of two seeds
 
 
 def test_the_comparison_refused_by_the_cap_does_not_bound_per_batch_but_wants_acceptance_seeds(
-    live,
+    live, monkeypatch
 ):
     scenario = with_items(["CAP", "AP"])
-    refused = []
-    try:
-        priced(live, 50.0, scenario)
-    except rr.StageError as error:
-        refused = re.search(r"\(([\d.]+)\) and the AP batch", str(error)).group(1)
-    single = float(refused)
+    single, _ = ap_window(live, scenario, monkeypatch)
     plain = {
         **scenario,
         "steps": [x for x in scenario["steps"] if x["name"] != "CAP-compare"],
@@ -1134,3 +1150,143 @@ def test_a_save_of_a_step_that_is_neither_soft_nor_refused_still_needs_its_value
             {},
         )
     assert agent.lookup({"text": "P-003\n"}, "text|strip") == "P-003"
+
+
+# ------------------------------------------------------------------------------------------------ the scripted roles (Z3b)
+
+AGREED = [
+    s for steps in P3_ITEMS.values() for s in steps if s["name"].endswith("-agreed")
+]
+
+
+@pytest.mark.parametrize("step", AGREED, ids=lambda s: s["name"])
+def test_an_agreed_step_also_ends_when_the_objection_window_lets_the_students_choice_stand(
+    step,
+):
+    """``FlowTools`` ends an approach's objection window as ``student_choice_stands`` (``flow_tools.py`` ~L1739), a state ``summary_due`` and ``post_checkpoint`` treat as agreed.
+
+    At 64b2606 the step accepted it (``approaches.-1.status: [agreed, student_choice_stands]``); Z3b's ``has`` form compares ``status`` with ``==`` (``agent.holds``), so a live
+    postdoc that lets the window close leaves the planter polling for 7200 s, then failing every later item.
+    """
+    ((_, want),) = step["expect"].items()
+    approach = want["has"]["approach"]
+    answer = {
+        "approaches": [
+            {
+                "approach": approach,
+                "status": "student_choice_stands",
+                "problem": "P-001",
+            }
+        ]
+    }
+    assert agent.mismatch(answer, step["expect"]) is None
+
+
+def test_no_scripted_role_waits_for_the_planters_position_to_come_first():
+    """P3-MT no longer asks that the planter's position be first (Z3 review); positions are sealed until all are in. A ``go_position`` wait reintroduces the order the live lead cannot impose."""
+    waiting = [(f.name, s["name"]) for f in sorted((Path(__file__).parent / "rehearsal" / "scenarios").glob("phase3_*.json")) for s in json.loads(f.read_text())["steps"] if s.get("read") == "go_position"]  # fmt: skip
+    assert not waiting, waiting
+
+
+def test_a_late_mt_position_does_not_end_the_planter():
+    """``MT-position`` has the default ``expect`` (``ok: true``): a position refused after the 1-hour deadline unsealed the meeting fails the planter's whole scenario (CAP, AP, DC, AL never run). It should accept a refusal (``ok: [true, false]``, D-220) and leave the verdict to P3-MT."""
+    step = next(s for s in P3_ITEMS["MT"] if s["name"] == "MT-position")
+    assert False in (step.get("expect", {}).get("ok") or [True])
+
+
+def git_repo(path, **files):
+    """A repository at ``path`` with one commit of ``files``."""
+    path.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (path / name).write_text(text)
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        ["-c", "user.name=t", "-c", "user.email=t", "commit", "-q", "-m", "first"],
+    ):
+        subprocess.run(["git", "-C", str(path), *args], check=True)
+    return path
+
+
+def commits(path):
+    return subprocess.run(
+        ["git", "-C", str(path), "rev-list", "--count", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def test_land_on_main_commits_the_bug_then_the_fix_on_the_rehearsals_origin_and_marks_each_only_after_its_commit(
+    tmp_path, monkeypatch
+):
+    ctx = rr.Ctx(tmp_path / "root", tmp_path / "src", phase=3)
+    origin = git_repo(ctx.root / rr.ORIGIN, **{"a.py": "x = 1\n"})
+    restarts = []
+    monkeypatch.setattr(rr, "restart_serve", lambda ctx, name: restarts.append(name))
+    monkeypatch.setattr(rr, "events", lambda *a: [])
+    monkeypatch.setattr(rr, "expect", lambda *a, **k: None)
+    real_git = rr.git
+    monkeypatch.setattr(
+        rr,
+        "git",
+        lambda ctx, repo, *args: (
+            (_ for _ in ()).throw(RuntimeError("no commit"))
+            if "commit" in args
+            else real_git(ctx, repo, *args)
+        ),
+    )
+    with pytest.raises(RuntimeError):
+        rr.land_on_main(ctx, fix=False)
+    assert rr.marked(ctx, "al-bug") is None  # the marker comes after the commit
+    monkeypatch.setattr(rr, "git", real_git)
+    rr.land_on_main(ctx, fix=False)
+    assert (
+        (origin / rr.BUG_FILE).exists()
+        and commits(origin) == "2"
+        and rr.marked(ctx, "al-bug")
+    )
+    rr.land_on_main(ctx, fix=False)
+    assert commits(origin) == "2"  # once
+    rr.land_on_main(ctx, fix=True)
+    assert not (origin / rr.BUG_FILE).exists() and commits(origin) == "3"
+    assert restarts == ["al-bug", "al-bug", "al-fix"]
+
+
+def test_set_per_batch_commits_the_value_while_serve_is_down(tmp_path, monkeypatch):
+    ctx = rr.Ctx(tmp_path / "root", tmp_path / "src", phase=3)
+    ctx.private.mkdir(parents=True)
+    git_repo(
+        ctx.private,
+        **{"lab.yaml": yaml.safe_dump({"budget": {"approval": {"per_batch": 2.0}}})},
+    )
+    monkeypatch.setattr(
+        rr, "restart_serve", lambda ctx, name, between: between()
+    )  # serve is down while ``between`` runs
+    rr.set_per_batch(ctx, "ap-lower", rr.AP_PER_BATCH)
+    assert (
+        yaml.safe_load((ctx.private / "lab.yaml").read_text())["budget"]["approval"][
+            "per_batch"
+        ]
+        == rr.AP_PER_BATCH
+    )
+    assert commits(ctx.private) == "2"
+
+
+def test_the_go_file_takes_the_problem_the_scripted_postdoc_opened_and_refuses_another(
+    tmp_path, monkeypatch
+):
+    ctx = rr.Ctx(tmp_path / "root", tmp_path / "src", phase=3, problems={"DC": "P-003"})
+    monkeypatch.setattr(
+        rr,
+        "list_records",
+        lambda *a: [
+            types.SimpleNamespace(id="P-002"),
+            types.SimpleNamespace(id="P-003"),
+        ],
+    )
+    monkeypatch.setattr(rr, "scope", lambda ctx, who: {"dc_problem": "P-002"})
+    with pytest.raises(rr.StageError, match="the scripted postdoc opened P-002 for it"):
+        rr.go_text(ctx, "DC")
+    ctx.problems["DC"] = "P-002"
+    assert rr.go_text(ctx, "DC") == "P-002\n"

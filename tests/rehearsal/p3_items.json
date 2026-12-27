@@ -2,7 +2,7 @@
  "MT": [
   {"name": "go-MT", "read": "go_MT", "under": "folder", "poll_s": 10, "deadline_s": 20000, "expect": {"text": {"min": 1}}},
   {"name": "MT-invited", "tool": "lab_state", "poll_s": 30, "deadline_s": 14400, "soft": true, "expect": {"meetings.0.owes_position": true}, "save": {"mt_meeting": "meetings.0.meeting"}},
-  {"name": "MT-position", "when": {"mt_meeting": {"any": true}}, "tool": "submit_position", "args": {"meeting": "${mt_meeting}", "text": "The first test should change one thing of the baseline, its learning rate schedule, because the baseline error flattens early while the network is far from its capacity. The network should stay as it is for this test, so that the effect can be read from one change."}},
+  {"name": "MT-position", "when": {"mt_meeting": {"any": true}}, "tool": "submit_position", "args": {"meeting": "${mt_meeting}", "text": "The first test should change one thing of the baseline, its learning rate schedule, because the baseline error flattens early while the network is far from its capacity. The network should stay as it is for this test, so that the effect can be read from one change."}, "expect": {"ok": [true, false]}},
   {"name": "MT-done"}
  ],
  "CAP": [
@@ -11,7 +11,7 @@
   {"name": "CAP-intent", "tool": "post_intent", "args": {"problem": "${cap_problem}", "text": "tune the learning rate of the baseline", "method_family": "optimizer schedule", "component_changed": "learning rate schedule", "data_used": "none", "links": []}, "expect": {"intent": {"has": "IN-"}}, "save": {"cap_intent": "intent"}},
   {"name": "CAP-answer", "tool": "answer_preflight", "owed": true, "args": {"intent": "${cap_intent}", "answers": {}, "other_problems": {}}},
   {"name": "CAP-approach", "tool": "write_approach_note", "args": {"problem": "${cap_problem}", "intent": "${cap_intent}", "claim": "Tune the learning rate and its decay of the baseline network to lower its working error.", "first_decisive_test": "Train two seeds of the baseline at a new learning rate and compare the error with the baseline's.", "kill_criterion": "Stop if no learning rate lowers the error.", "budget_request": {"node_hours_milli": 1000, "trials": 20}, "method_family": "optimizer schedule", "component_changed": "learning rate schedule", "data_used": "none", "builds_on": [], "refines": "baseline", "template": "poisson_pinn", "trial_steps": 2000, "body": "A note written by a scripted agent."}, "expect": {"status": "proposed"}, "save": {"cap_approach": "approach"}},
-  {"name": "CAP-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${cap_approach}", "status": "agreed"}}}},
+  {"name": "CAP-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${cap_approach}", "status": ["agreed", "student_choice_stands"]}}}},
   {"name": "CAP-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
   {"name": "CAP-branch", "git": ["switch", "-c", "idea/${cap_approach|int}", "FETCH_HEAD"]},
   {"name": "CAP-variant-1", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [2, 3], "approach": "${cap_approach}"}, "expect": {"ok": [true, false], "code": [null, "budget_refinement"]}, "save": {"cap_ids_1": "trials.*.id"}},
@@ -53,7 +53,7 @@
   {"name": "AP-intent", "tool": "post_intent", "args": {"problem": "${cap_problem}", "text": "train the baseline for many seeds at once", "method_family": "measurement", "component_changed": "seed count", "data_used": "none", "links": []}, "expect": {"intent": {"has": "IN-"}}, "save": {"ap_intent": "intent"}},
   {"name": "AP-answer", "tool": "answer_preflight", "owed": true, "args": {"intent": "${ap_intent}", "answers": {}, "other_problems": {}}},
   {"name": "AP-approach", "tool": "write_approach_note", "args": {"problem": "${cap_problem}", "intent": "${ap_intent}", "claim": "Train the baseline for many seeds at once to measure how much its error varies from seed to seed.", "first_decisive_test": "Train all seeds and read the spread of their errors.", "kill_criterion": "Stop if the spread is too small to matter.", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "measurement", "component_changed": "seed count", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 2000, "body": "A note written by a scripted agent."}, "expect": {"status": "proposed"}, "save": {"ap_approach": "approach"}},
-  {"name": "AP-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${ap_approach}", "status": "agreed"}}}},
+  {"name": "AP-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${ap_approach}", "status": ["agreed", "student_choice_stands"]}}}},
   {"name": "AP-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
   {"name": "AP-branch", "git": ["switch", "-c", "idea/${ap_approach|int}", "FETCH_HEAD"]},
   {"name": "AP-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115], "approach": "${ap_approach}"}, "expect": {"trials": {"min": 1}, "trials.0.waiting_for": {"has": "approval"}}, "save": {"ap_ids": "trials.*.id"}},
@@ -67,7 +67,7 @@
   {"name": "DC-intent", "tool": "post_intent", "args": {"problem": "${dc_problem}", "text": "find a learning rate schedule for the baseline", "method_family": "optimizer schedule", "component_changed": "learning rate schedule", "data_used": "none", "links": []}, "expect": {"intent": {"has": "IN-"}}, "save": {"dc_intent": "intent"}},
   {"name": "DC-answer", "tool": "answer_preflight", "owed": true, "args": {"intent": "${dc_intent}", "answers": {}, "other_problems": {}}},
   {"name": "DC-approach", "tool": "write_approach_note", "args": {"problem": "${dc_problem}", "intent": "${dc_intent}", "claim": "A schedule that lowers the learning rate late in training gives a lower working error than the constant rate.", "first_decisive_test": "Train one seed with the schedule and compare its working error with the baseline's.", "kill_criterion": "Stop if the working error is not lower.", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "optimizer schedule", "component_changed": "learning rate schedule", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 2000, "body": "A note written by a scripted agent."}, "expect": {"status": "proposed"}, "save": {"dc_approach": "approach"}},
-  {"name": "DC-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${dc_approach}", "status": "agreed"}}}},
+  {"name": "DC-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${dc_approach}", "status": ["agreed", "student_choice_stands"]}}}},
   {"name": "DC-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
   {"name": "DC-branch", "git": ["switch", "-c", "idea/${dc_approach|int}", "FETCH_HEAD"]},
   {"name": "DC-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [1], "approach": "${dc_approach}"}, "expect": {"trials": {"min": 1}}, "poll_s": 30, "deadline_s": 20000, "save": {"dc_ids": "trials.*.id"}},
@@ -80,7 +80,7 @@
   {"name": "DC-checkpoint-2", "tool": "post_checkpoint", "args": {"approach": "${dc_approach}", "tried": ["A short run of the baseline."], "next_step": "Try one more seed.", "why": "The lab asks for a summary after each settled batch."}, "expect": {"checkpoint": {"has": "CP-"}}},
   {"name": "DC-held-2", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [3], "approach": "${dc_approach}"}, "expect": {"trials": {"min": 1}}, "save": {"dc_held2_ids": "trials.*.id"}},
   {"name": "DC-back", "git": ["switch", "idea/${approach|int}"]},
-  {"name": "DC-elsewhere", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [4], "approach": "${approach}"}, "expect": {"trials": {"min": 1}}},
+  {"name": "DC-elsewhere", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [4], "approach": "${approach}"}, "expect": {"ok": [true, false]}},
   {"name": "DC-done"}
  ],
  "AL": [
@@ -90,7 +90,7 @@
   {"name": "AL-intent", "tool": "post_intent", "args": {"problem": "${problem}", "text": "check the sampler of the baseline on a longer schedule", "method_family": "sampling", "component_changed": "collocation sampler", "data_used": "none", "links": []}, "expect": {"intent": {"has": "IN-"}}, "save": {"al_intent": "intent"}},
   {"name": "AL-answer", "tool": "answer_preflight", "owed": true, "args": {"intent": "${al_intent}", "answers": {}, "other_problems": {}}},
   {"name": "AL-approach", "tool": "write_approach_note", "args": {"problem": "${problem}", "intent": "${al_intent}", "claim": "Train the baseline with its current sampler on a longer schedule to see whether its error keeps falling.", "first_decisive_test": "Train one seed and compare the error with the shorter run.", "kill_criterion": "Stop if the error does not fall.", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "sampling", "component_changed": "collocation sampler", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 2000, "body": "A note written by a scripted agent."}, "expect": {"status": "proposed"}, "save": {"al_approach": "approach"}},
-  {"name": "AL-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${al_approach}", "status": "agreed"}}}},
+  {"name": "AL-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches": {"has": {"approach": "${al_approach}", "status": ["agreed", "student_choice_stands"]}}}},
   {"name": "AL-wait-main", "git": ["ls-remote", "/lab/mirror.git", "refs/heads/main"], "poll_s": 60, "deadline_s": 20000, "expect": {"out": {"lacks": "${al_old}"}}},
   {"name": "AL-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
   {"name": "AL-main", "git": ["rev-parse", "FETCH_HEAD"], "expect": {"out": {"min": 40}}, "save": {"al_main": "out"}},

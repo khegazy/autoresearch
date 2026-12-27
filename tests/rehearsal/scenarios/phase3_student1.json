@@ -12,7 +12,6 @@
   {"name": "ov-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0], "approach": "${approach}"}, "expect": {"trials": {"min": 1}}},
   {"name": "rf-compare", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [1, 2], "approach": "${approach}", "comparison": true}, "expect": {"trials": {"min": 1}}},
   {"name": "mt-owed", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"meetings.0.owes_position": true}, "save": {"meeting": "meetings.0.meeting"}},
-  {"name": "mt-after-planter", "read": "go_position", "under": "folder", "poll_s": 10, "deadline_s": 20000, "expect": {"text": {"min": 1}}},
   {"name": "mt-position", "tool": "submit_position", "args": {"meeting": "${meeting}", "text": "Begin by tuning what the baseline already has: the weights of its loss terms. The residual and the boundary term are of different size, so one test with new weights tells whether the baseline is held back by its balance."}}
  ]
 }

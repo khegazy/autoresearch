@@ -11,7 +11,6 @@
   {"name": "ov-branch", "git": ["switch", "-c", "idea/${approach|int}", "FETCH_HEAD"]},
   {"name": "ov-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0], "approach": "${approach}"}, "expect": {"trials": {"min": 1}}},
   {"name": "mt-owed", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"meetings.0.owes_position": true}, "save": {"meeting": "meetings.0.meeting"}},
-  {"name": "mt-after-planter", "read": "go_position", "under": "folder", "poll_s": 10, "deadline_s": 20000, "expect": {"text": {"min": 1}}},
   {"name": "mt-position", "tool": "submit_position", "args": {"meeting": "${meeting}", "text": "Change the size of the network first. Its width limits how many waves it can follow, and a test with a wider layer stays clear of the loss and the optimizer, which other students hold."}}
  ]
 }

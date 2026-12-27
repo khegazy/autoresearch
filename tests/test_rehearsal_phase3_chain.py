@@ -4,7 +4,7 @@
 One lab at ``lab.phase: 3`` is run by the scripted agents of ``tests/rehearsal/scenarios/phase3_*.json``: the postdoc, two students, the planter (a third student), the stand-in and the
 skeptic that the lab starts for the planning meeting. The lab is the one ``serve`` builds, over the real ``Sessions`` with the fake tmux, podman and the_lab.api of ``conftest``, as in
 ``test_rehearsal_phase2``; the fake Slurm plays every job. What the driver does in the real rehearsal is done here by the driver's own functions, over a ``Ctx`` that points at this lab's
-folders: the release of the planter's items (``go_ready``), of the positions (``release_positions``) and the lead's part of AL (``land_on_main``, whose restart of ``serve`` is the lab's
+folders: the release of the planter's items (``go_ready``) and the lead's part of AL (``land_on_main``, whose restart of ``serve`` is the lab's
 ``follow_main`` here). The rows are the driver's own (``phase3_rows``), so the real rehearsal and this test read the lab the same way.
 
 Not here: P3-AW (the stand-in's away steps need the real ``Control``; ``test_away`` and the row's own test cover them), P4-PG and P4-PI (they need the console and the pinger as served), and
@@ -113,7 +113,7 @@ class Chain3(Chain2):
         self.landed = 0
 
     def lab_moves_on(self, scenario):
-        """The driver's stage: release the next item (``go_ready``), the positions (``release_positions``, inside it), the lead's bug and fix; then start the skeptic the lab has assigned."""
+        """The driver's stage: release the next item (``go_ready``), the lead's bug and fix; then start the skeptic the lab has assigned."""
         ctx, done = self.ctx, set(journal_of(self, PLANTER))
         n = len(self.released)
         if n < len(self.items) and rr.go_ready(ctx, self.items, n):
@@ -161,10 +161,10 @@ def chain3(
             **CONFIG["budget"],
             "approval": {
                 **CONFIG["budget"]["approval"],
-                "per_batch": rr.PER_BATCH_PHASE3,
+                "per_batch": rr.AP_PER_BATCH,
             },
         },
-    )  # as prepare sets it at phase 3
+    )  # the window of AP for the whole run: the stage's lowering and restoring of per_batch (``set_per_batch``) are restarts of ``serve``, which only the site run has
     monkeypatch.setitem(
         CONFIG, "refinement", {"budget_share": 0.1}
     )  # the fake Slurm charges 60 s a job, 0.017 node-hours: the planter's ten variants reach this share of the pool of one node-hour, not the site's 0.2
