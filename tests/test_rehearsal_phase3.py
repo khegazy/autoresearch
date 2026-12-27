@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import types
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 import yaml
 from autoresearch.durable import JsonlLog
 from autoresearch.pings import emit
-from autoresearch.records import ApprovalRequest, Subject, write_state_json
+from autoresearch.records import ApprovalRequest, RunRecord, Subject, write_state_json
 from autoresearch.sealed import Entry, Sealed, write_sealed
 
 import agent
@@ -73,8 +75,12 @@ def test_the_p3_items_are_valid_step_lists_after_the_public_planter():
     scenario = with_items(ORDER)
     names = [s["name"] for s in scenario["steps"]]
     assert len(set(names)) == len(names)
+    scope = {
+        "problem": "P-001",
+        "approach": "A-001",
+        "item": "T-000002",
+    }  # the Phase 2 steps' variables; each item saves its own, and AP reads CAP's
     for item in ORDER:
-        scope = {"problem": "P-001", "approach": "A-001", "item": "T-000002"}
         assert [P3_ITEMS[item][0]["name"], P3_ITEMS[item][-1]["name"]] == [
             f"go-{item}",
             f"{item}-done",
@@ -107,6 +113,40 @@ def test_cap_asks_until_the_lab_refuses_ap_waits_for_an_approval_and_no_item_com
         for s in i
         if s.get("git", [""])[0] in ("commit", "add")
     ]
+
+
+def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_the_wait_of_a_refused_one():
+    names = [s["name"] for s in P3_ITEMS["CAP"]]
+    for n in range(1, 11):
+        at = names.index(f"CAP-variant-{n}")
+        wait = P3_ITEMS["CAP"][at + 1]
+        assert wait["name"] == f"CAP-wait-{n}" and wait["each"] == f"cap_ids_{n}" and wait["when"] == {f"cap_ids_{n}": {"any": True}}  # fmt: skip
+        assert P3_ITEMS["CAP"][at]["save"] == {f"cap_ids_{n}": "trials.*.id"}
+    compare = next(s for s in P3_ITEMS["CAP"] if s["name"] == "CAP-compare")
+    assert (
+        len(compare["args"]["seeds"]) == 2
+    )  # acceptance.seeds: a comparison takes exactly that many (the pricing check says so if the lab's differs)
+
+
+def test_the_items_take_their_problems_from_the_go_files_and_never_from_a_position_in_lab_state():
+    """The lead writes the id into ``go_CAP`` and ``go_DC`` (``live-check --problem``); AP uses CAP's. ``lab_state``'s ``problems`` lists every problem the planter has a share of or an approach on, in id order: a position in it can be any of them."""
+    steps = {s["name"]: s for item in P3_ITEMS.values() for s in item}
+    assert steps["go-CAP"]["save"] == {"cap_problem": "text|strip"} and steps["go-DC"]["save"] == {"dc_problem": "text|strip"}  # fmt: skip
+    assert not [s["name"] for s in steps.values() if any(k.startswith("problems.") for k in s.get("expect", {})) or any(v.startswith("problems.") for v in s.get("save", {}).values())]  # fmt: skip
+    assert steps["AP-intent"]["args"]["problem"] == "${cap_problem}"
+    for item, var in (("CAP", "cap_problem"), ("DC", "dc_problem")):
+        assert steps[f"{item}-share"]["expect"] == {
+            "problems": {"has": {"problem": f"${{{var}}}"}}
+        }  # a share of that problem, whatever its position
+
+
+def test_dc_submits_its_first_held_trial_straight_after_the_request_and_mt_may_give_up():
+    dc = [s["name"] for s in P3_ITEMS["DC"]]
+    assert dc.index("DC-held-1") == dc.index("DC-request") + 1 and dc.index("DC-replied") == dc.index("DC-held-1") + 1  # fmt: skip
+    mt = {s["name"]: s for s in P3_ITEMS["MT"]}
+    assert mt["MT-invited"]["soft"] is True and mt["MT-position"]["when"] == {
+        "mt_meeting": {"any": True}
+    }  # a meeting that never invites the planter ends the wait quietly
 
 
 def test_a_lacks_expectation_passes_only_for_a_text_without_the_needle():
@@ -147,6 +187,9 @@ def test_the_public_phase_3_scenarios_script_every_role_prepare_needs_and_the_pl
 def priced(live, per_batch, scenario):
     settings = yaml.safe_load((live.folder / "lab.yaml").read_text())
     settings["budget"]["approval"]["per_batch"] = per_batch
+    settings["acceptance"]["seeds"] = (
+        2  # the length of CAP-compare's seeds: a comparison takes exactly that many
+    )
     site = yaml.safe_load(Path(settings["paths"]["site_file"]).read_text())
     rr.check_approval_split(
         settings, site, scenario, done={"F3-submit"}
@@ -175,6 +218,51 @@ def test_the_pricing_holds_the_ap_batch_only_and_names_the_item_that_would_wait(
         match=r"the CAP trial of 2000 steps reserves .*it would wait for an approval",
     ):
         priced(live, single * 1.5, scenario)  # a CAP batch of two seeds is above it
+
+
+def test_the_pricing_counts_both_arms_of_the_comparison_and_wants_acceptance_seeds_of_them(
+    live,
+):
+    scenario = with_items(["CAP", "AP"])
+    refused = []
+    try:
+        priced(live, 50.0, scenario)
+    except rr.StageError as error:
+        refused = re.search(r"\(([\d.]+)\) and the AP batch", str(error)).group(1)
+    single = float(refused)
+    plain = {
+        **scenario,
+        "steps": [x for x in scenario["steps"] if x["name"] != "CAP-compare"],
+    }
+
+    def passes(per_batch, steps):
+        try:
+            priced(live, per_batch, steps)
+        except rr.StageError:
+            return False
+        return True
+
+    fits = next(
+        p
+        for p in (round(single + k / 1000, 3) for k in range(1, 3000))
+        if passes(p, plain)
+    )  # the least per_batch that lets a variant of two seeds through
+    assert not passes(
+        fits, scenario
+    )  # a comparison runs two arms of two seeds: four trials, above it
+    with pytest.raises(
+        rr.StageError,
+        match=r"the CAP-compare step asks for 2 seeds, but a comparison takes exactly acceptance.seeds \(3\)",
+    ):
+        settings = yaml.safe_load((live.folder / "lab.yaml").read_text())
+        settings["acceptance"]["seeds"] = 3
+        settings["budget"]["approval"]["per_batch"] = round(fits * 4, 3)
+        rr.check_approval_split(
+            settings,
+            yaml.safe_load(Path(settings["paths"]["site_file"]).read_text()),
+            scenario,
+            done={"F3-submit"},
+        )
 
 
 # ------------------------------------------------------------------------------------------------ the rows
@@ -208,20 +296,14 @@ def lab3(running, monkeypatch):
         subject = Subject(type=kind, target=target, base="a" * 64, change=change)
         write_state_json(ctx.state / "approvals" / f"AR-{n:04d}.json", ApprovalRequest.issue(id=f"AR-{n:04d}", requested_by="postdoc", created_at=at, note="x", subject=subject))  # fmt: skip
 
+    template = next(iter(rr.Settings.model_validate(rr.raw(ctx.private)).templates))
+
     def run(n, problem="P-002", approach="A-002", student=PLANTER, **more):
-        write_run(ctx, n, student, approach=approach)
-        path = ctx.state / "runs" / f"T-{n:06d}" / "run.json"
-        path.write_text(
-            json.dumps(
-                {
-                    **json.loads(path.read_text()),
-                    "problem": problem,
-                    "batch": f"B-{n:06d}",
-                    "reserved_node_hours": 0.1,
-                    "submitted_at": AT,
-                    **more,
-                }
-            )
+        """A whole run record of the planter (``student``) on ``problem``: one batch of its own unless ``batch`` is given."""
+        fields = dict(trial=f"T-{n:06d}", kind="agent", batch=f"B-{n:06d}", lab="test-lab", site="perlmutter", problem=problem, approach=approach, student=student, template=template, overrides=[], seed=n, steps=2000, commit="a" * 40, branch="idea/2", pending_capabilities=[], evaluator={"working_commit": "a" * 40, "private_commit": None, "case_set": "full-v2"}, config_commits={"lab_yaml": "b" * 40, "site_file": "c" * 40}, data_sha256={}, reserved_node_hours=0.1, review_required=False, submitted_at=AT, retry_of=None)  # fmt: skip
+        write_state_json(
+            ctx.state / "runs" / f"T-{n:06d}" / "run.json",
+            RunRecord(**{**fields, **more}),
         )
 
     def decide(n, by, value):
@@ -270,7 +352,7 @@ def test_p3_rf_needs_a_comparison_round_without_an_approval_request_and_a_memo_t
 ):
     row = lab3.row("P3-RF")
     lab3.book.add(rr.Approach, "A-002", refines="baseline")
-    lab3.run(2, comparison=True)
+    lab3.run(2, comparison={"round": 1, "arm": "chosen"})
     assert not row()  # no memo
     lab3.book.add(
         rr.Memo,
@@ -365,54 +447,148 @@ def test_p3_dc_b_can_no_longer_pass_when_a_trial_reached_the_queue_while_the_req
         lab3.row("P3-DC-b")()
 
 
-def cap_lab(lab3, charges, refusal=AT):
-    """The planter's P-cap approach A-003 with one batch per entry of ``charges`` (fractions of the refinement share of the default pool), the refusal journaled at ``refusal``; return that share in node-hours."""
-    share = (
-        rr.Settings.model_validate(
-            yaml.safe_load((lab3.folder / "lab.yaml").read_text())
-        ).budget.problem.default.node_hours
-        / 1000
-        * 0.2
-    )  # node-hours
-    lab3.saved(cap_problem="P-003", cap_approach="A-003")
-    lab3.rig.journal(PLANTER, "CAP-compare", at=refusal)
-    for n, fraction in enumerate(charges, 10):
-        lab3.run(
-            n, problem="P-003", approach="A-003", reserved_node_hours=share * fraction
-        )
-    return share
+def test_p3_dc_b_ignores_a_planter_trial_made_after_the_decision(lab3):
+    """Sec. 6.4: only the trials *between the filing and the decision* must be held; one made after a fast decision runs normally (adopted from the adversarial review)."""
+    dc_window(lab3)
+    assert lab3.row("P3-DC-b")()
+    lab3.event("approval.decided", "AR-0001")
+    lab3.run(5)  # the planter's DC-held-2, submitted after the decision: runs normally
+    lab3.event("trial.state", "T-000005", state="pending", waiting_for=[])
+    lab3.event("trial.state", "T-000005", state="queued", waiting_for=[])
+    assert lab3.row("P3-DC-b")()
 
 
-def test_p3_cap_needs_the_share_spent_before_the_refusal(lab3):
-    share = cap_lab(lab3, [0.4, 0.4])
-    assert not lab3.row("P3-CAP")()  # under the share: refused too early
-    lab3.run(12, problem="P-003", approach="A-003", reserved_node_hours=share * 0.4)
-    assert lab3.row("P3-CAP")()  # 1.2 of the share, a batch is 0.4 of it
+def test_p3_dc_b_is_false_when_the_planter_made_no_trial_in_the_window(lab3):
+    dc_window(lab3)
+    lab3.event("approval.decided", "AR-0001")
+    lab3.book.found[rr.Problem][0].success_test = "x"
+    (
+        lab3.ctx.state / "runs" / "T-000004" / "run.json"
+    ).unlink()  # the trial of the window is not the planter's
+    assert not lab3.row("P3-DC-b")()
 
 
-def test_p3_cap_is_true_one_batch_past_the_share_and_false_two_after_a_late_trial_or_with_an_approval(
+REFUSED = "2026-12-27T02:00:00Z"  # when the planter's comparison was refused
+
+
+class Cap:
+    """P-cap's refining approach A-003 of the planter, with batches of two trials in flight (``queued``) that the lab's own accounting (``rr.accounting``) prices."""
+
+    def __init__(self, lab3, refused=True):
+        self.lab3, self.batches = lab3, 0
+        lab3.saved(cap_problem="P-003", cap_approach="A-003")
+        lab3.book.add(rr.Problem, "P-003", pool=None)
+        if refused:
+            lab3.rig.journal(PLANTER, "CAP-compare", at=REFUSED)
+
+    def add(self, at=AT):
+        for j in (0, 1):
+            n = 10 + 2 * self.batches + j
+            self.lab3.run(
+                n,
+                problem="P-003",
+                approach="A-003",
+                batch=f"B-{10 + self.batches:06d}",
+                submitted_at=at,
+            )
+            self.lab3.event("trial.state", f"T-{n:06d}", state="queued", waiting_for=[])
+        self.batches += 1
+
+    def numbers(self):
+        """``(spent, share of the pool)`` in milli-node-hours, as gate 8a reads them."""
+        with rr.accounting(self.lab3.ctx) as lab:
+            problem = types.SimpleNamespace(id="P-003", pool=None)
+            return lab.spent(kinds={"agent"}, approach="A-003")[
+                0
+            ], lab.lab.refinement.budget_share * lab.pool(problem).node_hours
+
+    def settle(self, scale):
+        """The jobs' accounting arrives: every trial is charged ``scale`` times its reservation."""
+        with rr.accounting(self.lab3.ctx) as lab:
+            charge = (
+                lab.spent(kinds={"agent"}, approach="A-003")[0]
+                / self.batches
+                / 2
+                / 1000
+            )
+        for n in range(10, 10 + 2 * self.batches):
+            (self.lab3.ctx.state / "runs" / f"T-{n:06d}" / "result.json").write_text(
+                json.dumps(
+                    {
+                        "server": "visible",
+                        "charge_node_hours": charge * scale,
+                        "charge_source": "sacct",
+                    }
+                )
+            )
+
+
+def test_p3_cap_is_true_from_the_batch_that_reaches_the_share_until_a_batch_more_is_asked_for(
     lab3,
 ):
-    share = cap_lab(lab3, [0.6, 0.6])
-    assert lab3.row("P3-CAP")()  # 1.2 of the share, a batch is 0.6
-    lab3.run(12, problem="P-003", approach="A-003", reserved_node_hours=share * 0.6)
-    assert not lab3.row("P3-CAP")()  # 1.8: more than a batch past it
-    path = lab3.ctx.state / "runs" / "T-000012" / "run.json"
-    path.write_text(
-        json.dumps(
-            {
-                **json.loads(path.read_text()),
-                "reserved_node_hours": 0,
-                "submitted_at": "2026-12-27T05:00:00Z",
-            }
-        )
+    """Gate 8a refuses once ``spent`` has reached ``refinement.budget_share`` of the pool; the row holds at the first batch that does, and not after one more."""
+    cap, row = Cap(lab3), lab3.row("P3-CAP")
+    while True:
+        cap.add()
+        spent, share = cap.numbers()
+        assert row() is (
+            spent >= share
+        )  # the gate would have refused the next call exactly then
+        if spent >= share:
+            break
+        assert cap.batches < 100
+    cap.add()
+    assert not row()  # the gate would have refused the batch just added
+
+
+def test_p3_cap_reads_the_reservation_in_flight_and_the_measured_charge_after(lab3):
+    """The row has the numbers of the gate (the reviewer's case): a batch in flight counts at its reserved size, a settled one at its measured charge, which is lower. The item waits for each batch to end before it asks for the next (``CAP-wait-<n>``), so the gate never refuses on reservations that the final charges would take back below the share."""
+    cap, row = Cap(lab3), lab3.row("P3-CAP")
+    while cap.numbers()[0] < cap.numbers()[1] or cap.batches == 0:
+        cap.add()
+    assert row()  # in flight, at the reserved size
+    cap.settle(1.0)
+    assert row()  # the same, final
+    cap.settle(0.3)
+    assert (
+        not row()
+    )  # the measured charges are far below the share: this lab would not have refused
+
+
+def test_p3_cap_counts_a_pool_extension_and_is_false_after_a_trial_past_the_refusal_or_with_an_approval(
+    lab3,
+):
+    cap, row = Cap(lab3), lab3.row("P3-CAP")
+    while cap.numbers()[0] < cap.numbers()[1] or cap.batches == 0:
+        cap.add()
+    assert row()
+    lab3.rig.decide(
+        "pool_extension",
+        "postdoc",
+        "P-003",
+        {"node_hours_milli": 100000, "trials": 1000, "days": 30},
     )
-    assert not lab3.row("P3-CAP")()  # a trial after the refusal
-    path.unlink()
-    path.parent.rmdir()
-    assert lab3.row("P3-CAP")()
+    assert not row()  # the share of the extended pool is not spent
+    (lab3.ctx.notebook / "decisions.jsonl").write_text("")
+    cap.add(at="2026-12-27T05:00:00Z")
+    assert not row()  # a trial after the refusal
     lab3.approval(1, "large_compute", "A-003", {"trials": [], "reserved_milli": 1})
-    assert not lab3.row("P3-CAP")()
+    assert not row()
+
+
+def test_p3_cap_is_false_without_the_problem_record_and_before_the_comparison_was_refused(
+    lab3,
+):
+    cap = Cap(lab3, refused=False)
+    while cap.numbers()[0] < cap.numbers()[1] or cap.batches == 0:
+        cap.add()
+    assert not lab3.row(
+        "P3-CAP"
+    )()  # the planter's journal does not show the refusal yet
+    lab3.rig.journal(PLANTER, "CAP-compare", at=REFUSED)
+    assert lab3.row("P3-CAP")()
+    lab3.book.found[rr.Problem].clear()
+    assert not lab3.row("P3-CAP")()  # no record of P-cap: nothing to size
 
 
 def alert_lab(lab3, path="sampler.py"):
@@ -443,24 +619,79 @@ def test_p3_al_a_needs_an_alert_after_the_planters_request_on_the_planted_file(l
     assert not lab3.row("P3-AL-a")()  # raised before the request
 
 
-def test_p3_al_b_needs_every_running_session_past_the_alert_and_fails_after_half_an_hour(
+def test_p3_al_a_uses_the_planters_latest_alert_request(lab3):
+    alert_lab(lab3)
+    assert lab3.row("P3-AL-a")()
+    lab3.book.add(
+        rr.Request,
+        "R-0002",
+        reason="alert",
+        student=PLANTER,
+        created_at="2026-12-27T03:00:00Z",
+        status="open",
+    )  # a second request, after the alert
+    assert not lab3.row("P3-AL-a")()  # the alert answers the first, not the latest
+
+
+def iso(epoch):
+    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_p3_al_b_needs_each_session_that_ran_at_the_alert_nudged_or_active_within_half_an_hour(
+    lab3,
+):
+    """No record gives the time a session's cursor passed the alert: the times of its last nudge (``nudges``) and its last act (``progress_times``) stand in for it, and the cursor is not read."""
+    alert_lab(lab3)
+    rig, now = lab3.rig, time.time()
+    raised = now - 600
+    lab3.monkeypatch.setattr(
+        rr, "progress_times", lambda notebook, state: {"student1-g1": raised + 300}
+    )
+    rig.agent_record("postdoc", last_event_seq=0)
+    rig.agent_record("student1-g1", last_event_seq=0)
+    lab3.event("alert.raised", "AL-0001", at=iso(raised))
+
+    def nudged(agent, at):
+        (lab3.ctx.state / "agents" / agent / "nudges").write_text(json.dumps([1, at]))
+
+    assert not lab3.row(
+        "P3-AL-b"
+    )()  # the postdoc was not nudged, and it is within the half hour
+    nudged("postdoc", raised - 100)
+    assert not lab3.row("P3-AL-b")()  # a nudge before the alert tells nothing of it
+    nudged("postdoc", raised + 120)
+    nudged(PLANTER, raised + 60)
+    assert lab3.row("P3-AL-b")()  # the student's act counts as well
+    rig.agent_record("postdoc", state="stopped", stop_reason="owner_stop")
+    (lab3.ctx.state / "agents" / "postdoc" / "nudges").unlink()
+    assert lab3.row("P3-AL-b")()  # a stopped session is not waited for
+    rig.agent_record("postdoc", started_at=iso(raised + 30))
+    assert lab3.row("P3-AL-b")()  # nor one that started after the alert
+
+
+def test_p3_al_b_fails_for_a_session_with_no_nudge_and_no_act_after_the_alert_but_not_for_a_late_one(
     lab3,
 ):
     alert_lab(lab3)
-    rig = lab3.rig
-    rig.agent_record(PLANTER, last_event_seq=99)  # past it already
-    rig.agent_record("postdoc", last_event_seq=0)
-    seq = lab3.event("alert.raised", "AL-0001")
-    assert not lab3.row("P3-AL-b")()
-    rig.agent_record("postdoc", last_event_seq=seq)
-    assert lab3.row("P3-AL-b")()
-    rig.agent_record("postdoc", last_event_seq=0, state="stopped", stop_reason="paused")
-    assert lab3.row("P3-AL-b")()  # a stopped session is not waited for
-    (lab3.ctx.state / "events.jsonl").unlink()
-    rig.agent_record("postdoc", last_event_seq=0)
-    lab3.event("alert.raised", "AL-0001", at="2020-01-01T00:00:00Z")
+    rig, raised = lab3.rig, time.time() - 3600
+    lab3.monkeypatch.setattr(rr, "progress_times", lambda notebook, state: {})
+    lab3.event("alert.raised", "AL-0001", at=iso(raised))
+    rig.agent_record(
+        "postdoc", last_event_seq=99
+    )  # the cursor is not read: 99 is no evidence
+    rig.agent_record(PLANTER, last_event_seq=99)
+    nudged_late = lab3.ctx.state / "agents" / PLANTER / "nudges"
+    nudged_late.write_text(
+        json.dumps([1, raised + 2400])
+    )  # an hour after: may hide an earlier nudge
     with pytest.raises(rr.RowFailedError, match="30 minutes"):
         lab3.row("P3-AL-b")()
+    (lab3.ctx.state / "agents" / "postdoc" / "nudges").write_text(
+        json.dumps([1, raised + 100])
+    )
+    assert not lab3.row(
+        "P3-AL-b"
+    )()  # only the late one is left: pending, not a failure
 
 
 def test_p3_al_c_needs_the_buggy_trial_held_by_the_alert_and_not_sent_before_it_was_cleared(
@@ -483,6 +714,16 @@ def test_p3_al_c_allows_the_job_after_the_alert_was_cleared(lab3):
     lab3.event("alert.cleared", "AL-0001")
     lab3.event("trial.state", "T-000009", state="queued", waiting_for=[])
     assert lab3.row("P3-AL-c")()
+
+
+def test_p3_al_c_ignores_the_clearing_of_another_alert_and_needs_the_planted_one(lab3):
+    assert not lab3.row("P3-AL-c")()  # no planted alert yet
+    alert_lab(lab3)
+    lab3.event("trial.state", "T-000009", state="pending", waiting_for=["alert"])
+    lab3.event("alert.cleared", "AL-0007")  # not the planted alert
+    lab3.event("trial.state", "T-000009", state="queued", waiting_for=[])
+    with pytest.raises(rr.RowFailedError, match="before the alert was cleared"):
+        lab3.row("P3-AL-c")()
 
 
 def test_p3_al_d_needs_the_alert_in_the_professors_inbox_and_on_every_channel_of_its_route(
@@ -535,27 +776,47 @@ def meeting_lab(
         lab3.event("meeting.critiqued", "M-0001")
 
 
-def test_p3_mt_needs_sealed_positions_the_planters_first_a_critique_a_board_and_no_quotation(
+def test_p3_mt_needs_sealed_positions_a_critique_a_board_and_no_quotation_and_not_that_the_planter_was_first(
     lab3,
 ):
     meeting_lab(lab3)
     assert lab3.row("P3-MT")()
+    lab3.book.found[rr.Meeting].clear()
+    meeting_lab(lab3, planter_at="2026-12-27T01:30:00Z")
+    assert lab3.row(
+        "P3-MT"
+    )()  # the planter answered last: the order is the students' own
 
 
 @pytest.mark.parametrize(
     "change",
     [
         {"other": "Well said: " + PLAN},
-        {"planter_at": "2026-12-27T01:30:00Z"},
         {"critique": False},
         {"status": "synthesis"},
         {"board": ()},
         {"expected": ("student1-g1", "student2-g1")},
     ],
-)  # a quotation, a late planter, no critique, no close, no board, a student never heard before unsealing
+)  # a quotation, no critique, no close, no board, a student never heard before unsealing
 def test_p3_mt_is_false_without_one_of_its_parts(lab3, change):
     meeting_lab(lab3, **change)
     assert not lab3.row("P3-MT")()
+
+
+def test_p3_mt_is_pending_while_the_planter_waits_and_fails_once_its_item_ended_with_no_meeting(
+    lab3,
+):
+    row = lab3.row("P3-MT")
+    assert not row()  # the item has not ended
+    lab3.rig.journal(
+        PLANTER, "MT-done"
+    )  # its wait ended at the soft deadline: no `mt_meeting` was saved
+    with pytest.raises(
+        rr.RowFailedError, match="no planning meeting asked the planter"
+    ):
+        row()
+    lab3.saved("MT-invited", mt_meeting="M-0001")  # a meeting did: it may still close
+    assert not row()
 
 
 def away_lab(lab3, stopped="2026-12-27T01:30:00Z", state="running"):
@@ -700,7 +961,104 @@ def test_live_prepare_at_phase_3_wants_a_meeting_deadline_of_one_hour_and_prints
     )
     live.main("live-prepare")
     out = capsys.readouterr().out
-    assert "P-main" in out and "go_AL" in out
+    assert "P-main" in out and "go_AL" in out and "release go_MT first" in out and "--problem CAP=P-xxx" in out  # fmt: skip
+
+
+def test_live_prepare_says_how_many_trials_p_cap_must_hold(live, capsys):
+    """CAP's variants (20 seeds), then the larger of its comparison (both arms of acceptance.seeds) and AP's batch (16): the made-up lab has 4 acceptance seeds."""
+    live.edit(
+        lambda raw: (
+            raw["lab"].update(phase=3),
+            raw.setdefault("communication", {}).update(position_deadline_hours=1),
+        )
+    )
+    scenario = json.loads((live.planter / "planter.json").read_text())
+    scenario["steps"] += [json.loads(json.dumps(x).replace("poisson_pinn", "poisson")) for i in ("CAP", "AP") for x in P3_ITEMS[i]]  # fmt: skip
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+    with pytest.raises(
+        SystemExit
+    ):  # the pricing of the made-up lab need not fit: the lead's part is printed first
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert "at least 1 node-hour and 36 trials" in out
+
+
+# ------------------------------------------------------------------------------------------------ the problem of CAP and DC
+
+
+def test_go_text_is_go_for_most_items_and_the_leads_problem_for_cap_and_dc(lab3):
+    ctx = lab3.ctx
+    assert rr.go_text(ctx, "MT") == "go\n" == rr.go_text(ctx, "AP")
+    assert rr.go_text(ctx, "CAP") is None  # the lead has not said which problem
+    lab3.book.add(rr.Problem, "P-003")
+    ctx.problems = {"CAP": "P-003", "DC": "P-009"}
+    assert rr.go_text(ctx, "CAP") == "P-003\n"
+    with pytest.raises(
+        rr.StageError, match=r"--problem DC=P-009: the notebook has no such problem"
+    ):
+        rr.go_text(ctx, "DC")
+
+
+def test_live_check_writes_the_problem_into_the_go_file_only_when_the_lead_gave_a_known_one(
+    running, capsys, monkeypatch
+):
+    book = Notebook(monkeypatch)
+    book.add(rr.Problem, "P-003")
+    ctx, rig = running.ctx, running.rig
+    (ctx.root / "driver" / "items.json").write_text(json.dumps(["CAP"]))
+    rig.journal(PLANTER, "start")
+    running.trial("student1-g1", 1)
+    running.trial("student2-g1", 2)  # both students have a trial: the first item may go
+    running.check()
+    assert (
+        "go_CAP: ready, but it names its problem: run live-check again with --problem CAP=P-xxx"
+        in capsys.readouterr().out
+    )
+    assert not (rr.folder_of(ctx, PLANTER) / "go_CAP").exists()
+    with pytest.raises(SystemExit):  # an id the lab does not have is a FAIL
+        running.main("live-check", "--problem", "CAP=P-009")
+    assert "FAIL    go_CAP: StageError writing the go file" in capsys.readouterr().out
+    running.main("live-check", "--problem", "CAP=P-003")
+    assert (rr.folder_of(ctx, PLANTER) / "go_CAP").read_text() == "P-003\n"
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        ["--problem", "MT=P-003"],
+        ["--problem", "CAP=main"],
+        ["--problem", "CAP=P-1", "--problem", "CAP=P-2"],
+    ],
+)
+def test_the_problem_flag_takes_cap_or_dc_and_an_id_once_each(running, flag):
+    with pytest.raises(SystemExit) as stop:
+        running.main("live-check", *flag)
+    assert stop.value.code == 2
+    with pytest.raises(SystemExit) as stop:
+        running.main(
+            "live-prepare", "--problem", "CAP=P-003"
+        )  # only phase3 and live-check
+    assert stop.value.code == 2
+
+
+def test_a_successor_gets_the_drivers_text_with_the_problem_of_the_flag_not_the_predecessors(
+    running, monkeypatch
+):
+    Notebook(monkeypatch).add(rr.Problem, "P-003")
+    rig, ctx, slot = running.rig, running.ctx, rr.PLANTER_SLOT
+    ctx.baseline = json.loads((ctx.root / "driver" / "baseline.json").read_text())
+    (ctx.root / "driver" / "items.json").write_text(json.dumps(["CAP"]))
+    rr.tell(ctx, f"{slot}-g1", "go_CAP", "P-999\n")  # an agent's text is never copied
+    rig.agent_record(f"{slot}-g1", state="replaced")
+    rig.agent_record(f"{slot}-g2")
+    folder = rr.folder_of(ctx, f"{slot}-g2")
+    folder.mkdir(parents=True)
+    rr.hand_over(ctx)
+    assert not (folder / "go_CAP").exists()  # no --problem: it waits
+    ctx.problems["CAP"] = "P-003"
+    rr.hand_over(ctx)
+    assert (folder / "go_CAP").read_text() == "P-003\n"
 
 
 def test_live_check_at_phase_3_prints_the_rows_of_phase_3_and_none_of_phase_2(
@@ -721,3 +1079,46 @@ def test_live_check_at_phase_3_prints_the_rows_of_phase_3_and_none_of_phase_2(
         and "P3-Q (note" in out
         and "F1 (a)" not in out
     )
+
+
+# ------------------------------------------------------------------------------------------------ the step runner
+
+
+def test_a_soft_wait_that_ends_at_its_deadline_and_a_refused_call_save_nothing_and_the_step_after_them_is_skipped(
+    tmp_path,
+):
+    from test_rehearsal_t_items import ctx_for
+
+    ctx = ctx_for(
+        tmp_path,
+        {
+            "lab_state": {"meetings": []},
+            "submit_trial": {"ok": False, "code": "budget_refinement"},
+            "messages": {"messages": []},
+        },
+    )
+    soft = {"name": "MT-invited", "tool": "lab_state", "poll_s": 30, "deadline_s": 120, "soft": True, "expect": {"meetings.0.owes_position": True}, "save": {"mt_meeting": "meetings.0.meeting"}}  # fmt: skip
+    refused = {"name": "CAP-variant-1", "tool": "submit_trial", "args": {"template": "t", "seeds": [1], "approach": "A-001"}, "expect": {"ok": [True, False], "code": [None, "budget_refinement"]}, "save": {"cap_ids_1": "trials.*.id"}}  # fmt: skip
+    for step in (soft, refused):
+        agent.run_step(ctx, step, {})
+    assert "mt_meeting" not in ctx.scope and "cap_ids_1" not in ctx.scope
+    wait = {"name": "CAP-wait-1", "when": {"cap_ids_1": {"any": True}}, "each": "cap_ids_1", "tool": "get_trial", "args": {"trial": "${item}"}, "expect": {"state": ["scored"]}}  # fmt: skip
+    agent.run_step(ctx, wait, {})  # skipped: no variable, no call
+    assert not (ctx.folder / agent.FAILED).exists()
+
+
+def test_a_save_of_a_step_that_is_neither_soft_nor_refused_still_needs_its_value_and_strip_cleans_a_go_file(
+    tmp_path,
+):
+    from test_rehearsal_t_items import ctx_for
+
+    ctx = ctx_for(
+        tmp_path, {"lab_state": {"meetings": []}, "messages": {"messages": []}}
+    )
+    with pytest.raises(SystemExit):
+        agent.run_step(
+            ctx,
+            {"name": "x", "tool": "lab_state", "save": {"m": "meetings.0.meeting"}},
+            {},
+        )
+    assert agent.lookup({"text": "P-003\n"}, "text|strip") == "P-003"

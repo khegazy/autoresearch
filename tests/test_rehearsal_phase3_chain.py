@@ -76,7 +76,9 @@ class Chain3(Chain2):
         (tmp_path / "settings" / "lab.yaml").write_text(
             yaml.safe_dump(lab.sub.lab.model_dump(mode="json"))
         )
-        self.ctx = ChainCtx(root, tmp_path / "settings", phase=3)
+        self.ctx = ChainCtx(
+            root, tmp_path / "settings", phase=3, problems=rr.REHEARSAL_PROBLEMS
+        )
         self.ctx.chain = self
         self.ctx.baseline = None
         subprocess.run(
@@ -101,7 +103,7 @@ class Chain3(Chain2):
         n = len(self.released)
         if n < len(self.items) and rr.go_ready(ctx, self.items, n):
             (self.tmp / PLANTER / ".rehearsal" / f"go_{self.items[n]}").write_text(
-                "go\n"
+                rr.go_text(ctx, self.items[n])
             )
             self.released.append(self.items[n])
         alert = any(

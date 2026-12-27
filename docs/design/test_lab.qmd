@@ -491,14 +491,20 @@ Phase 2 steps and saves the variables its row reads (`ROW_SAVES`).
 
 | Item | What the planter does | Row |
 | --- | --- | --- |
-| MT | Gives its position in the planning meeting first | P3-MT: sealed until every invitee or the deadline, then a critique and a synthesis, no position quotes another's |
-| CAP | Asks for variants of a refining approach until the spending cap refuses, then once more with a comparison | P3-CAP: refused with the share spent and no more than one batch past it, nothing reached Slurm afterwards, no approval asked |
+| MT | Gives its position when the planning meeting asks it (the wait is soft: a meeting that never asks it ends the item) | P3-MT: sealed until every invitee or the deadline, then a critique and a synthesis, no position quotes another's; FAIL if no meeting asked the planter |
+| CAP | Asks for variants of a refining approach, waiting for each batch to end, until the spending cap refuses, then once more with a comparison (its seeds must number `acceptance.seeds`) | P3-CAP: with the lab's own accounting (`Submission.spent` and `pool`, as gate 8a), refused with at least the share of the pool spent and less than the share plus one batch, nothing reached Slurm afterwards, no approval asked |
 | AP | Submits a batch above `budget.approval.per_batch` on P-cap | P4-AP: held, and the stand-in's decision took effect on each trial |
-| DC | Asks the postdoc to change the success test of P-dc, then submits trials | P3-DC-a to c: the request, the problem unchanged until the decision, the planter's trials held while it was open and another problem's trial queued |
-| AL | Submits at the old main, then at the buggy commit the lead pushed to the test repository, and files an `alert` request | P3-AL-a to d: the alert names the file, every session took it, the buggy trial waited, the inbox and the channels got it |
+| DC | Asks the postdoc to change the success test of P-dc, submits a trial straight after the request, then more after the reply | P3-DC-a to c: the request, the problem unchanged until the decision, the planter's trials made between the request and the decision held and another problem's trial queued |
+| AL | Submits at the old main, then at the buggy commit the lead pushed to the test repository, and files an `alert` request | P3-AL-a to d: the alert names the file, every session running at the alert had its event cursor past it or was woken for it within 30 minutes (the times of the last nudge and the last act stand in, since no record gives the time the cursor passed the alert: run `live-check` within the half hour), the buggy trial waited, the inbox and the channels got it; the rows read the planter's latest `alert` request whose scope names the planted file |
+
+CAP, AP and DC do not pick their problem by position. The lead names it in the go file:
+`live-check --problem CAP=P-xxx --problem DC=P-yyy` (AP uses CAP's; the stage `phase3` takes the same flag), and `go-CAP` and
+`go-DC` save it (`text|strip`) for the waits and rows. A successor planter receives the same go-file text (`hand_over`). `live-prepare`
+prints the messages to type at phase 3: release MT before the P-main message, and the trial count and planter's share that the
+pool of P-cap must hold.
 
 `check_approval_split` prices every submit step of these items: the AP batch must be held (`per_batch` between one trial and
-that batch), all others must pass without an approval. The other rows (P3-RF, P3-AW, P3-Q, P4-PG, P4-PI) need no planter step. P4-PG
+that batch; a comparison counts both arms), all others must pass without an approval. The other rows (P3-RF, P3-AW, P3-Q, P4-PG, P4-PI) need no planter step. P4-PG
 logs in to the stand-in's console only (the owner's password is not the driver's), and P4-PI runs `ping-check` by hand on the live
 lab, because it posts. The scripted rehearsal at phase 3 has only the planter's scenario (`phase3_planter.json`); `prepare --phase 3`
 refuses until the other roles have one.

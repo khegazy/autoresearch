@@ -9,8 +9,7 @@
   {"name": "pl-answer", "tool": "answer_preflight", "owed": true, "args": {"intent": "${intent}", "answers": {}, "other_problems": {}}},
   {"name": "pl-approach", "tool": "write_approach_note", "args": {"problem": "${problem}", "intent": "${intent}", "claim": "Sample the collocation points more densely where the residual is large.", "first_decisive_test": "Train one seed with the resampling and read its score.", "kill_criterion": "Stop if the resampling makes the score worse.", "budget_request": {"node_hours_milli": 4000, "trials": 40}, "method_family": "sampling", "component_changed": "collocation sampler", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 2000, "body": "A note written by a scripted agent."}, "expect": {"status": "proposed"}, "save": {"approach": "approach"}},
   {"name": "pl-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches.-1.status": "agreed"}},
-  {"name": "pl-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
-  {"name": "pl-branch", "git": ["switch", "-c", "idea/${approach|int}", "FETCH_HEAD"]},
+  {"name": "pl-branch", "git": ["switch", "-c", "idea/${approach|int}"]},
   {"name": "start-done"}
  ]
 }
