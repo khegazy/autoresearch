@@ -4084,3 +4084,91 @@ quiet moment instead.
 - **Not listed.** A nomination refused because of a failed review (no record names the review it was refused for), and investigations.
 - **Review.** Fixed: a citation event from before D-196 has a string `data.agent`, which the first form cut to its first letter; a voided review was listed as a failure.
 - **Reverse if:** the console gets a page of catches that the professor reads daily (then the digest may keep counts only).
+
+**D-223. One edit tool, `amend_item`, for problems, directions and idea cards (lead, 27 Dec 2026; Phase 3 plan S0).**
+- **Why.** The spec says an edit to a locked field of a professor's item files a `direction_change` request (Section
+  3.2; Section 10, item 1), but no tool edits an existing item: `write_problem_statement` and `write_direction` only
+  create (Phase 3 plan, gap table row 3.8). The Phase 3 acceptance test needs the postdoc to try such an edit (row
+  P3-DC-a).
+- **What is decided.** The postdoc's `amend_item(item, fields, reason)` applies unlocked fields at once and files one
+  `direction_change` request for the locked ones, with the base taken after the unlocked fields are written. One open
+  `direction_change` request per item. It takes no `professor_words`, so a locked field changes only by a console
+  decision. `write_problem_statement` only creates. The tool name and argument shape are the plan's proposal (*mine*,
+  Phase 3 plan S0 item 1).
+- **Reverse if:** the professor finds approving his own spoken changes in the console a burden in Phase 3 runs; then
+  `amend_item` accepts `professor_words` checked as in Section 3.2 and applies the locked field with a decision by
+  `professor_present`.
+
+**D-224. A waiting direction change holds only the trials of the approaches it touches, in gate 10 (lead, 27 Dec 2026; Phase 3 plan S0).**
+- **Why.** The plan says only direction changes wait for the professor and everything else proceeds (Plan L267,
+  L293). The spec names which approaches a change touches (Section 10, item 2) but no gate holds them (Phase 3 plan,
+  gap table row 3.8).
+- **What is decided.** Gate 10 gains `waiting_for: direction_change`, beside `waiting_for: alert`. The touched set is
+  computed from the lab's records (problem, idea card and direction fields, and `builds_on` followed to a fixed
+  point), not from the_lab.api's idea graph, so the gate reads only the lab's own state (*mine*). Only `agent`
+  trials are held; work already queued, checks, nominations and planted runs go on. Any close of the request releases
+  the hold; it never rejects a trial. Changing a problem's `success_test` therefore holds every approach on that
+  problem, which is why the acceptance test plants the change on a separate small problem (Phase 3 plan Sec. 6.1).
+- **Reverse if:** the professor takes long enough to decide that whole problems sit idle; then the hold could apply
+  only to approaches started after the request, as the plan's "everything else proceeds" might also be read.
+
+**D-225. A judged request at zero allowance is `over_allowance`, a status apart from the postdoc's hold (lead, 27 Dec 2026; Phase 3 plan S0).**
+- **Why.** Plan L429 says such requests are "held" until the postdoc's next batch. D-109 gave the status `held` to the
+  postdoc's hold of a student, and its review noted that Phase 3's meaning would need its own status, so that
+  `LabView.held` and the professor's idle ping do not mistake one for the other.
+- **What is decided.** A new request status `over_allowance`. The allowance counts only the postdoc's `unwarranted`
+  marks, less restored units (Plan L427: nothing else refills it). No wake is sent for such a request; the postdoc
+  reads it at its next turn, which stands in for the batched reading the plan defers (Phase 3 plan Sec. 3). The Stop
+  gate treats it as open. The status name is *mine*.
+- **Reverse if:** a postdoc that rarely has a turn leaves `over_allowance` requests unread for hours in Phase 3
+  runs; then the lab wakes the postdoc for them at most once per `lab_manager.nudge_min_minutes`.
+
+**D-226. A meeting round is sealed positions, then one skeptic critique, then the postdoc's synthesis; the deadline waits for no one (lead, 27 Dec 2026; Phase 3 plan S0).**
+- **Why.** Spec Section 12 left the turn order open, in particular for an attendee waiting on a long job (Plan L492:
+  attendees waiting on a job answer at once, busy ones at their next break, and after a deadline the meeting closes
+  without them).
+- **What is decided.** Positions are sealed until all are in or `communication.position_deadline_hours` passes;
+  then one critique by a fresh skeptic session per round, as a checker assignment of kind meeting; then the synthesis,
+  which closes the meeting or opens the next round up to `rounds.meeting_max`. The postdoc submits a position like
+  every invitee. An invitee is woken or told through its hook, and its Stop gate holds it until it submits, but the
+  deadline never moves for a running job. New agent id `skeptic-<M-id>-r<round>`. The order follows Plan L484-489; the
+  deadline rule and the skeptic per round are *mine*.
+- **Reverse if:** meetings in the Phase 3 run close mostly on the deadline with positions missing; then the deadline
+  is counted from the invitee's next turn rather than from the call.
+
+**D-227. A meeting thread is an ordinary lab-managed `discussion` thread, linked by the meeting record's `thread_id` (lead, 27 Dec 2026; Phase 3 plan S0).**
+- **Why.** Spec Section 12 asked how a meeting thread is marked in the_lab.api, whose thread `kind` is only
+  `discussion` or `suggestion` (Lambda note §3). Adding a kind would mean patching the pinned the_lab.api.
+- **What is decided.** A private `discussion` thread titled `meeting <M-id>`, opened by `lab_manager`, with its id in
+  `meeting.thread_id` as the only link; the title is for people and no code reads it. Meeting threads join
+  `FlowTools.lab_threads`, so agents cannot write in them, and agents act only through the meeting tools. This
+  reuses the key-finding thread's pattern (`FlowTools.open_thread`) (*mine*, Phase 3 plan S0 item 5).
+- **Reverse if:** the_lab.api's dashboard or `GET /orient` is ever shown to the professor and he needs meetings told
+  apart from other discussions there; then a kind is added in the pinned copy (D-008).
+
+**D-228. "The spending cap stops an unseen refinement" is gate 8a's share of the pool, applied to every refinement (lead, 27 Dec 2026; Phase 3 plan S0; confirmed by the owner, Q-P3-2 (a), 27 Dec).**
+- **Why.** The Phase 3 test reads "The spending cap stops an unseen refinement" (Plan L1276). The plan's cap counted
+  all unseen refinements and was renewed by a digest read (Plan L291), but the owner then defined a refinement as the
+  tuning of an accepted approach, capped at `refinement.budget_share` (0.2) of the pool and `refinement.max_rounds`
+  (3) rounds, with no renewal (D-039, D-051), and removed every cap on unseen new work (D-053). Gate 8a is built for
+  the baseline's start refinement only (D-132).
+- **What is decided.** Q-P3-2 (a), the plan's recommendation: the cap is gate 8a's `refinement.budget_share`, for
+  every refinement. From Phase 3 `refines` may name an accepted candidate of the same problem, one refinement per
+  candidate unless the postdoc records a `refinement_skip`, and gate 8a counts its rounds and its spend exactly as
+  for the baseline's. "Unseen" means that no approval is asked before the refinement runs. No cumulative cap and no
+  digest-read renewal are added, so D-053 stands. The lab recognises a refinement by `refines` alone; the broader
+  description in gate 8a (an approach that "descends from" an accepted candidate) is not enforced by any tool.
+- **Reverse if:** the owner answers Q-P3-2 with (b) or (c), a cumulative cap on unseen refinements that a digest read
+  resets; that reverses part of D-053 and adds a gate.
+
+**D-229. Phase 4's console pages: Findings, Library, Plan, meeting records, digest search and a stage board, under the existing page rules (lead, 27 Dec 2026; Phase 3 plan S0).**
+- **Why.** The spec said only "Phase 4 adds the other pages of Plan L1058". Plan L1058-1068 lists nine pages; the
+  console has six of them in some form (`console.PAGES`), and Phase 4's acceptance asks that every page shows live
+  data (A4.1).
+- **What is decided.** New pages `/findings`, `/library`, `/plan` and `/meetings/<M-id>`; a stage board on the
+  Dashboard; `?q=` search on Findings and Digest; direction changes and memos on "Needs you". Every action goes
+  through an existing function as the professor (`set_finding_status`, `Library.add`, the message to the postdoc).
+  The stand-in sees the decision log only through an allowlist of kinds (*mine*). Reordering priorities, a
+  per-approach stop, token use and the student count are deferred, as the owner decided (Q-P3-3 (a), 27 Dec).
+- **Reverse if:** the owner answers Q-P3-3 with (b) or names one of the deferred controls; or the Phase 3 run's
+  experience report shows the stand-in missing something the Plan page leaves out.
