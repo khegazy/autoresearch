@@ -36,11 +36,11 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import reduce
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import httpx
 import yaml
-from pydantic import Field, ValidationError
+from pydantic import Field, StringConstraints, ValidationError
 
 from autoresearch import rread
 from autoresearch.durable import read_jsonl
@@ -118,6 +118,9 @@ from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, Submission, milli
 from autoresearch.trial import override_arg, parse_override, utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
+
+if TYPE_CHECKING:  # ``meetings`` imports ``flow_tools``
+    from autoresearch.meetings import Meetings
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +364,7 @@ class RecordVerdict(Strict):
     accept: bool
     verdict: Verdict | None = None
     reason: str | None = None
+    affects_others: list[Annotated[Prose, StringConstraints(min_length=1, max_length=300)]] = Field([], max_length=5, description="From phase 3, with accept: what other approach, problem statement or direction the result changes, one phrase each. It asks the professor to a live meeting.")  # fmt: skip
 
 
 class AskProfessor(Strict):
@@ -708,6 +712,9 @@ class FlowTools:
         self.sub, self.trials, self.view, self.messenger = sub, trials, view, messenger
         self.professor_typed = professor_typed
         self._threads: set[int] | None = None  # the lab-managed threads, for the proxy
+        self.meetings: Meetings | None = (
+            None  # set by ``Meetings``: ``record_verdict`` files the professor's meeting through it (phase 3)
+        )
         self._settled: set[tuple[str, str, int, int]] = (
             set()
         )  # (student, problem, node-hours, trials) of replaced shares already at what was spent
@@ -2686,9 +2693,17 @@ class FlowTools:
         event is then urgent (``data.audit_failed``). It is refused with ``review_failed``, ``review_pending`` or ``unreviewed`` until every trial commit of the report is
         covered by a passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``), or with a report
         that names no trial and no candidate (``unreviewed``), an acceptance is refused too. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused.
+
+        From phase 3, ``affects_others`` (an acceptance only; Plan L516) is stored in the report and files a request for a live meeting with the professor
+        (:meth:`~autoresearch.meetings.Meetings.request_professor_meeting`, ``result_review``, the lab writing the six sections) before the mark is written, so a request
+        the lab refuses (``too_many_open``) leaves the report unmarked. The result keeps the mark ``accepted_by_postdoc`` until the meeting.
         """
         sub = self.sub
         report, body = sub.find(Report, a.report)
+        if a.affects_others and not a.accept:
+            raise Refusal("invalid", "affects_others goes with accept: only an accepted result is brought to the professor")  # fmt: skip
+        if a.affects_others and (sub.lab.lab.phase < 3 or self.meetings is None):
+            raise Refusal("not_offered", "affects_others is a phase 3 setting")
         if a.accept and a.verdict is None:
             raise Refusal(
                 "invalid",
@@ -2721,6 +2736,12 @@ class FlowTools:
             sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
+        if a.affects_others:
+            self.meetings.request_for_result(agent, report, a.affects_others)  # type: ignore[union-attr]
+            report = report.model_copy(update={"affects_others": a.affects_others})
+            self.rewrite(
+                report
+            )  # before the mark, so the hash of the mark is that of the record the professor sees
         append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip
         if a.accept:
             failed = any(x.verdict == "fail" for x in audits_of(report, list_records(sub.notebook, Audit)))  # urgent for the professor (owner, Q-TRUST-1 (c); ``pings.route``)  # fmt: skip
@@ -2736,6 +2757,20 @@ class FlowTools:
         return {"report": report.id, "mark": mark}
 
     # ---------------------------------------------------------------------------- questions
+
+    def open_asks(self, who: str) -> int:
+        """Return how many requests to the professor ``who`` has open, the count ``communication.max_open_requests`` limits (spec Sec. 2.3): its undecided approval requests, every open question, and (phase 3) its meeting requests not yet closed."""
+        sub = self.sub
+        return (
+            sum(r.requested_by == who and d is None for r, d in sub.approvals())
+            + sum(q.status == "open" for q in list_records(sub.notebook, Question))
+            + sum(
+                m.convener == who
+                and m.professor == "requested"
+                and m.status != "closed"
+                for m in list_records(sub.notebook, Meeting)
+            )
+        )
 
     def ask_professor(self, agent: Agent, a: AskProfessor) -> dict[str, Any]:
         """Ask the professor a question in a new thread, or follow one up (it raises ``question.for_professor`` again; a close does not); at most ``max_open_requests`` of the postdoc's questions and approval requests are open (``too_many_open``)."""
@@ -2753,8 +2788,9 @@ class FlowTools:
             return {"question": question.id, "thread_id": thread}
         if a.close:
             raise Refusal("invalid", "close names the question to close")
-        open_now = sum(q.status == "open" for q in list_records(sub.notebook, Question)) + sum(r.requested_by == agent.lab_id and d is None for r, d in sub.approvals())  # fmt: skip
-        if open_now >= sub.lab.communication.max_open_requests:
+        if (
+            open_now := self.open_asks(agent.lab_id)
+        ) >= sub.lab.communication.max_open_requests:
             raise Refusal(
                 "too_many_open",
                 f"{open_now} of your questions and approval requests are still open",
@@ -2966,11 +3002,7 @@ class FlowTools:
                 "duplicate_open",
                 f"you already have an open {subject.type} request for {subject.target}",
             )
-        if (
-            len(mine)
-            + sum(q.status == "open" for q in list_records(sub.notebook, Question))
-            >= sub.lab.communication.max_open_requests
-        ):
+        if self.open_asks(agent.lab_id) >= sub.lab.communication.max_open_requests:
             raise Refusal(
                 "too_many_open",
                 "too many of your questions and approval requests are open; wait for an answer",

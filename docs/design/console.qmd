@@ -41,7 +41,7 @@ Revision 1) sit beside the Phase 1 pages; what each shows is in [the user page](
 | `/students/<agent>` | `Console.student_page` | `student_view`, the approach notes, `Console.summary`. |
 | `/experiments`, `/experiments/<A-id or P-id>` | `Console.experiments`, `Console.experiment` | `Submission.approach_trials(ident, VISIBLE_KINDS)` (`Console.subject`), `Console.configurations`, `Console.seed_table` (`summarize`, `moments`), `Console.curves` (`rread` mode `series`). |
 | `/trials/<T-id>` | `Console.trial_page` | The run's records, `TrialTools.score`, `rread` modes `series` and `tail`. |
-| `/meetings`, `/meetings/<R-id or Q-id>` | `Console.meetings` | Records; the thread with `GET /api/v1/threads/{id}?peek=1&limit=50`, 5 s timeout. |
+| `/meetings`, `/meetings/<R-id, Q-id or M-id>` | `Console.meetings` | Records, and for an `M-id` the sections of the meeting's file; the thread with `GET /api/v1/threads/{id}?peek=1&limit=50`, 5 s timeout. |
 | `/timeline` | `Console.timeline` | The journal (`events.jsonl`), read outside the lock. |
 | `/hidden/<C-id>` (owner only, after release) | `Console.hidden_page`, `Console.hidden` | `TrialTools.released_candidates`, the candidate record, `Candidate.effective_runs` and `TrialTools.grid`, the reader the acceptance test uses for the hidden scores. See "Hidden numbers after release" below. |
 

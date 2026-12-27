@@ -621,6 +621,14 @@ A meeting is a planning discussion in which nobody sees another's view before gi
 
 The thread is an ordinary private `discussion` thread opened by `lab_manager`; the record's `thread_id` is the only link, and agents cannot write in it.
 
+**Meetings with the professor** (Plan L516-529) are live and take none of these steps. The postdoc's `request_professor_meeting`, or `record_verdict` with
+`affects_others` (an accepted result that changes other work; the lab then writes the request itself), writes `meetings/<date>_<M-id>_<slug>.md` with six sections: the ask,
+why now, the decision (options with their node-hour and day costs, and a recommendation), the supporting material, the disagreement and what happens if the
+professor does not answer. Every score is a placeholder that the lab fills from the scorer's records; a typed number is refused. The professor is pinged
+(`meeting.professor_requested`) with the file's path. At most `communication.max_open_requests` requests, questions and approval requests of the postdoc are open
+at once. The postdoc's `write_synthesis` writes the minutes and closes the meeting; the decision box on the console's `/meetings/<M-id>` page appends the
+`Professor's decision` section, which only the lab writes, and posts the text into the thread. The result keeps the mark `accepted_by_postdoc` meanwhile.
+
 ## Confidence
 
 - **Sure of:** the Phase 1 parts listed under "What is built today", which the design pages
