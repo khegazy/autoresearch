@@ -158,6 +158,7 @@ def test_a_lacks_expectation_passes_only_for_a_text_without_the_needle():
 
 def test_the_public_phase_3_scenarios_script_every_role_prepare_needs_and_the_planter_has_all_five_items(
     rig,
+    monkeypatch,
 ):
     import build_roles
 
@@ -175,6 +176,17 @@ def test_the_public_phase_3_scenarios_script_every_role_prepare_needs_and_the_pl
         )  # every ${variable} is saved before it is used, for each agent
     postdoc = [s["name"] for s in scenarios["postdoc"]["steps"]]
     assert postdoc.count("agree-wait-1") == postdoc.count("agree-more-wait-1") == 1  # a group with ``repeat`` is expanded and its steps named apart  # fmt: skip
+    raw = rr.raw
+    monkeypatch.setattr(
+        rr,
+        "raw",
+        lambda private: (
+            lambda lab: {
+                **lab,
+                "project": {**lab["project"], "repo": str(rig.tmp / "repo")},
+            }
+        )(raw(private)),
+    )  # the live lab's lab.yaml names the project's repository (prepare copies it as the rehearsal's origin)
     ctx = rr.Ctx(
         rig.tmp / "x", rig.source, phase=3, worktree=rig.worktree, dry_run=True
     )

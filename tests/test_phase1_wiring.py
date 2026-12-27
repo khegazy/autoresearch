@@ -353,9 +353,9 @@ def test_the_postdocs_professor_words_read_the_relay_events_only_in_a_stand_in_l
     lab = make_submission(tmp_path)
     asked = []
     lab.sessions = Sessions()
-    lab.sessions.professor_typed = lambda events: asked.append(events) or [
-        "go and try a wider network"
-    ]
+    lab.sessions.professor_typed = lambda events: (
+        asked.append(events) or ["go and try a wider network"]
+    )
     parts = _lab_tools(lab.sessions, lab.sub, asyncio.Lock(), 1, standin=standin)
     body = {
         "idea": "a note",

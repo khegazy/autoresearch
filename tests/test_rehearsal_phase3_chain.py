@@ -137,8 +137,11 @@ def chain3(
     monkeypatch.setitem(
         CONFIG["templates"],
         "poisson_pinn",
-        {**CONFIG["templates"]["poisson_pinn"], "seconds_per_step": 0.035},
-    )  # the fake Slurm charges what the trial runs: a few batches of two reach the refinement's share, while a batch of two, one trial and the refiner's comparison stay under per_batch of 0.12 (a batch of 16 does not)
+        {**CONFIG["templates"]["poisson_pinn"], "seconds_per_step": 0.04},
+    )  # a batch of two, one trial and the refiner's comparison stay under per_batch of 0.12 (a batch of 16 does not)
+    monkeypatch.setitem(
+        CONFIG, "refinement", {"budget_share": 0.1}
+    )  # the fake Slurm charges 60 s a job, 0.017 node-hours: the planter's ten variants reach this share of the pool of one node-hour, not the site's 0.2
     made = Chain3(tmp_path, monkeypatch, fake_tmux, lab)
     # ``restart_serve`` stops and starts the real ``serve``; here its start is the lab's own ``follow_main``, which adopts the origin's newer ``main`` (a lab with no github settings).
     monkeypatch.setattr(
