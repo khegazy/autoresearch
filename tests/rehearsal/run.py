@@ -1812,8 +1812,7 @@ def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
     (the two checks of :func:`go_text`, which otherwise ends the stage; the planter's MT may end without a meeting, ``MT-invited`` being soft, and the notebook and the journal are two files that are not
     written at one instant; found by CI on a slow runner, 27 Dec 2026)."""
     if n:
-        problem = ctx.problems.get(items[n])
-        opened = ctx.live or items[n] not in PROBLEM_ITEMS or problem is None or (problem in {p.id for p in list_records(ctx.notebook, Problem)} and f"{items[n].lower()}_problem" in scope(ctx, "postdoc"))  # fmt: skip
+        opened = ctx.live or items[n] not in PROBLEM_ITEMS or (problem := ctx.problems.get(items[n])) is None or (problem in {p.id for p in list_records(ctx.notebook, Problem)} and f"{items[n].lower()}_problem" in scope(ctx, "postdoc"))  # fmt: skip
         return opened and f"{items[n - 1]}-done" in done_steps(ctx, ctx.planter)
     if ctx.live:  # by slot: a replaced student is student1-g2
         return {slot_of(s) for s in STUDENTS} <= {slot_of(r.get("student")) for r in runs(ctx, "agent")}
