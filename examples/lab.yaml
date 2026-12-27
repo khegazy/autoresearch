@@ -91,6 +91,8 @@ budget:
   # Node-hours for the lab's own checks and for reviews.
   lab_checks: 2
   review: 2
+  # From phase 3: lowering the professor's share of a problem by more than this fraction asks you first.
+  professor_share_cut: 0.25
 
 # Required. How a candidate is judged.
 acceptance:

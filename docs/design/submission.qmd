@@ -204,6 +204,7 @@ Holds, each named in the trial's `waiting_for`:
 | `qos_limit` | the batch uses the short QOS and `min(max_queued, max_running)` short jobs exist, or Slurm refused it for a limit and its back-off has not passed (below); reserved slots count as running jobs |
 | `alert` | an open alert holds the commit or the template's data (Section 10) |
 | `pack` | a part-filled batch waits `packing.wait_minutes` for company (Section 9) |
+| `direction_change` | from Phase 3, an open `direction_change` request (not yet closed by `FlowTools.apply_approved`) is on an item that touches the trial's approach (`Submission.touched`: the problem's approaches, those that build on the idea card, those on a problem or card of the direction, then `builds_on` to a fixed point). Only `agent` trials are held; the request's close, however it ends, releases them (D-224) |
 | `reservation` | a candidate's batches wait until all are made (Section 10) |
 | `queue_hold` | the owner paused the lab with `--hold-queue`, or the usage rule paused it (`control.queue_held` reads `state/pause.json`; an unreadable record holds); a candidate's reserved batches wait for it too. Gate 4 refuses new submissions from an agent recorded `paused` |
 

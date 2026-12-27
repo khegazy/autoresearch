@@ -133,7 +133,7 @@ class TrialTools:
 
     def __init__(self, sub: Submission) -> None:
         self.sub = sub
-        self.candidate_dir = sub.state_dir / "candidates"
+        self.candidate_dir = sub.candidate_dir  # the one definition is the submission's (``Submission.touched`` reads it too)
 
     def tools(self) -> list[Tool]:
         """Return the tools of this class (all Phase 1) for :func:`autoresearch.lab_tools.make_handler`."""

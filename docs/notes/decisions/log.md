@@ -4209,24 +4209,6 @@ quiet moment instead.
 - **Reverse if:** Phase 3 runs show the postdoc restoring units through the console rather than by reply, or students
   needing to file on a problem they do not work on (for example an `overlap` request about another student's problem).
 
-**D-234. Meetings as built: sealed positions, the skeptic as a checker assignment, every agent text as prose (lead, 27 Dec 2026; Phase 3 plan, package M1).**
-- **Why.** D-226 and D-227 fix the turn order and the thread; the build had to choose where the state lives, how a
-  crash is survived, and who sees what. Its review found that meeting text could speak in the lab's voice, a student
-  could call a meeting on a problem it does not work on, and a crash mid-synthesis could gate invitees on a position
-  they could no longer give.
-- **What is decided.** `autoresearch/meetings.py` (`Meetings`: `call_meeting`, `submit_position`, `submit_critique`,
-  `write_synthesis`, `step`), mirroring `Investigator`. A position lives only in `state/sealed/<M-id>.json` until
-  unsealing; the record's `status` (positions, critique, synthesis, closed) is the commit point of each step, and
-  `owed_positions` counts a meeting only while its record is at `positions` for the sealed file's round. Every agent
-  free-text field is `Prose` (no line in the lab's voice) and is checked with the caller's own identity. A student may
-  call a meeting only on a problem it works on. The meeting thread is opened through `FlowTools.open_thread`. Board
-  entries are written once even on a retry. The skeptic `skeptic-<M-id>-r<round>` is a checker assignment of kind
-  `meeting`; a start that keeps failing is reported once. New settings `rounds.meeting_max` and
-  `allowances.meetings_per_student`; journal-only events `meeting.opened`, `meeting.unsealed`, `meeting.critiqued`.
-  `questions_for_professor` stay in the record; the postdoc uses `ask_professor`.
-- **Reverse if:** meetings run past the board's 100-entry limit, or a Phase 3 run shows invitees missing the deadline
-  because a long job was running (then the deadline, not the turn order, is the setting to change).
-
 **D-232. Refinement of accepted candidates, ablations and the memo, as built (lead, 27 Dec 2026; Phase 3 plan, package R).**
 - **Why.** D-228 extends gate 8a to every refinement; D-051 gives the student's refine-or-skip proposal and the
   postdoc's `refinement_skip`; R5-33 makes an ablation its own approach; Plan L301 keeps an idea's developer off its
@@ -4245,3 +4227,21 @@ quiet moment instead.
   the refinements the postdoc left out. Deferred: the postdoc's "needs no ablation" record (R5-33).
 - **Reverse if:** Phase 3 runs show ablations that need their own pool share, or the professor wants a refinement of
   an older candidate compared with that candidate rather than with the current best.
+
+**D-234. Meetings as built: sealed positions, the skeptic as a checker assignment, every agent text as prose (lead, 27 Dec 2026; Phase 3 plan, package M1).**
+- **Why.** D-226 and D-227 fix the turn order and the thread; the build had to choose where the state lives, how a
+  crash is survived, and who sees what. Its review found that meeting text could speak in the lab's voice, a student
+  could call a meeting on a problem it does not work on, and a crash mid-synthesis could gate invitees on a position
+  they could no longer give.
+- **What is decided.** `autoresearch/meetings.py` (`Meetings`: `call_meeting`, `submit_position`, `submit_critique`,
+  `write_synthesis`, `step`), mirroring `Investigator`. A position lives only in `state/sealed/<M-id>.json` until
+  unsealing; the record's `status` (positions, critique, synthesis, closed) is the commit point of each step, and
+  `owed_positions` counts a meeting only while its record is at `positions` for the sealed file's round. Every agent
+  free-text field is `Prose` (no line in the lab's voice) and is checked with the caller's own identity. A student may
+  call a meeting only on a problem it works on. The meeting thread is opened through `FlowTools.open_thread`. Board
+  entries are written once even on a retry. The skeptic `skeptic-<M-id>-r<round>` is a checker assignment of kind
+  `meeting`; a start that keeps failing is reported once. New settings `rounds.meeting_max` and
+  `allowances.meetings_per_student`; journal-only events `meeting.opened`, `meeting.unsealed`, `meeting.critiqued`.
+  `questions_for_professor` stay in the record; the postdoc uses `ask_professor`.
+- **Reverse if:** meetings run past the board's 100-entry limit, or a Phase 3 run shows invitees missing the deadline
+  because a long job was running (then the deadline, not the turn order, is the setting to change).

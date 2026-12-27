@@ -87,6 +87,7 @@ from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import (
     AUDIT_RANK,
     BODY_MAX_CHARS,
+    ITEMS,
     ClearAlert,
     FlowTools,
     RaiseAlert,
@@ -115,6 +116,7 @@ from autoresearch.records import (
     Checkpoint,
     Digest,
     Direction,
+    Finding,
     Handoff,
     Investigation,
     Memo,
@@ -125,6 +127,7 @@ from autoresearch.records import (
     append_decision,
     approach_ended,
     current_mark,
+    disowned_items,
     list_records,
     notebook_commit,
     read_decisions,
@@ -191,7 +194,7 @@ DETAIL = {
 }  # fmt: skip
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
-    "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs",
+    "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments",
     "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
     "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/",
 }  # fmt: skip
@@ -836,6 +839,8 @@ class Console:
             out.append(self.dashboard(form, rec, decisions))
         elif page == "/experiments":
             out.append(self.experiment(ident, rec, decisions, reads) if ident else self.experiments(query, rec))  # fmt: skip
+            if ident and ident.startswith("A-") and sub.lab.lab.phase >= 3 and (a := sub.find(Approach, ident)[0]).refines and a.status in ("agreed", "student_choice_stands"):  # fmt: skip
+                out.append("<h2>Reverse this refinement</h2><p>The refinement stops, its trials not yet finished are cancelled, the node-hours it spent are written off, and its trials and findings stop counting. The reason is kept in the decision log.</p>" + form("/reverse", {"approach": ident}, reason, ("reverse",)))  # fmt: skip
         elif page == "/students":
             out.append(self.student_page(ident, rec))
         elif page == "/trials":
@@ -858,7 +863,17 @@ class Console:
             for request in needs["approvals"]:
                 s = request.subject
                 change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
-                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{by(request.requested_by, request.note)}{self.study_html(request, by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                view = f"<pre>{t(change)}</pre>"
+                if (
+                    s.type == "direction_change" and "node_hours_milli" not in s.change
+                ):  # the proposed fields beside the current ones (D-223)
+                    now = sub.find(ITEMS[s.target.partition("-")[0]], s.target)[
+                        0
+                    ].model_dump(mode="json")
+                    text = lambda v: v if isinstance(v, str) else json.dumps(v, sort_keys=True)  # noqa: E731  # fmt: skip
+                    rows = "".join(f"<tr><th>{t(k)}</th><td>{t(text(now[k]))}</td><td>{t(text(v))}</td></tr>" for k, v in sorted(s.change.items()))  # fmt: skip
+                    view = f"<table><tr><th>field</th><th>now</th><th>proposed, written by {t(request.requested_by)}</th></tr>{rows}</table>"
+                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3>{view}{by(request.requested_by, request.note)}{self.study_html(request, by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             for memo in needs["memos"]:
                 out.append(f"<h2>Refinement memo {t(memo.id)}</h2><article>{by(memo.originator, self.flow.fill(chr(10).join([*(f'{x.approach}: {x.reason}' for x in memo.refinements_underway), *(f'{x.item}: {x.recommendation}' for x in memo.direction_changes_waiting)])))}<p>Node-hours spent by each refinement: {t(', '.join(f'{a} {n / 1000:g}' for a, n in memo.refinements_spent.items()) or 'none')}. Waiting approvals: {t(', '.join(f'{i} ({ar})' for i, ar in memo.waiting_approvals.items()) or 'none')}.</p></article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
@@ -878,7 +893,7 @@ class Console:
                 out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
             for a in needs["alerts"]:
-                out.append(f"<article><h3>{t(a.id)}</h3>{by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(a.id)}</h3>{by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}{form('/hold', {'alert': a.id}, reason, ('tag finished trials',)) if sub.lab.lab.phase >= 3 else ''}</article>")  # fmt: skip
             raising = '<p><textarea name="paths" rows="2" cols="60" placeholder="file patterns, one per line"></textarea></p><p><textarea name="data" rows="2" cols="60" placeholder="data paths, one per line"></textarea></p><p><textarea name="reason" rows="2" cols="60" placeholder="reason"></textarea></p>'  # fmt: skip
             out += ["<h3>Raise an alert</h3>", form("/raise", None, raising, ("raise",)), "<h2>Reports awaiting your mark</h2>"]  # fmt: skip
             # The live run of 18 Dec 2026: a professor told nothing waited for an audit phase 1 never runs (D-082).
@@ -937,7 +952,7 @@ class Console:
                 out.append(f"<h2>{t(latest.id)}</h2>{t(sub.find(Digest, latest.id)[1], True)}{t(commentary.read_text(), True) if commentary.exists() else ''}{form('/digest_read', {'digest': latest.id}, '', ('mark read',))}")  # fmt: skip
             else:
                 out.append("<p>No digest has been written yet.</p>")
-            disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
+            disowned = disowned_items(decisions)
             out.append("<h2>Items the postdoc made from your words</h2>")
             for r in (r for cls in KINDS.values() for r in list_records(sub.notebook, cls) if r.originator == "professor_present" and r.id not in disowned):  # fmt: skip
                 out.append(f"<article>{t(r.kind)} {t(r.id)}{f", from your words: <q>{t(r.professor_words)}</q>" if getattr(r, "professor_words", None) else ""}{form('/disown', {'item': r.id}, '', ('not mine',))}</article>")  # fmt: skip
@@ -1301,7 +1316,8 @@ class Console:
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
         """Return what waits for the professor: open approval requests, the refinement memo written since the last digest read, questions that are not closed, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
-        cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
+        sub = self.sub
+        cleared, human, holding = sub.cleared_alerts(), sub.cleared_alerts(human=True), {d.target for d in decisions if d.kind == "alert_hold"}  # fmt: skip
         records = self.control.sessions.load()[0]
         held, waiting = self.control.sessions.checker_slots(records)
         hidden = self.sub.hidden_requests() if self.standin else set()
@@ -1309,7 +1325,7 @@ class Console:
             "approvals": [r for r, d in self.sub.approvals() if d is None and r.id not in hidden],
             "memos": [m for m in rec(Memo) if m.created_at > max((d.at for d in decisions if d.kind == "digest_read"), default="")][-1:],  # the newest refinement memo, until the professor marks a digest read after it (spec Sec. 3.3 ``memo``)
             "questions": [q for q in rec(Question) if q.status != "closed"],
-            "alerts": [a for a in rec(Alert) if a.id not in cleared],
+            "alerts": [a for a in rec(Alert) if a.id not in human and (a.id not in cleared or a.id in holding)],  # one the postdoc cleared stays while the professor's hold on finished trials is in force
             "reports": sorted(
                 (r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"),
                 key=lambda r: min((AUDIT_RANK[a.verdict] for a in audits_of(r, rec(Audit))), default=AUDIT_RANK["pass"]),
@@ -1568,6 +1584,20 @@ class Console:
             f"best configuration ({primary} mean)": f"{best[0]['trials'][0]}: {fmt(best[1]['stats'][primary]['mean'])}" if best else "none",
             "node-hours charged": f"{charge / 1000:g}",
         }  # fmt: skip
+        if written := next((d.value for d in decisions if d.kind == "refinement_reversal" and d.target == ident), None):  # the snapshot at the reversal, beside the current charge above  # fmt: skip
+            facts["written off at the reversal (node-hours)"] = (
+                f"{written['node_hours_milli'] / 1000:g}"
+            )
+        if tagged := {
+            tag: sorted(set(trials) & ts)
+            for tag, ts in sub.tags().items()
+            if set(trials) & ts
+        }:  # the professor's tags (phase 3): these trials do not count
+            facts["tagged, not counted"] = "; ".join(
+                f"{tag}: {', '.join(xs)}" for tag, xs in tagged.items()
+            )
+            if "refinement_reversed" in tagged:
+                facts["findings kept, tagged"] = ", ".join(f.id for f in rec(Finding) if set(f.evidence_trial_ids) & set(tagged["refinement_reversed"])) or "none"  # fmt: skip
         out.append("<h2>Summary</h2><p class=\"by\">composed by the lab from its records</p><table>" + "".join(f"<tr><th>{t(k)}</th><td>{t(v)}</td></tr>" for k, v in facts.items()) + "</table>")  # fmt: skip
         if isinstance(record, Approach):
             for report in rec(Report):
@@ -1618,6 +1648,10 @@ class Console:
                f"<tr><th>template</th><td>{t(r.template)}</td></tr><tr><th>overrides</th><td>{t(' '.join(r.overrides) or 'none')}</td></tr><tr><th>seed</th><td>{r.seed}</td></tr><tr><th>steps</th><td>{r.steps}</td></tr>"
                f"<tr><th>commit</th><td>{t(r.commit)}</td></tr><tr><th>batch</th><td>{t(r.batch)}</td></tr><tr><th>retry of</th><td>{self.link(r.retry_of or 'none')}</td></tr><tr><th>submitted</th><td>{t(r.submitted_at)}</td></tr>"
                f"<tr><th>state</th><td>{t(last['state'])}{' (' + t(last['failure']) + ')' if last.get('failure') else ''}</td></tr>"]  # fmt: skip
+        if tags := [tag for tag, ts in sub.tags().items() if trial in ts]:
+            out.append(
+                f"<tr><th>tagged, not counted</th><td>{t(', '.join(tags))}</td></tr>"
+            )
         if not self.standin:  # R7: holds only for the owner
             out.append(
                 f"<tr><th>held by</th><td>{t(', '.join(map(str, last['waiting_for'])) or 'nothing')}</td></tr>"
@@ -1938,6 +1972,10 @@ class Console:
                 raise Refused(409, f"{report.id} names {held[0]}, which an open change request puts under review; decide that request first")  # fmt: skip
             append_decision(sub.decisions, kind="mark", by=who, target=report.id, value=MARKS[button], reason=reason, record_sha256=record_sha256(report, body))  # fmt: skip
             emit(sub.events, "report.marked", report.id, f"{report.id} was marked {MARKS[button]}", data={"agent": report.originator})  # fmt: skip
+            if (
+                button == "reject" and sub.lab.lab.phase >= 3
+            ):  # the work built on a rejected result is tagged (Plan L531)
+                self.flow.tag_work(who, "rejection", report.approach)
             return f"{report.id}: {MARKS[button]}"
         if path in ("/answer", "/close"):
             question, body = sub.find(Question, need("question"))
@@ -1953,6 +1991,21 @@ class Console:
         ):  # clear_alert needs only ``lab_id`` of its caller, which is the decision's ``by`` (``professor`` or ``stand_in``)
             made = self.flow.clear_alert(SimpleNamespace(lab_id=who), ClearAlert(alert=sub.find(Alert, need("alert"))[0].id, reason=need("reason")))  # fmt: skip
             return f"{made['alert']} cleared"
+        if path in (
+            "/reverse",
+            "/hold",
+        ):  # the one writer is FlowTools.tag_work; the buttons exist from phase 3 only
+            kind, target = (
+                ("refinement_reversal", "approach")
+                if path == "/reverse"
+                else ("alert_hold", "alert")
+            )
+            made = self.flow.tag_work(who, kind, need(target), need("reason"))
+            return (
+                f"{need(target)}: {len(made['tagged'])} trials tagged"
+                if kind == "alert_hold"
+                else f"{need(target)} reversed"
+            )
         if path == "/raise":
 
             def lines(name: str) -> list[str]:

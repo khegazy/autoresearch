@@ -85,13 +85,16 @@ from autoresearch.pings import emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     BUDGET_NEEDED,
+    HUMAN,
     REPORTED_ATTEMPTS,
     Alert,
     Approach,
     ApprovalRequest,
     Assignment,
+    Candidate,
     Commit,
     Finding,
+    IdeaCard,
     Meeting,
     PoolExtension,
     Problem,
@@ -266,6 +269,9 @@ class Budgets(Keys):
     project: dict[str, Milli]
     lab_checks: Milli
     review: Milli
+    professor_share_cut: float = Field(
+        0.25, ge=0, le=1
+    )  # from phase 3: a larger cut of the professor's share is a direction change (spec Sec. 2.3, 5.2)
 
 
 class LabIds(Keys):
@@ -701,6 +707,12 @@ CANCELLABLE = (
     "pending",
     *IN_JOB,
 )
+FINISHED = (
+    "finished",
+    "scored",
+    "reviewed",
+    "counted",
+)  # the states of a trial that has ended its run and been neither rejected nor cancelled
 IN_FLIGHT = (
     *CANCELLABLE,
     "finished",
@@ -996,6 +1008,17 @@ class Submission:
             )
         self.lab, self.site, self.notebook = lab, site, notebook
         self.private, self.state_dir, self.root = private, private / "state", root
+        self.candidate_dir = self.state_dir / "candidates"
+        self.trees: dict[
+            str, dict[str, tuple[str, str]]
+        ] = {}  # ``git ls-tree`` of the commits :meth:`tags` has looked at (a commit never changes)
+        self.unreadable_candidates: set[str] = (
+            set()
+        )  # the candidate files :meth:`touched` could not read the last time
+        self.tag_cache: tuple[tuple[int, int] | None, dict[str, set[str]]] = (
+            None,
+            {},
+        )  # the log positions it was made at, and :meth:`tags`
         self.events, self.decisions, self.clients = events, decisions, clients
         self.agent_state, self.fetch, self.provenance = agent_state, fetch, provenance
         self.bundle, self.clock, self.folder_over, self.library = (
@@ -2505,13 +2528,146 @@ class Submission:
             return self.clock() < datetime.fromisoformat(held["filled_at"]) + timedelta(seconds=held["walltime_s"] * (1 + RERUNS_PER_ARM))  # fmt: skip
         return not held["released"]
 
-    def open_alerts(self) -> list[Alert | None]:
-        """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
-        cleared = {
+    def touched(self, *items: str) -> list[Approach]:
+        """Return the approaches that a change to any of ``items`` (``P-``, ``I-``, ``DIR-`` or ``A-`` ids) touches (spec Sec. 10, item 2; D-224, D-2xx).
+
+        Computed from the lab's own records, not the_lab.api's idea graph: every approach on a problem that is an item or has an item as its
+        direction, every approach that is an item, and every approach whose ``builds_on`` names an idea card that is an item or has an item as its direction; then, repeated
+        until nothing is added, every approach whose ``builds_on`` names a touched approach, whose ``refines`` names a candidate of a touched approach
+        (a refinement is work built on the candidate) or whose ``ablates`` names a touched approach. An ``A-`` item is therefore touched itself, with the work built on it.
+        """
+        wanted = set(items)
+        problems = {
+            p.id
+            for p in list_records(self.notebook, Problem)
+            if wanted & {p.id, p.direction}
+        }
+        cards = {
+            c.id
+            for c in list_records(self.notebook, IdeaCard)
+            if wanted & {c.id, c.direction}
+        }
+        approaches = list_records(self.notebook, Approach)
+        owner, self.unreadable_candidates = {}, set()
+        for path in self.candidate_dir.glob("*/C-*.json"):
+            try:
+                owner[path.stem] = Candidate.model_validate_json(
+                    path.read_bytes()
+                ).approach
+            except (
+                ValueError,
+                OSError,
+            ) as error:  # one damaged file: the approaches that refine that candidate count as touched (fail closed)
+                logger.error(
+                    "%s cannot be read, so the approaches that refine it count as touched: %s",
+                    path.name,
+                    error,
+                )
+                self.unreadable_candidates.add(path.stem)
+        parents = lambda a: {*a.builds_on, owner.get(a.refines), a.ablates} - {None}  # noqa: E731
+        found = {
+            a.id
+            for a in approaches
+            if a.id in wanted
+            or a.problem in problems
+            or cards & set(a.builds_on)
+            or a.refines in self.unreadable_candidates
+        }
+        while more := {a.id for a in approaches if a.id not in found and found & parents(a)}:  # fmt: skip
+            found |= more
+        return [a for a in approaches if a.id in found]
+
+    def tags(self) -> dict[str, set[str]]:
+        """Return ``{tag: ids of the agent trials}`` for the blocking tags the professor's decisions set (spec Sec. 4; from phase 3, else none).
+
+        Derived from the decision log, so a restart finds the same tags and nothing is stored twice; kept for as long as the two logs have not grown
+        (one computation per step, however many pages and passes ask).
+
+        - ``refinement_reversed``: the trials of an approach with a ``refinement_reversal`` decision (:meth:`FlowTools.tag_work`).
+        - ``alert_hold``: the trials that an ``alert_hold`` decision names, and every finished trial whose commit holds the suspect version of its alert
+          (:meth:`alert_holds`; a trial that was still running at the decision is held when it ends). It lifts only when a human (the professor or the stand-in)
+          clears the alert: a postdoc's ``clear_alert`` lets new trials go (gate 10) and leaves this hold.
+        - ``built_on_rejected``: the trials of the approaches built on an approach whose report the professor's current mark rejects
+          (:meth:`touched`; the rejected approach's own trials are not tagged, its approach has ended).
+
+        A record that cannot be read is logged and fails closed: an alert holds every finished trial, and a damaged rejection or candidate record makes the result
+        ``underived`` (every trial not counted yet stays where it is) until it is mended; such a result is not kept.
+        """
+        if self.lab.lab.phase < 3:
+            return {}
+        stamp = (self.decisions.seq, self.events.seq)
+        if self.tag_cache[0] == stamp:
+            return self.tag_cache[1]
+        decisions = read_decisions(self.decisions.path)
+        cleared = self.cleared_alerts(human=True)
+        agent = {t: r.approach for t, r in self.runs.items() if r.kind == "agent"}
+        finished = {t for t in agent if t in self.last and self.state(t) in FINISHED}
+        reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
+        held = {t for d in decisions if d.kind == "alert_hold" and d.target not in cleared for t in d.value["trials"]}  # fmt: skip
+        built: set[str] = set()
+        failed, self.unreadable_candidates = (
+            False,
+            set(),
+        )  # what :meth:`touched` finds below
+        for d in decisions:
+            try:
+                if d.kind == "alert_hold" and d.target not in cleared:
+                    alert = self.find(Alert, d.target)[0]
+                    held |= {
+                        t for t in finished if self.alert_holds(t, [alert], self.trees)
+                    }
+                elif d.kind == "mark" and getattr(current_mark(decisions, d.target), "value", None) == "rejected_by_professor":  # fmt: skip
+                    rejected = self.find(Report, d.target)[0].approach
+                    built |= {a.id for a in self.touched(rejected) if a.id != rejected}
+            except Exception:  # fail closed: what could not be derived holds trials, and nothing new counts meanwhile
+                logger.exception("the tag of %s could not be derived", d.target)
+                failed = True
+                if d.kind == "alert_hold":
+                    held |= (
+                        finished  # as ``open_alerts`` does for an alert it cannot read
+                    )
+        failed |= bool(self.unreadable_candidates)
+        tags = {
+            "refinement_reversed": {t for t, a in agent.items() if a in reversed_},
+            "alert_hold": held,
+            "built_on_rejected": {t for t, a in agent.items() if a in built},
+        }
+        if failed:  # a rejection's descendants may be unknown: no trial that is not counted yet is promoted, and a held one stays held
+            tags["underived"] = {
+                t for t in agent if t in self.last and self.state(t) != "counted"
+            }
+        else:  # a result with errors is made again at the next call
+            self.tag_cache = (stamp, tags)
+        return tags
+
+    def open_changes(self) -> list[ApprovalRequest]:
+        """Return the ``direction_change`` requests the lab has not closed (D-224).
+
+        A request is closed when ``FlowTools.apply_approved`` has written its ``direction_decision`` entry (value ``{approval, result}``),
+        after the professor decided (and, if approved, after the change was applied), so the hold of gate 10 lasts until the change is in.
+        """
+        closed = {d.value["approval"] for d in read_decisions(self.decisions.path) if d.kind == "direction_decision" and isinstance(d.value, dict)}  # fmt: skip
+        return [
+            r
+            for r, _ in self.approvals()
+            if r.subject.type == "direction_change" and r.id not in closed
+        ]
+
+    def cleared_alerts(self, human: bool = False) -> set[str]:
+        """Return the ids of the alerts that have an ``alert_cleared`` decision; with ``human`` only those the professor or the stand-in cleared.
+
+        A postdoc's clear lets new trials go (gate 10, :meth:`open_alerts`) and leaves the professor's hold on finished trials in place
+        (:meth:`tags`), which only a human clear lifts.
+        """
+        return {
             d.target
             for d in read_decisions(self.decisions.path)
-            if d.kind == "alert_cleared"
+            if d.kind == "alert_cleared" and (d.by in HUMAN or not human)
         }
+
+    def open_alerts(self) -> list[Alert | None]:
+        """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
+        cleared = self.cleared_alerts()
         found: list[Alert | None] = []
         for path in sorted((self.notebook / "alerts").glob("AL-*.md")):
             if path.stem not in cleared:
@@ -2573,6 +2729,7 @@ class Submission:
         and are not counted), ``total_jobs`` (``jobs.total_max``, D-020), ``qos_limit`` (the short
         QOS's ``max_queued`` and ``max_running``, and the back-off after Slurm itself refused a
         batch for a limit), ``alert`` (an open alert matches the commit or the template's data),
+        ``direction_change`` (from phase 3: an open request on an item that touches an ``agent`` trial's approach, D-224),
         ``pack`` (a part-filled batch waits ``packing.wait_minutes`` for company, counted from
         its oldest trial), and ``queue_hold`` while the owner's ``--hold-queue`` or a usage pause
         holds the queue (:func:`autoresearch.control.queue_held`). A batch occupies a slot from
@@ -2626,6 +2783,23 @@ class Submission:
             nonlocal alerts
             alerts = self.open_alerts() if alerts is None else alerts
             return self.alert_holds(trial, alerts, trees)
+
+        changing: set[str] | None = None
+
+        def changing_holds(trial: str) -> bool:
+            """Whether an open ``direction_change`` request touches this ``agent`` trial's approach (D-224; from phase 3; read once per pass)."""
+            nonlocal changing
+            if changing is None:
+                items = (
+                    [r.subject.target for r in self.open_changes()]
+                    if self.lab.lab.phase >= 3
+                    else []
+                )
+                changing = {a.id for a in self.touched(*items)} if items else set()
+            return (
+                self.runs[trial].kind == "agent"
+                and self.runs[trial].approach in changing
+            )
 
         for batch, all_trials in sorted(batches.items()):
             trials = [t for t in all_trials if self.state(t) == "pending"]
@@ -2686,6 +2860,10 @@ class Submission:
                     holds.append("pack")
                 if not holds and alerted(trials[0]):
                     holds.append("alert")
+                if not holds and any(
+                    changing_holds(t) for t in trials
+                ):  # a packed job may hold trials of several approaches
+                    holds.append("direction_change")
                 if not holds:
                     slots.append((run.student, qos))
             self.move(trials, "pending" if holds else "approved", waiting_for=holds)
@@ -2768,28 +2946,38 @@ class Submission:
         run = self.runs.get(arguments.trial)
         if run is None or run.student != agent.lab_id or run.kind != "agent":
             raise Refusal("not_found", f"no trial {arguments.trial}")
-        if self.state(arguments.trial) in ("queued", "running"):
+        return self.cancel_now(arguments.trial)
+
+    def cancel_now(self, trial: str) -> dict[str, Any]:
+        """Cancel one trial as :meth:`cancel_trial` describes, after the caller's own checks: the student's tool, and the professor's reversal of a refinement (:meth:`FlowTools.tag_work`).
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for a trial no longer cancellable.
+        """
+        if self.state(trial) in ("queued", "running"):
             self.apply_files(
-                arguments.trial, self.read_files([arguments.trial])
+                trial, self.read_files([trial])
             )  # a start not yet seen is charged; an exit is final
-        state = self.state(arguments.trial)
+        state = self.state(trial)
         if state not in CANCELLABLE:
             raise Refusal(
                 "invalid",
-                f"{arguments.trial} is {state}; only trials that are pending, in a job or running can be cancelled",
+                f"{trial} is {state}; only trials that are pending, in a job or running can be cancelled",
             )
         if state == "submit_unknown":
-            if arguments.trial not in self.cancel_asked:
+            if trial not in self.cancel_asked:
                 emit(
                     self.events,
                     "trial.cancel_requested",
-                    arguments.trial,
-                    f"cancel of {arguments.trial} waits for its submission to settle",
+                    trial,
+                    f"cancel of {trial} waits for its submission to settle",
                 )
-                self.cancel_asked.add(arguments.trial)
-            return {"trial": arguments.trial, "state": state, "applied": False}
-        self.apply_cancel(arguments.trial)
-        return {"trial": arguments.trial, "state": "cancelled", "applied": True}
+                self.cancel_asked.add(trial)
+            return {"trial": trial, "state": state, "applied": False}
+        self.apply_cancel(trial)
+        return {"trial": trial, "state": "cancelled", "applied": True}
 
     def apply_cancel(self, trial: str) -> None:
         """Cancel a trial now (a ``cancel`` file if its job exists, then the state), as :meth:`cancel_trial` describes."""

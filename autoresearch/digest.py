@@ -65,11 +65,12 @@ from autoresearch.records import (
     Review,
     RunRecord,
     current_mark,
+    disowned_items,
     list_records,
     read_decisions,
     write_record,
 )
-from autoresearch.submission import POOLED, DigestConfig, Submission
+from autoresearch.submission import FINISHED, POOLED, DigestConfig, Submission
 from autoresearch.trial import utc_now
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,6 @@ RETRY_S = 600  # after a failed digest
 POLL_S = 3600  # the loop looks at the clock at least this often (clock changes, daylight saving)
 
 # Trial states (spec Sec. 4) grouped for the digest; rejected and cancelled are not counted.
-_FINISHED = {"finished", "scored", "reviewed", "counted"}
 _FAILED = {"failed", "invalid"}
 _PENDING = {"pending", "approved", "queued", "running", "submit_unknown"}
 _SECURITY_EVENTS = {
@@ -192,7 +192,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
         if trial in last:
             state, changed = last[trial].data.get("state"), in_period(last[trial].at)
             for key, group in (
-                ("trials_finished", _FINISHED),
+                ("trials_finished", FINISHED),
                 ("trials_failed", _FAILED),
             ):
                 row[key] += state in group and changed
@@ -257,7 +257,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
     # 4. What waits for the professor.
     closed = {d.target for d in decisions if d.kind == "approval"}
     cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
-    disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
+    disowned = disowned_items(decisions)
     waiting = {
         "approval_requests": [a.id for a in s.approval_requests if a.id not in closed],
         "questions": [

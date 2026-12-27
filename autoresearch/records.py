@@ -1290,17 +1290,23 @@ _MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
     "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
 }
 _VALUE_MODELS = {"budget_allocation": BudgetAllocation, "pool_extension": PoolExtension}
-_HUMAN = {"professor", "stand_in"}
+HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
-    "digest_read": _HUMAN,
-    "originator_disowned": _HUMAN,
-    "alert_cleared": _HUMAN | {"postdoc"},
+    "digest_read": HUMAN,
+    "originator_disowned": HUMAN,
+    "alert_cleared": HUMAN | {"postdoc"},
     "acceptance": {"lab_manager"},
     "takeover": {"owner"},
     "review_voided": {"owner"},
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
     "refinement_skip": {"postdoc"},
+    "refinement_reversal": HUMAN,
+    "alert_hold": HUMAN,
+}
+_TAG_VALUES = {  # the keys of the value of the two decisions that set blocking tags: the node-hours (milli) and the number of trials written off, or the trials tagged
+    "refinement_reversal": {"node_hours_milli", "trials"},
+    "alert_hold": {"trials"},
 }
 
 
@@ -1339,7 +1345,7 @@ class Decision(Strict):
             if self.value not in ("approve", "reject", "send_back", "stale"):
                 problems.append("approval value is approve, reject, send_back or stale")
             if (self.by == "lab_manager") != (self.value == "stale") or (
-                self.by not in _HUMAN | {"lab_manager"}
+                self.by not in HUMAN | {"lab_manager"}
             ):
                 problems.append(
                     "only lab_manager writes stale; humans write the others"
@@ -1382,6 +1388,13 @@ class Decision(Strict):
                 )
         elif self.kind in ("alert_cleared", "refinement_skip") and not self.reason:
             problems.append(f"{self.kind} needs a reason")
+        elif (
+            self.kind in _TAG_VALUES
+        ):  # the professor's tags (phase 3, spec Sec. 3.4, Sec. 4)
+            if not isinstance(self.value, dict) or set(self.value) != _TAG_VALUES[self.kind]:  # fmt: skip
+                problems.append(f"{self.kind} value is {{{', '.join(sorted(_TAG_VALUES[self.kind]))}}} only")  # fmt: skip
+            if not self.reason:
+                problems.append(f"{self.kind} needs a reason")
         elif self.kind in _VALUE_MODELS:
             try:  # gate 7 reads these values; a malformed one must never reach the log (WP9b review, open point 4)
                 _VALUE_MODELS[self.kind].model_validate(self.value)
@@ -1431,6 +1444,11 @@ def current_mark(decisions: list[Decision], target: str) -> Decision | None:
     """Return the latest ``mark`` entry of ``target`` (spec Sec. 3.2), or None."""
     marks = [d for d in decisions if d.kind == "mark" and d.target == target]
     return marks[-1] if marks else None
+
+
+def disowned_items(decisions: list[Decision]) -> set[str]:
+    """Return the ids of the items the professor disowned (``originator_disowned`` entries, spec Sec. 3.2): they count as the postdoc's."""
+    return {d.target for d in decisions if d.kind == "originator_disowned"}
 
 
 def approach_ended(report: Report, mark: Decision) -> bool:
