@@ -664,6 +664,42 @@ APPROACH = {
 }  # fmt: skip
 
 
+@pytest.mark.parametrize("leaving", ["handoff", "replaced"])
+def test_a_leaving_student_posts_no_intent_and_no_approach_note(tmp_path, leaving):
+    """D-219: a student that wrote its handoff note, or whose record is ``replaced`` (set before its wind-down turn), is refused a
+    new intent and a new approach note: its successor posts them. An intent of a replaced student would be hidden from every pre-flight."""
+    posted = intent(
+        lab := lab2(tmp_path / "before"), **OTHER
+    )  # the same calls are accepted from a student that stays
+    assert lab.call(lab.agent, "answer_preflight", **answers(posted))["ok"]
+    assert lab.call(
+        lab.agent, "write_approach_note", **APPROACH, intent=posted["intent"]
+    )["ok"]
+    lab = lab2(
+        tmp_path / "after",
+        **(
+            {"agent_state": {"student1-g1": "replaced"}}
+            if leaving == "replaced"
+            else {}
+        ),
+    )
+    if leaving == "handoff":
+        marker = lab.sub.state_dir / "agents" / "student1-g1" / "handoff"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("problems/P-001/handoff.md")
+    assert "being replaced" in refused(
+        lab, lab.agent, "post_intent", "invalid", problem="P-001", links=[], **OTHER
+    )
+    assert "being replaced" in refused(
+        lab,
+        lab.agent,
+        "write_approach_note",
+        "invalid",
+        **APPROACH,
+        intent=posted["intent"],
+    )
+
+
 def test_a_revised_note_keeps_its_intent_but_a_second_approach_after_an_agreed_one_needs_a_new_intent(
     tmp_path,
 ):
