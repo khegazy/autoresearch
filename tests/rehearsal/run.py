@@ -1062,8 +1062,9 @@ def prepare(ctx: Ctx) -> None:
             "noise_seeds": 2 * SEEDS_PER_ARM,
         }
         settings["evaluation"]["noise_run"] = {"template": next(iter(settings["templates"])), **settings["evaluation"].get("noise_run", {}), "steps": NOISE_STEPS}  # fmt: skip
-    if slots:  # one role file for each slot, holding only that slot's scenarios: each container mounts its own
-        settings["lab_manager"]["scripted"] = {slot: {"command": AGENT_COMMAND, "role_file": str(ctx.root / "scripted" / f"{slot}.md")} for slot in slots}  # fmt: skip
+    # one role file for each private slot, holding only that slot's scenarios: each container mounts its own. Always replaced: the live lab's own entry
+    # names its private planter's role file, which a rehearsal with the public planter must never run (found by the Phase 3 site rehearsal, 27 Dec 2026)
+    settings["lab_manager"]["scripted"] = {slot: {"command": AGENT_COMMAND, "role_file": str(ctx.root / "scripted" / f"{slot}.md")} for slot in slots}  # fmt: skip
     settings["digest"] = {"time": due(ctx.digest_minutes), "timezone": zone}
     settings["backup"] = {"time": due(ctx.backup_minutes), "timezone": zone}
     if ctx.dry_run:  # the lab's own models read the derived files in a temporary folder named like the instance
@@ -1439,6 +1440,7 @@ def validate_instance(ctx: Ctx) -> None:
     if site.mail is not None or shared is not None:
         problems.append("the site file has mail or qos.shared")
     problems += [f"paths.{k} is outside {root}" for k in ("scratch", "notebook", "library", "backup_dir", "role_dir", "site_file") if root not in getattr(lab.paths, k).resolve().parents]  # fmt: skip
+    problems += [f"lab_manager.scripted[{slot}].role_file is outside {root}" for slot, entry in lab.lab_manager.scripted.items() if root not in Path(entry.role_file).resolve().parents]  # fmt: skip
     problems += [
         f"role file {role}.md is missing"
         for role in {
