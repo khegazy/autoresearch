@@ -136,7 +136,8 @@ The Phase 1 pages:
   closed or a report that is not waiting is refused, and the decision written is the one
   `FlowTools.apply_approved` reads.
   From Phase 3 each open alert also has a "tag finished trials" form (the `alert_hold` decision), and a reject mark spreads to the work built
-  on the report's approach (D-2xx); the writer of both, and of the reversal below, is `FlowTools.tag_work`.
+  on the report's approach (D-2xx); an alert the postdoc cleared stays on this page while the professor's hold on finished trials is in force, until he or the
+  stand-in clears it; the writer of both, and of the reversal below, is `FlowTools.tag_work`.
 - **Reversal (Phase 3).** The page of a refinement approach (`/experiments/A-...`) has a "reverse" form: the approach stops (`abandoned`),
   its trials not yet finished are cancelled (`Submission.cancel_now`, as the student's `cancel_trial`), the node-hours it spent at that moment are written off in a `refinement_reversal` decision (the page shows the current charge beside it), and its trials and
   findings are tagged `refinement_reversed`. The tags, derived by `Submission.tags` from the decision log, are listed on the experiment and trial

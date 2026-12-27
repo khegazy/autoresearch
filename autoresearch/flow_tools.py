@@ -53,6 +53,7 @@ from autoresearch.pings import HIDDEN_ID, emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
 from autoresearch.records import (
+    HUMAN,
     KINDS,
     WIDTH,
     Alert,
@@ -2979,10 +2980,14 @@ class FlowTools:
         """Clear an open alert (an ``alert_cleared`` decision written by the caller, as :meth:`raise_alert`'s originator is: the postdoc, or the console's ``professor`` or ``stand_in``)."""
         sub = self.sub
         alert, _ = sub.find(Alert, a.alert)
-        if any(
-            d.kind == "alert_cleared" and d.target == alert.id
-            for d in read_decisions(sub.decisions.path)
-        ):
+        cleared = sub.cleared_alerts()
+        if (
+            alert.id in sub.cleared_alerts(human=True)
+            or (
+                alert.id in cleared
+                and not (sub.lab.lab.phase >= 3 and agent.lab_id in HUMAN)
+            )
+        ):  # from phase 3 a human may clear what only the postdoc cleared: that lifts the hold on finished trials
             raise Refusal("invalid", f"{alert.id} is already cleared")
         append_decision(
             sub.decisions,
@@ -2991,12 +2996,13 @@ class FlowTools:
             target=alert.id,
             reason=a.reason,
         )
-        emit(
-            sub.events,
-            "alert.cleared",
-            alert.id,
-            f"alert {alert.id} cleared: {a.reason}",
-        )
+        if alert.id not in cleared:  # the news went out with the first clear
+            emit(
+                sub.events,
+                "alert.cleared",
+                alert.id,
+                f"alert {alert.id} cleared: {a.reason}",
+            )
         return {"alert": alert.id}
 
     def tag_work(
@@ -3058,7 +3064,9 @@ class FlowTools:
             summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours spent at the reversal are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
         elif kind == "alert_hold":
             alert, _ = sub.find(Alert, target)
-            if alert.id not in {a.id for a in sub.open_alerts() if a is not None}:
+            if alert.id in sub.cleared_alerts(
+                human=True
+            ):  # a postdoc's clear leaves the alert open to the professor's hold
                 raise Refusal(
                     "invalid", f"{alert.id} is cleared; there is nothing to hold"
                 )

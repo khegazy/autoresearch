@@ -1316,7 +1316,8 @@ class Console:
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
         """Return what waits for the professor: open approval requests, the refinement memo written since the last digest read, questions that are not closed, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
-        cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
+        sub = self.sub
+        cleared, human, holding = sub.cleared_alerts(), sub.cleared_alerts(human=True), {d.target for d in decisions if d.kind == "alert_hold"}  # fmt: skip
         records = self.control.sessions.load()[0]
         held, waiting = self.control.sessions.checker_slots(records)
         hidden = self.sub.hidden_requests() if self.standin else set()
@@ -1324,7 +1325,7 @@ class Console:
             "approvals": [r for r, d in self.sub.approvals() if d is None and r.id not in hidden],
             "memos": [m for m in rec(Memo) if m.created_at > max((d.at for d in decisions if d.kind == "digest_read"), default="")][-1:],  # the newest refinement memo, until the professor marks a digest read after it (spec Sec. 3.3 ``memo``)
             "questions": [q for q in rec(Question) if q.status != "closed"],
-            "alerts": [a for a in rec(Alert) if a.id not in cleared],
+            "alerts": [a for a in rec(Alert) if a.id not in human and (a.id not in cleared or a.id in holding)],  # one the postdoc cleared stays while the professor's hold on finished trials is in force
             "reports": sorted(
                 (r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"),
                 key=lambda r: min((AUDIT_RANK[a.verdict] for a in audits_of(r, rec(Audit))), default=AUDIT_RANK["pass"]),

@@ -1006,6 +1006,9 @@ class Submission:
         self.trees: dict[
             str, dict[str, tuple[str, str]]
         ] = {}  # ``git ls-tree`` of the commits :meth:`tags` has looked at (a commit never changes)
+        self.unreadable_candidates: set[str] = (
+            set()
+        )  # the candidate files :meth:`touched` could not read the last time
         self.tag_cache: tuple[tuple[int, int] | None, dict[str, set[str]]] = (
             None,
             {},
@@ -2527,12 +2530,30 @@ class Submission:
             if wanted & {c.id, c.direction}
         }
         approaches = list_records(self.notebook, Approach)
-        owner = {c.id: c.approach for c in (Candidate.model_validate_json(p.read_bytes()) for p in self.candidate_dir.glob("*/C-*.json"))}  # fmt: skip
+        owner, self.unreadable_candidates = {}, set()
+        for path in self.candidate_dir.glob("*/C-*.json"):
+            try:
+                owner[path.stem] = Candidate.model_validate_json(
+                    path.read_bytes()
+                ).approach
+            except (
+                ValueError,
+                OSError,
+            ) as error:  # one damaged file: the approaches that refine that candidate count as touched (fail closed)
+                logger.error(
+                    "%s cannot be read, so the approaches that refine it count as touched: %s",
+                    path.name,
+                    error,
+                )
+                self.unreadable_candidates.add(path.stem)
         parents = lambda a: {*a.builds_on, owner.get(a.refines), a.ablates} - {None}  # noqa: E731
         found = {
             a.id
             for a in approaches
-            if a.id in wanted or a.problem in problems or cards & set(a.builds_on)
+            if a.id in wanted
+            or a.problem in problems
+            or cards & set(a.builds_on)
+            or a.refines in self.unreadable_candidates
         }
         while more := {a.id for a in approaches if a.id not in found and found & parents(a)}:  # fmt: skip
             found |= more
@@ -2551,7 +2572,8 @@ class Submission:
         - ``built_on_rejected``: the trials of the approaches built on an approach whose report the professor's current mark rejects
           (:meth:`touched`; the rejected approach's own trials are not tagged, its approach has ended).
 
-        A record that cannot be read costs its own tag only (logged); the others still count.
+        A record that cannot be read is logged and fails closed: an alert holds every finished trial, and a damaged rejection or candidate record makes the result
+        ``underived`` (every trial not counted yet stays where it is) until it is mended; such a result is not kept.
         """
         if self.lab.lab.phase < 3:
             return {}
@@ -2559,31 +2581,45 @@ class Submission:
         if self.tag_cache[0] == stamp:
             return self.tag_cache[1]
         decisions = read_decisions(self.decisions.path)
-        cleared = {
-            d.target for d in decisions if d.kind == "alert_cleared" and d.by in HUMAN
-        }
+        cleared = self.cleared_alerts(human=True)
         agent = {t: r.approach for t, r in self.runs.items() if r.kind == "agent"}
+        finished = {t for t in agent if t in self.last and self.state(t) in FINISHED}
         reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
         held = {t for d in decisions if d.kind == "alert_hold" and d.target not in cleared for t in d.value["trials"]}  # fmt: skip
         built: set[str] = set()
+        failed, self.unreadable_candidates = (
+            False,
+            set(),
+        )  # what :meth:`touched` finds below
         for d in decisions:
             try:
                 if d.kind == "alert_hold" and d.target not in cleared:
                     alert = self.find(Alert, d.target)[0]
-                    held |= {t for t in agent if t in self.last and self.state(t) in FINISHED and self.alert_holds(t, [alert], self.trees)}  # fmt: skip
+                    held |= {
+                        t for t in finished if self.alert_holds(t, [alert], self.trees)
+                    }
                 elif d.kind == "mark" and getattr(current_mark(decisions, d.target), "value", None) == "rejected_by_professor":  # fmt: skip
                     rejected = self.find(Report, d.target)[0].approach
                     built |= {a.id for a in self.touched(rejected) if a.id != rejected}
-            except (
-                Exception
-            ):  # one unreadable record must not stop the others' trials from counting
+            except Exception:  # fail closed: what could not be derived holds trials, and nothing new counts meanwhile
                 logger.exception("the tag of %s could not be derived", d.target)
+                failed = True
+                if d.kind == "alert_hold":
+                    held |= (
+                        finished  # as ``open_alerts`` does for an alert it cannot read
+                    )
+        failed |= bool(self.unreadable_candidates)
         tags = {
             "refinement_reversed": {t for t, a in agent.items() if a in reversed_},
             "alert_hold": held,
             "built_on_rejected": {t for t, a in agent.items() if a in built},
         }
-        self.tag_cache = (stamp, tags)
+        if failed:  # a rejection's descendants may be unknown: no trial that is not counted yet is promoted, and a held one stays held
+            tags["underived"] = {
+                t for t in agent if t in self.last and self.state(t) != "counted"
+            }
+        else:  # a result with errors is made again at the next call
+            self.tag_cache = (stamp, tags)
         return tags
 
     def open_changes(self) -> list[ApprovalRequest]:
@@ -2599,13 +2635,21 @@ class Submission:
             if r.subject.type == "direction_change" and r.id not in closed
         ]
 
-    def open_alerts(self) -> list[Alert | None]:
-        """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
-        cleared = {
+    def cleared_alerts(self, human: bool = False) -> set[str]:
+        """Return the ids of the alerts that have an ``alert_cleared`` decision; with ``human`` only those the professor or the stand-in cleared.
+
+        A postdoc's clear lets new trials go (gate 10, :meth:`open_alerts`) and leaves the professor's hold on finished trials in place
+        (:meth:`tags`), which only a human clear lifts.
+        """
+        return {
             d.target
             for d in read_decisions(self.decisions.path)
-            if d.kind == "alert_cleared"
+            if d.kind == "alert_cleared" and (d.by in HUMAN or not human)
         }
+
+    def open_alerts(self) -> list[Alert | None]:
+        """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
+        cleared = self.cleared_alerts()
         found: list[Alert | None] = []
         for path in sorted((self.notebook / "alerts").glob("AL-*.md")):
             if path.stem not in cleared:

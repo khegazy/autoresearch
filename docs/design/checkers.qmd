@@ -378,7 +378,8 @@ a trial's first move into a settled state, so a batch asks for one summary, also
 5. The `counted` move has a blocking-tag test: `capability_rejected` (package F) and, from Phase 3, the professor's tags (`refinement_reversed`,
    `alert_hold`, `built_on_rejected`; `Submission.tags`, D-2xx), which also move a `counted` trial back to `reviewed` (`held_by` names the tag). A
    lifted tag sends the trial through the same checks as any `reviewed` trial (coverage, `capability_rejected`). `under_review` is the
-   investigator's own move (package G).
+   investigator's own move (package G). A tag that cannot be derived fails closed: an unreadable alert holds every finished trial, and a damaged rejection or
+   candidate record keeps every trial that is not counted yet where it is (`underived`) until it is mended.
 6. `submit_checker_trial` gained the `branch_tip` argument, because the specification says a reviewer may run at a commit of its branch
    and gives no way to name it; the lab names the branch, the reviewer never names a ref.
 7. The test template runs `unittest`, not `pytest`: the trial image has no test framework and the lock file is not changed here.

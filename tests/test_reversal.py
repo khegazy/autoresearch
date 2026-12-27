@@ -229,12 +229,106 @@ def test_a_lifted_tag_does_not_count_a_trial_that_a_rejected_capability_blocks(
     assert lab.sub.state(t) == "reviewed"
 
 
-def test_an_unreadable_report_stops_only_its_own_tag(tmp_path):
+def held_then_cleared(lab, student_trial="a2"):
+    """Tag one trial with the professor's hold, count (it goes back to ``reviewed``), then let the professor clear the alert."""
+    t = lab.t[student_trial]
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=utc_now(), scope={"data": ["/nowhere"]}, reason="a bug", main_commit="a" * 40))  # fmt: skip  # matches no trial: only the stored list is held
+    append_decision(lab.decisions, kind="alert_hold", by="professor", target="AL-0001", value={"trials": [t]}, reason="suspect")  # fmt: skip
+    lab.checkers.count()
+    assert lab.sub.state(t) == "reviewed"
+    append_decision(lab.decisions, kind="alert_cleared", by="professor", target="AL-0001", reason="false alarm")  # fmt: skip
+    return t
+
+
+def test_a_record_that_cannot_be_read_keeps_its_trials_held_and_the_others_tagged(
+    tmp_path,
+):
     lab = world(tmp_path)
-    append_decision(lab.decisions, kind="mark", by="professor", target="RP-404", value="rejected_by_professor", reason="x", record_sha256="0" * 64)  # a mark on a report that does not exist  # fmt: skip
+    covered(lab)
+    held = held_then_cleared(lab)
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-404", value="rejected_by_professor", reason="x", record_sha256="0" * 64)  # a mark on a report that cannot be read  # fmt: skip
     append_decision(lab.decisions, kind="refinement_reversal", by="professor", target="A-003", value={"node_hours_milli": 1, "trials": 1}, reason="x")  # fmt: skip
     lab.checkers.count()
-    assert states(lab)["a3"] == "reviewed" and states(lab)["a1"] == "counted"
+    assert "underived" in lab.sub.tags()
+    assert (
+        lab.sub.state(held) == "reviewed"
+    )  # its hold is lifted, but a rejection's descendants are unknown: nothing is promoted
+    assert (
+        states(lab)["a3"] == "reviewed" and states(lab)["a1"] == "counted"
+    )  # the readable tag still applies, and what counted stays
+
+
+def test_an_unreadable_candidate_file_makes_the_result_underived_until_it_is_mended(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    covered(lab)
+    held = held_then_cleared(lab)
+    reject_result(lab)
+    bad = lab.tools.candidate_dir / "P-001" / "C-P-001-09.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{not json")
+    lab.checkers.count()
+    assert "underived" in lab.sub.tags() and lab.sub.state(held) == "reviewed"
+    bad.unlink()  # mended: the failed result was not kept, so the next call derives it again
+    assert "underived" not in lab.sub.tags()
+    lab.checkers.count()
+    assert lab.sub.state(held) == "counted"
+
+
+def test_an_unreadable_alert_holds_every_finished_trial(tmp_path):
+    lab = world(tmp_path)
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=utc_now(), scope={"paths": ["model.py"]}, reason="a bug", main_commit="a" * 40))  # fmt: skip
+    append_decision(lab.decisions, kind="alert_hold", by="professor", target="AL-0001", value={"trials": [lab.t["a1"]]}, reason="suspect")  # fmt: skip
+    (lab.notebook / "alerts" / "AL-0001.md").write_text("---\nnot: [valid\n---\n")
+    lab.checkers.count()
+    assert set(states(lab).values()) == {
+        "reviewed"
+    }  # as ``open_alerts`` holds every new trial for an alert it cannot read
+
+
+def test_a_human_may_clear_what_only_the_postdoc_cleared_and_needs_you_keeps_it_until_then(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=utc_now(), scope={"paths": ["model.py"]}, reason="a bug", main_commit="a" * 40))  # fmt: skip
+    write_record(lab.notebook, Alert(id="AL-0002", originator="postdoc", created_at=utc_now(), scope={"paths": ["model.py"]}, reason="another", main_commit="a" * 40))  # fmt: skip
+    postdoc, professor = make_agent("postdoc"), SimpleNamespace(lab_id="professor")
+    lab.flow.clear_alert(postdoc, ClearAlert(alert="AL-0001", reason="fine"))
+    lab.flow.clear_alert(postdoc, ClearAlert(alert="AL-0002", reason="fine"))
+    with pytest.raises(Refusal, match="already cleared"):
+        lab.flow.clear_alert(
+            postdoc, ClearAlert(alert="AL-0001", reason="again")
+        )  # a second clear by the postdoc is refused
+    append_decision(lab.decisions, kind="alert_hold", by="professor", target="AL-0001", value={"trials": [lab.t["a1"]]}, reason="x")  # fmt: skip
+    rig = Rig(lab.root / "console", "professor", lab=lab)
+    assert rig.login().status_code == 303
+    page = rig.get("/needs").text
+    assert (
+        'name="alert" value="AL-0001"' in page
+        and 'name="alert" value="AL-0002"' not in page
+    )  # the hold keeps AL-0001 on the page
+    lab.flow.clear_alert(
+        professor, ClearAlert(alert="AL-0001", reason="really fine")
+    )  # the human clear lifts the hold
+    with pytest.raises(Refusal, match="already cleared"):
+        lab.flow.clear_alert(professor, ClearAlert(alert="AL-0001", reason="again"))
+    assert 'name="alert" value="AL-0001"' not in rig.get("/needs").text
+    assert (
+        len([e for e in read_jsonl(lab.events.path) if e["event"] == "alert.cleared"])
+        == 2
+    )  # the news went out with each alert's first clear only
+
+
+def test_an_alert_the_postdoc_cleared_can_still_be_held_by_the_professor(alerted):
+    lab = alerted
+    lab.flow.clear_alert(
+        make_agent("postdoc"), ClearAlert(alert="AL-0001", reason="fine")
+    )
+    made = lab.flow.tag_work(
+        "professor", "alert_hold", "AL-0001", "the postdoc is wrong"
+    )
+    assert made["tagged"] == sorted([lab.t["same"], lab.t["same_s2"]])
 
 
 def test_a_trial_tagged_while_scored_waits_for_the_tag_and_counts_when_it_is_lifted(
