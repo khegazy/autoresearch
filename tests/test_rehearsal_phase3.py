@@ -25,7 +25,7 @@ from autoresearch.sealed import Entry, Sealed, write_sealed
 
 import agent
 from helpers import *  # noqa: F403
-from test_rehearsal import ACTIONS, KEYS
+from test_rehearsal import ACTIONS, KEYS, QUIET, Killed, fake_context
 from test_rehearsal_driver import (  # noqa: F401
     ITEMS,
     Notebook,
@@ -1294,14 +1294,60 @@ def test_the_go_file_takes_the_problem_the_scripted_postdoc_opened_and_refuses_a
 
 def test_no_scripted_phase_3_step_waits_long_while_it_changes_state():
     """``restart_serve`` (the AP window and AL in the rehearsal) ends every session in the middle of a step, and a state-changing step that began
-    is never repeated. So a post waits for its page in a read-only step before it and polls at most an hour, and a step that waits on git only reads
-    (found by the Phase 3 site rehearsal, 27 Dec 2026: the stand-in's AP approval and the planter's wait for main)."""
+    is never repeated unless it is a tool step in D-209/D-220's refusal mode (``ok`` false or a list with false), which repeats a refused call.
+    So a step that changes state never waits first (``delay_s``) and polls only in that mode; a post instead waits for its page in a read-only
+    step before it and polls at most an hour (found by the Phase 3 site rehearsal and its review, 27 Dec 2026: the stand-in's AP approval, the
+    planter's wait for main, the postdoc's ``dc-allocate``)."""
+    bad = []
     for who, scenario in rr.load_scenarios(3).items():
         steps = scenario["steps"]
         for n, step in enumerate(steps):
-            if "post" in step and "poll_s" in step:
-                assert step["deadline_s"] <= 3600 and not agent.changes_state(
-                    steps[n - 1]
-                ), (who, step["name"])
-            if "git" in step and "poll_s" in step:
-                assert not agent.changes_state(step), (who, step["name"])
+            if not agent.changes_state(step):
+                continue
+            ok = step.get("expect", {}).get("ok")
+            refusal = "tool" in step and (
+                ok is False or (isinstance(ok, list) and False in ok)
+            )
+            if "delay_s" in step:
+                bad.append((who, step["name"], "delay_s"))
+            elif "post" in step and "poll_s" in step:
+                if (
+                    n == 0
+                    or step["deadline_s"] > 3600
+                    or agent.changes_state(steps[n - 1])
+                ):
+                    bad.append((who, step["name"], "post"))
+            elif "poll_s" in step and not refusal:
+                bad.append((who, step["name"], "poll"))
+    assert bad == []
+
+
+def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_path):
+    """The postdoc's ``dc-allocate`` (b9dfc5d) is refused until the opening runs end, for up to an hour: a restart then repeats it (review of PR #135)."""
+    step = next(
+        s
+        for s in rr.load_scenarios(3)["postdoc"]["steps"]
+        if s["name"] == "dc-allocate"
+    )
+    step = agent.fill(step, {"dc_problem": "P-002"})
+    refused = {
+        "ok": False,
+        "code": "opening_runs",
+        "reason": "the opening runs of P-002 have not finished",
+    }
+    ctx, _ = fake_context(tmp_path, {**QUIET, "allocate_budget": refused})
+    with pytest.raises(Killed):
+        agent.main(ctx, [step])  # refused, then killed in the sleep (a restart)
+    ctx, _ = fake_context(tmp_path, {**QUIET, "allocate_budget": {"ok": True, "allocation": {"trials": 20}}}, kill_on_sleep=False)  # fmt: skip
+    ctx.sleep = lambda _s: (_ for _ in ()).throw(Killed)  # parked after the last step
+    with pytest.raises(Killed):
+        agent.main(ctx, [step])
+    assert not (tmp_path / "home" / "FAILED").exists(), (
+        tmp_path / "home" / "FAILED"
+    ).read_text()
+    assert (
+        json.loads((tmp_path / "home" / agent.STEPS).read_text().splitlines()[-1])[
+            "state"
+        ]
+        == "done"
+    )

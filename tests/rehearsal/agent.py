@@ -82,7 +82,7 @@ FOLDER, STEPS, FAILED, USAGE_REQUEST, GO, LOG = (
 GIT_IDENTITY = ["-c", "user.name=Rehearsal Agent", "-c", "user.email=agent@lab.invalid"]
 READS = frozenset({"lab_state", "get_trial", "leaderboard", "read_rules", "wound_down"})
 GIT_READS = frozenset(
-    {"ls-remote", "rev-parse", "diff", "log", "show", "status", "fetch"}
+    {"ls-remote", "rev-parse", "diff", "log", "show", "status", "fetch", "grep"}
 )  # change no state a repeat could double (``fetch`` only moves FETCH_HEAD and remote refs): a restart repeats them
 HIDDEN_ID = re.compile(
     r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}"
