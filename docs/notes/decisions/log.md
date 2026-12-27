@@ -4190,3 +4190,21 @@ quiet moment instead.
   detail.
 - **Reverse if:** a channel is added whose check cannot run without a lab event (for example a reply-tracking
   channel), or the owner wants check pings kept in the inbox as a record.
+
+**D-231. The request allowance counts each request once, rounds are counted from the journal, and a closed request takes no extension (lead, 27 Dec 2026; Phase 3 plan, package Q).**
+- **Why.** Package Q built the allowance of D-225, the round cap of Plan L402 with the owner's assent for each
+  extension (C-45), and the request form's word limit (Plan L426). Its review found that repeated restores could lift
+  the allowance above its setting, that naming another problem escaped it, that a student's reply in an
+  `over_allowance` request still woke the postdoc, that an extension could be applied to a closed request, and that a
+  failed post left an approval no retry could reach.
+- **What is decided.** The allowance is the setting less the requests marked `unwarranted` and not restored, so a
+  request counts once and the allowance never exceeds the setting; a second restore of one request is refused, and the
+  restore is written after the reply's post. The postdoc restores, through `reply_request` (the spec's decision-kind
+  row named the console; the postdoc marks requests, so it restores them). A student files only on a problem it works
+  on. `request.opened` is always journaled, with no address while the request is over the allowance, so the count does
+  not depend on an event that may be missing. A round is a student's message and the postdoc's reply, counted from the
+  journal. A `round_extension` approval applies only to a request still open and unchanged; otherwise it is `stale`.
+  A rejected or stale extension closes the request `unresolved`, telling the student once. A retry after a failed post
+  reuses the open extension instead of being refused as a duplicate.
+- **Reverse if:** Phase 3 runs show the postdoc restoring units through the console rather than by reply, or students
+  needing to file on a problem they do not work on (for example an `overlap` request about another student's problem).

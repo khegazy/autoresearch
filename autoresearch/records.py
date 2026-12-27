@@ -734,7 +734,9 @@ class Request(Record):
     )  # what the discussion settled; the postdoc writes it (``FlowTools.reply_request``)
     student: Agent = own("L")
     judged: bool = own("L")
-    status: Literal["open", "held", "answered", "closed"] = own("L", "open")
+    status: Literal["open", "held", "over_allowance", "answered", "closed"] = own(
+        "L", "open"
+    )  # ``over_allowance`` (phase 3, D-225): a judged request filed at zero allowance; ``held`` is only the postdoc's hold of a student (D-109)
     round_cap: int = own("L", ge=0)
     extensions: list[Amendment] = own("L", [])
     unresolved: bool = own("L", False)
@@ -1769,6 +1771,7 @@ _CHANGE_KEYS = {
     ("large_compute", "approach"): {"trials", "reserved_milli"},
     ("large_compute", "agent"): {"problem", "node_hours_milli", "trials"},
     ("beyond_ceiling", "problem"): {"node_hours_milli", "trials", "days"},
+    ("round_extension", "any"): {"added_rounds"},
     ("evaluation_change", "any"): {"proposal"},
     ("criteria_change", "any"): {"proposal"},
     ("ranking_change", "any"): {"proposal"},
@@ -1794,7 +1797,7 @@ class Subject(Strict):
 
     type: Literal[
         "large_compute", "beyond_ceiling", "direction_change", "evaluation_change",
-        "criteria_change", "ranking_change", "hidden_patch_run",
+        "criteria_change", "ranking_change", "hidden_patch_run", "round_extension",
     ]  # fmt: skip
     target: Annotated[
         str, StringConstraints(pattern=rf"^(?:[A-Z]+-[0-9]+|{AGENT_RE})$")
