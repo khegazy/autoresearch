@@ -2889,6 +2889,68 @@ def test_the_f3b_item_is_a_valid_step_list_for_the_planter_after_r2_and_before_x
     rr.check_review_chain(scenario)
 
 
+# ------------------------------------------------------------------ T1 to T3 (D-220)
+
+T_ITEMS = json.loads((Path(__file__).parent / "rehearsal" / "t_items.json").read_text())
+
+
+def planter_with_items(f6: bool) -> dict:
+    """The public planter (with or without its F6 steps, as ``planter_scenario``) with the F3b item after R2 and T1 to T3 after X1: the order of the acceptance run's scenario."""
+    scenario = (
+        rr.load_scenarios(2)[rr.PLANTER]
+        if f6
+        else rr.planter_scenario(types.SimpleNamespace(private_scenarios=None, phase=2))
+    )
+    steps = scenario["steps"]
+    for after, items in (("R2-done", F3B_ITEM), ("X1-done", [s for t in T_ITEMS.values() for s in t])):  # fmt: skip
+        at = next(n for n, s in enumerate(steps) if s["name"] == after) + 1
+        steps = [*steps[:at], *items, *steps[at:]]
+    return {**scenario, "steps": steps}
+
+
+@pytest.mark.parametrize("f6", [True, False])
+def test_the_t_items_are_valid_step_lists_for_the_planter_after_x1_and_before_f6(f6):
+    """The lists the private planter's scenario copies: well-formed steps, each ``${...}`` saved before it is used, every tool argument accepted by the tool's own input model, the variables the T rows read saved, and the chain check of the driver."""
+    from autoresearch.flow_tools import (
+        AnswerPreflight,
+        PostCheckpoint,
+        PostIntent,
+        SubmitReport,
+        WriteApproachNote,
+    )
+    from autoresearch.submission import SubmitTrial
+    from autoresearch.trial_tools import GetTrial, NominateCandidate
+
+    import agent
+    from test_rehearsal import ACTIONS, KEYS
+
+    scenario = planter_with_items(f6)
+    steps = scenario["steps"]
+    names = [s["name"] for s in steps]
+    assert len(set(names)) == len(names)
+    assert rr.scenario_items(scenario) == ["start", "F1", "F5", "F3", "F5b", "R1", "R2", "F3b", "X1", "T1", "T2", "T3", *(["F6"] if f6 else []), "F4"]  # fmt: skip
+    models = {"post_intent": PostIntent, "answer_preflight": AnswerPreflight, "write_approach_note": WriteApproachNote, "submit_trial": SubmitTrial, "get_trial": GetTrial, "post_checkpoint": PostCheckpoint, "submit_report": SubmitReport, "nominate_candidate": NominateCandidate}  # fmt: skip
+    rr.check_slots(scenario)  # each ${variable} is saved by an earlier step
+    scope = {"problem": "P-001", "approach": "A-000001", "item": "T-000002", **{f"t{n}_{k}": v for n in (1, 2, 3) for k, v in (("intent", "IN-0001"), ("approach", f"A-00000{n + 1}"), ("ids", ["T-000002"]), ("commit", "e" * 40))}}  # fmt: skip
+    mine = {s["name"] for t in T_ITEMS.values() for s in t}
+    saved = set()
+    for step in steps:
+        assert set(step) <= KEYS and len(ACTIONS & set(step)) <= 1, step["name"]
+        if step["name"] in mine and step.get("tool") in models:
+            models[step["tool"]].model_validate(agent.fill(step["args"], scope))
+        saved |= set(step.get("save", {}))
+    assert all(keys <= saved for item, (_, keys) in rr.ROW_SAVES.items() if item.startswith("T"))  # fmt: skip
+    rr.check_review_chain(scenario)
+
+
+def test_the_t3_commit_must_be_on_a_branch_of_its_own():
+    """T3's review fails by design (D-200): on the planter's own branch it would be the recheck of F6's, so F6's commit builds on it and the check says so."""
+    scenario = planter_with_items(True)
+    scenario["steps"] = [s for s in scenario["steps"] if s["name"] not in ("T3-branch", "T3-back")]  # fmt: skip
+    with pytest.raises(rr.StageError, match=r"F6's commit builds on T3's"):
+        rr.check_review_chain(scenario)
+
+
 # ------------------------------------------------------------------ the baseline, the gaps, the crashes
 
 
@@ -3276,9 +3338,68 @@ def test_live_prepare_names_an_f3b_item_whose_scenario_saves_neither_f3b_ids_nor
     with pytest.raises(SystemExit, match=r"1 gap"):
         live.main("live-prepare")
     assert (
-        "has an F3b item, but no step saves f3b_ids or f3b_report"
+        "has the F3b item, but no step saves f3b_ids or f3b_report"
         in capsys.readouterr().out
     )
+
+
+def add_t_items(live, seeds, saves=True):
+    """Add the T1 to T3 items (D-220) to the live fixture's planter scenario: each has its note (at the made-up lab's maximum of 20000 steps), its submit step of ``seeds`` and, if ``saves``, a step that saves the variables its row reads."""
+    scenario = json.loads((live.planter / "planter.json").read_text())
+    for item in ("T1", "T2", "T3"):
+        low = item.lower()
+        keys = dict(rr.ROW_SAVES)[item][1] if saves else set()
+        scenario["steps"] += [
+            {"name": f"go-{item}"},
+            {
+                "name": f"{item}-approach",
+                "tool": "write_approach_note",
+                "args": {"trial_steps": 20000},
+                "save": {f"{low}_approach": "approach"},
+            },
+            {
+                "name": f"{item}-submit",
+                "args": {
+                    "template": "poisson",
+                    "seeds": seeds,
+                    "approach": f"${{{low}_approach}}",
+                },
+            },
+            {"name": f"{item}-saves", "save": dict.fromkeys(sorted(keys), "x")},
+            {"name": f"{item}-done"},
+        ]
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+
+
+@pytest.mark.parametrize("item", ["T1", "T2", "T3"])
+def test_live_prepare_prices_the_t_trials_and_refuses_one_that_would_wait_for_an_approval(
+    live, capsys, item
+):
+    """D-220: the trials of T1 to T3 must not be held, as F3b's. One trial of 20000 steps reserves 0.029 node-hours here and ``per_batch`` is 0.1: two seeds pass, eight (0.232) are held, and the message names the item."""
+    add_t_items(live, [1, 2])
+    live.main("live-prepare")
+    capsys.readouterr()
+    scenario = json.loads((live.planter / "planter.json").read_text())
+    next(s for s in scenario["steps"] if s["name"] == f"{item}-submit")["args"]["seeds"] = list(range(1, 9))  # fmt: skip
+    (live.planter / "planter.json").write_text(json.dumps(scenario))
+    commit_all(live.folder)
+    with pytest.raises(SystemExit, match=r"1 gap"):
+        live.main("live-prepare", "--force")
+    assert f"the {item} trial of 20000 steps reserves 0.232 node-hours: it would wait for an approval" in capsys.readouterr().out  # fmt: skip
+
+
+def test_live_prepare_names_a_t_item_whose_scenario_saves_nothing_its_row_reads(
+    live, capsys
+):
+    add_t_items(live, [1], saves=False)
+    with pytest.raises(SystemExit, match=r"3 gap"):
+        live.main("live-prepare")
+    out = capsys.readouterr().out
+    assert (
+        "has the T1 item, but no step saves t1_candidate, which the T1 row reads" in out
+    )
+    assert "has the T3 item, but no step saves t3_commit or t3_report, which the T3 row reads" in out  # fmt: skip
 
 
 def test_live_prepare_names_an_item_without_its_done_step_by_id_only(live, capsys):

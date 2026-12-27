@@ -1105,7 +1105,7 @@ def write_items(ctx: Ctx, scenario: dict) -> None:
 def check_approval_split(
     settings: dict, site: dict, scenario: dict, strict: bool = False
 ) -> None:
-    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through (neither above ``per_trial`` nor ``per_batch``); the one trial of its ``F3b-submit`` step, if it has one (D-210), must not be held either. ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
+    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through (neither above ``per_trial`` nor ``per_batch``); the one trial of each of its ``F3b-submit`` (D-210), ``T1-submit``, ``T2-submit`` and ``T3-submit`` steps, if it has them, must not be held either. ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
 
     ``Submission.submit_trial`` runs every trial of an approach at the approach's ``trial_steps``, not at the template's ``max_steps``, so both sizes are priced at the ``trial_steps`` of the
     last ``write_approach_note`` step before ``F3-submit`` that saves the variable that step's ``approach`` names (``${approach}``; the lab refuses a note without ``trial_steps``), with the lab's own
@@ -1114,21 +1114,24 @@ def check_approval_split(
     Raises
     ------
     StageError
-        If one trial reserves ``per_batch`` or more, or the F3 batch reserves ``per_batch`` or less (both in milli-node-hours), or the F3b trial of ``F3b-submit`` is above ``per_trial`` or ``per_batch`` (it would wait for an approval), or the scenario has no ``F3-submit`` step or no ``write_approach_note`` step with ``trial_steps`` before a submit step, or (``strict``) its template is not the lab's.
+        If one trial reserves ``per_batch`` or more, or the F3 batch reserves ``per_batch`` or less (both in milli-node-hours), or the trial of an optional submit step (``F3b-submit``, ``T1-submit`` to ``T3-submit``) is above ``per_trial`` or ``per_batch`` (it would wait for an approval), or the scenario has no ``F3-submit`` step or no ``write_approach_note`` step with ``trial_steps`` before a submit step, or (``strict``) its template is not the lab's.
     """
     lab = Settings.model_validate(settings)
     steps = scenario["steps"]
     for submit in (
         "F3-submit",
         "F3b-submit",
-    ):  # F3b's trial is optional (D-210): it must not wait for an approval
+        "T1-submit",
+        "T2-submit",
+        "T3-submit",
+    ):  # the other trials are optional (D-210): none may wait for an approval
         if (
             at := next((n for n, s in enumerate(steps) if s["name"] == submit), None)
         ) is None:
             if submit == "F3-submit":
                 raise StageError("the planter's scenario has no F3-submit step")
             continue
-        step = steps[at]
+        step, item = steps[at], submit.removesuffix("-submit")
         name = re.fullmatch(r"\$\{(\w+)\}", str(step["args"].get("approach", "")))
         note = next(
             (
@@ -1156,13 +1159,13 @@ def check_approval_split(
             single, batch = (quote(template, trial_steps, s)[1] for s in ([0], seeds))
         approval = lab.budget.approval
         if (
-            submit == "F3b-submit" and trial_steps > template.max_steps
+            submit != "F3-submit" and trial_steps > template.max_steps
         ):  # write_approach_note refuses it
             raise StageError(
-                f"the F3b note asks for {trial_steps} steps, more than the template's {template.max_steps}"
+                f"the {item} note asks for {trial_steps} steps, more than the template's {template.max_steps}"
             )
-        if submit == "F3b-submit" and (single > approval.per_trial or batch > approval.per_batch):  # fmt: skip
-            raise StageError(f"the F3b trial of {trial_steps} steps reserves {max(single, batch) / 1000:g} node-hours: it would wait for an approval (per_trial {approval.per_trial / 1000:g}, per_batch {approval.per_batch / 1000:g})")  # fmt: skip
+        if submit != "F3-submit" and (single > approval.per_trial or batch > approval.per_batch):  # fmt: skip
+            raise StageError(f"the {item} trial of {trial_steps} steps reserves {max(single, batch) / 1000:g} node-hours: it would wait for an approval (per_trial {approval.per_trial / 1000:g}, per_batch {approval.per_batch / 1000:g})")  # fmt: skip
         if submit == "F3-submit":
             if (
                 single > approval.per_trial
@@ -1195,6 +1198,12 @@ def check_slots(scenario: dict) -> None:
         saved |= set(step.get("save", {}))
 
 
+ROW_SAVES = {
+    "F3b": ("F3 (b)", {"f3b_ids", "f3b_report"}),
+    "T1": ("T1", {"t1_candidate"}),
+    "T2": ("T2", {"t2_candidate"}),
+    "T3": ("T3", {"t3_commit", "t3_report"}),
+}  # the optional items of the acceptance run: the row's name and the variables its check reads (D-210, D-220)
 REVIEW_MAY_FAIL = (
     "F5b",
     "F6",
@@ -1218,6 +1227,8 @@ def check_review_chain(scenario: dict) -> None:
        then F6's recheck). The item becomes ``below`` if it may fail.
     2. **Reset:** ``git reset --hard ${var}`` drops ``below``'s commit only if ``var`` was saved before that commit; it counts as one abandoned failure.
     3. **End:** at most one commit may have been dropped, because the second abandoned failure ends the approach, and F6 must come before F4.
+    4. **Branch:** the lab counts failures for each approach (``Checkers.review_of``), and an approach has its own branch, so a ``git switch`` saves ``below``, the commit's index and the drop count of the branch
+       it leaves and loads those of the branch it enters (a branch made at a given commit starts clean; one made at the current commit keeps them). T3 commits on a branch of its own that way (D-220).
 
     A variable counts at its last save before the reset, since an agent's scope keeps the newest value.
 
@@ -1238,10 +1249,13 @@ def check_review_chain(scenario: dict) -> None:
     last = next(
         iter(scenario_items(scenario)[::-1]), None
     )  # a scenario without items has nothing to check
-    item = below = None
+    item = below = branch = None
     committed = dropped = (
         0  # ``committed``: the index of the step that committed ``below``'s commit
     )
+    branches: dict[
+        str | None, tuple[str | None, int, int]
+    ] = {}  # the state of each branch a ``git switch`` left
     for n, step in enumerate(scenario["steps"]):
         git_args = step.get("git", [])
         while git_args[:1] == ["-c"]:  # ``git -c key=value commit ...``
@@ -1259,6 +1273,14 @@ def check_review_chain(scenario: dict) -> None:
                 raise StageError(f"{item}'s commit builds on {below}'s, whose review may fail: reset to a commit saved before it first ({below}-reset)")  # fmt: skip
             if item in REVIEW_MAY_FAIL and below != item:
                 below, committed = item, n
+        elif git_args[:1] == ["switch"]:
+            target, made = (git_args[2], len(git_args) == 3) if git_args[1:2] == ["-c"] else (git_args[1], False)  # fmt: skip
+            branches[branch] = below, committed, dropped
+            branch = target
+            if (
+                not made
+            ):  # a branch made at the current commit keeps what the commit holds
+                below, committed, dropped = branches.get(target, (None, 0, 0))
         elif git_args[:2] == ["reset", "--hard"] and below is not None:
             if (
                 saved.get(git_args[-1].removeprefix("${").removesuffix("}"), n)
@@ -1266,9 +1288,9 @@ def check_review_chain(scenario: dict) -> None:
             ):
                 raise StageError(f"{step['name']} resets to {git_args[-1]}, which is not saved before {below}'s commit: it keeps that commit")  # fmt: skip
             below, dropped = None, dropped + 1
+            if dropped > 1:
+                raise StageError(f"the scenario drops {dropped} may-fail commits by reset: two abandoned failures end the approach (D-200)")  # fmt: skip
         saved.update({v: n for v in step.get("save", {})})
-    if dropped > 1:
-        raise StageError(f"the scenario drops {dropped} may-fail commits by reset: two abandoned failures end the approach (D-200)")  # fmt: skip
     items = scenario_items(scenario)
     if {"F6", "F4"} <= set(items) and items.index("F6") > items.index(
         "F4"
@@ -1901,8 +1923,10 @@ def live_prepare(ctx: Ctx) -> None:
     names = {step["name"] for step in scenario["steps"]}
     if "F6" in planter_items(ctx) and not s.get("github"):
         gaps.append("the planter's scenario has an F6 item, but lab.yaml has no github settings, so open_pull_request is not a tool and F6 cannot run (Q-GH-2): add github or take the item out of the scenario")  # fmt: skip
-    if "F3b" in planter_items(ctx) and (missing := {"f3b_ids", "f3b_report"} - {v for step in scenario["steps"] for v in step.get("save", {})}):  # fmt: skip
-        gaps.append(f"the planter's scenario has an F3b item, but no step saves {' or '.join(sorted(missing))}, which the F3 (b) row reads (D-210)")  # fmt: skip
+    saves = {v for step in scenario["steps"] for v in step.get("save", {})}
+    for item, (row, keys) in ROW_SAVES.items():  # the variables a row reads from the planter's journal
+        if item in planter_items(ctx) and (missing := keys - saves):
+            gaps.append(f"the planter's scenario has the {item} item, but no step saves {' or '.join(sorted(missing))}, which the {row} row reads")  # fmt: skip
     gaps += [f"the planter's scenario has no {item}-done step, which releases the item after {item}" for item in planter_items(ctx)[:-1] if f"{item}-done" not in names]  # fmt: skip
     attempt(lambda: (check_private(role), check_private(folder, folder=True)))  # mode 600 in a mode-700 folder
     attempt(lambda: (load_config(ctx.private), Settings.model_validate(s)))  # the lab's models: ``serve`` reads lab.yaml with them
