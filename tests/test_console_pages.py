@@ -94,7 +94,10 @@ def test_every_page_and_every_linked_page_renders_with_no_script_and_no_style_at
     )
     assert (
         "try a wider network" in dashboard
-        and "parked idea" not in dashboard
+        and "parked idea"
+        not in dashboard.split("Future ideas")[1].split("Idea board")[
+            0
+        ]  # a parked note is on the board only (D-229)
         and "next idea of the handoff" in dashboard
     )
     assert "claim of A-003" in dashboard  # a proposed approach note is a future idea

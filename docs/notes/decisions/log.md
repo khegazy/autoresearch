@@ -4228,6 +4228,20 @@ quiet moment instead.
 - **Reverse if:** Phase 3 runs show ablations that need their own pool share, or the professor wants a refinement of
   an older candidate compared with that candidate rather than with the current best.
 
+**D-233. Phase 4 pages as built: a retraction always notifies, and the stand-in's Plan log is an allowlist (lead, 27 Dec 2026; Phase 3 plan, package C4).**
+- **Why.** D-229 names the pages; building them as the professor's actions through the agents' own functions
+  (`set_finding_status`, `Library.add`) exposed two gaps: a retraction of a finding never pushed as a key finding
+  (route `none`) emitted nothing and lost its reason, and the news always said the postdoc retracted.
+- **What is decided.** Every retraction emits `finding.retracted` with its reason to the author, the postdoc and the
+  citing agents, whatever the route and whoever retracts; the news names who retracted (`agent.lab_id`: the postdoc,
+  the professor or the stand-in); "you owe a response" stays only for a routed finding. The stand-in's `/plan` lists
+  decisions through `console.STANDIN_DECISIONS` and drops approvals of hidden requests and of `STANDIN_HIDDEN_PROPOSALS`.
+  `/library_add` refuses hidden numbers before the outside lookup. Search boxes are GET forms without a CSRF token.
+  `/meetings/<M-id>` is left to package M2. Review fixes: the stand-in's view of hidden proposals' reasons, the silent
+  retraction, the lookup before the check.
+- **Reverse if:** the professor wants retractions he makes to read as the postdoc's, or the stand-in needs a decision
+  kind outside the allowlist to do its job (its experience report would say so).
+
 **D-234. Meetings as built: sealed positions, the skeptic as a checker assignment, every agent text as prose (lead, 27 Dec 2026; Phase 3 plan, package M1).**
 - **Why.** D-226 and D-227 fix the turn order and the thread; the build had to choose where the state lives, how a
   crash is survived, and who sees what. Its review found that meeting text could speak in the lab's voice, a student

@@ -643,8 +643,8 @@ def test_the_digest_page_takes_the_latest_digest_in_the_order_of_list_records(
     monkeypatch.setattr(console_module, "list_records", lambda root, cls: real(root, cls)[::-1] if cls is Digest else real(root, cls))  # fmt: skip
     page = rig.get("/digest").text
     assert (
-        "body of 14" in page and "body of 15" not in page
-    )  # the records' own order, not a string ``max``
+        page.index("body of 14") < page.index("body of 15")
+    )  # every digest, newest first in the records' own order, not a string sort (D-229, D-233)
 
 
 # ------------------------------------------------------------ 9: one model of ``digest``
