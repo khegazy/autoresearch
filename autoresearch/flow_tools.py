@@ -1294,8 +1294,8 @@ class FlowTools:
         Also emits the journal event ``request.opened`` addressed to the postdoc, whose summary names only the reason and the
         requester (it is what wakes an idle postdoc, D-078). Every approach note, report and ``request_postdoc`` comes through here.
 
-        ``status`` is ``over_allowance`` for a judged request at zero allowance (:meth:`request_postdoc`, D-225); the postdoc is not woken for it, it sees
-        the request in ``lab_state`` at its next turn.
+        ``status`` is ``over_allowance`` for a judged request at zero allowance (:meth:`request_postdoc`, D-225); the event is then journaled with
+        no address (it still counts as the request's first round), so the postdoc is not woken and sees the request in ``lab_state`` at its next turn.
 
         Raises
         ------
@@ -1329,8 +1329,7 @@ class FlowTools:
         )
         self._threads = None if self._threads is None else self._threads | {thread}
         # The postdoc's wake-up: a message in a thread is no journal event, so an idle postdoc would never hear of it (D-078).
-        if status != "over_allowance":
-            emit(self.sub.events, "request.opened", record.id, f"{reason} request from {agent.lab_id}", data={"agent": "postdoc", "reason": reason})  # fmt: skip
+        emit(self.sub.events, "request.opened", record.id, f"{reason} request from {agent.lab_id}", data={**({} if status == "over_allowance" else {"agent": "postdoc"}), "reason": reason})  # fmt: skip
         return record
 
     def rewrite(
@@ -1635,8 +1634,9 @@ class FlowTools:
 
         From phase 3 the form (``text`` and the words of ``fields``) is at most ``communication.request_max_words`` (``too_long``), and a
         judged request filed at zero allowance is not refused but stored ``over_allowance`` (Plan L429, D-225). The allowance of a student on a
-        problem is ``allowances.unwarranted_requests`` less its requests there that the postdoc marked ``unwarranted``, plus the units ``restore_allowance`` gave back;
-        ``allowance_left`` is what is left before this request.
+        problem is ``allowances.unwarranted_requests`` less its requests there that the postdoc marked ``unwarranted`` and did not restore (each request
+        counts once, whatever the order of mark and restore); ``allowance_left`` is what is left before this request. The problem must be one the student
+        works on (:meth:`~autoresearch.lab_view.LabView.problems_of`) from phase 3, or the allowance of the problem it works on would be escaped by naming another.
         """
         if a.reason not in REQUEST_FIELDS:
             raise Refusal("invalid", f"the reason {a.reason!r} is not one a student gives here (write_approach_note and submit_report ask for the approach and the verdict)")  # fmt: skip
@@ -1673,17 +1673,16 @@ class FlowTools:
             )
         left = None
         if sub.lab.lab.phase >= 3:
+            if agent.role == "student" and a.problem not in {p.id for p in self.view.problems_of(agent.lab_id)}:  # fmt: skip
+                raise Refusal("invalid", f"{a.problem} is not a problem you work on")
             if (n := len(a.text.split()) + sum(len(str(v).split()) for v in leaves(a.fields))) > (cap := sub.lab.communication.request_max_words):  # fmt: skip
                 raise Refusal("too_long", f"a request form is at most {cap} words, its text and fields together; yours has {n}")  # fmt: skip
             if (
                 a.reason in JUDGED
             ):  # D-225: the allowance less the postdoc's unwarranted marks plus the units it restored (the key findings' pattern, :meth:`post_finding`, counted on marks alone)
                 mine = {r.id: r for r in list_records(sub.notebook, Request) if (r.student, r.problem) == (agent.lab_id, a.problem)}  # fmt: skip
-                restored = sum(
-                    d.kind == "allowance_restore" and d.target in mine
-                    for d in read_decisions(sub.decisions.path)
-                )
-                left = sub.lab.allowances.unwarranted_requests + restored - sum(r.mark == "unwarranted" for r in mine.values())  # fmt: skip
+                restored = {d.target for d in read_decisions(sub.decisions.path) if d.kind == "allowance_restore"}  # fmt: skip
+                left = sub.lab.allowances.unwarranted_requests - len({i for i, r in mine.items() if r.mark == "unwarranted"} - restored)  # fmt: skip
         record = self.open_request(agent, a.reason, a.problem, a.fields, a.links, a.text, status="over_allowance" if left is not None and left <= 0 else "open")  # fmt: skip
         return {
             "request": record.id,
@@ -1758,6 +1757,8 @@ class FlowTools:
             )
         if a.restore_allowance and (a.mark or request.mark) != "unwarranted":
             raise Refusal("invalid", f"{request.id} is not marked unwarranted, so it used no unit of the allowance")  # fmt: skip
+        if a.restore_allowance and any(d.kind == "allowance_restore" and d.target == request.id for d in read_decisions(sub.decisions.path)):  # fmt: skip
+            raise Refusal("invalid", f"the unit of the allowance that {request.id} used was restored already")  # fmt: skip
         # Rounds (spec C-45; Plan L402): a round is a student message and the postdoc's reply, counted from the journal, which holds each message the
         # lab posted in the thread (the opening one, and each reply with its text). ``capped``: the student's messages used every round the request has.
         used, capped = 0, False
@@ -1816,23 +1817,21 @@ class FlowTools:
         )  # before the post: a refused summary posts nothing
         if a.extend_reason:  # each extension needs the owner's assent (C-45): an approval request, applied by :meth:`apply_approved`; filed before the post, so a refusal posts nothing
             _, body = sub.find(Request, request.id)
-            self.ask_approval(agent, Subject(type="round_extension", target=request.id, base=record_sha256(request, body), change={"added_rounds": limits.per_request}), a.extend_reason)  # fmt: skip
-        if a.restore_allowance:
-            append_decision(
-                sub.decisions,
-                kind="allowance_restore",
-                by="postdoc",
-                target=request.id,
-                reason=a.text,
-            )
+            if request.status == "answered" or not any(r.subject.type == "round_extension" and r.subject.target == request.id and d is None for r, d in sub.approvals()):  # fmt: skip
+                self.ask_approval(agent, Subject(type="round_extension", target=request.id, base=record_sha256(request, body), change={"added_rounds": limits.per_request}), a.extend_reason)  # fmt: skip
+            # else: the request was not answered, yet an extension is open: the post failed after the filing, and this call is its retry
         self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
+        if (
+            a.restore_allowance
+        ):  # after the post, so a post that failed leaves nothing to repeat
+            append_decision(sub.decisions, kind="allowance_restore", by="postdoc", target=request.id, reason=a.text)  # fmt: skip
         self.rewrite(updated)
         # The wake-up of the other side (D-078): the postdoc's reply, of the student that asked; a student's reply, of the postdoc.
         to = request.student if agent.role == "postdoc" else "postdoc"
         # The reply's text rides in the event, so the news line carries it (``LabView.items``): on the live run of 20 Dec 2026 a
         # student never opened the thread and waited 20 minutes at its terminal for a go-ahead the postdoc had given (D-105).
         # Masked as ``mark_reasons`` is: typed text that looks like a hidden id would make the whole event hidden, and drop the news.
-        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id, "text": HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip
+        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={**({} if status == "over_allowance" else {"agent": to}), "by": agent.lab_id, "text": HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip  # an over_allowance request wakes nobody (D-225), but its replies are still counted as rounds
         return {"request": request.id, "status": status, "rounds_left": max(cap - used - (agent.role == "student"), 0) if phase3 else None}  # fmt: skip
 
     # ------------------------------------------------------------------------------ findings
@@ -3141,24 +3140,28 @@ class FlowTools:
         for (
             ar,
             decision,
-        ) in sub.approvals():  # a round extension (phase 3, C-45): the owner's assent adds the rounds, once (the extension's text is the approval's id)
-            if (
-                ar.subject.type != "round_extension"
-                or decision is None
-                or decision.value != "approve"
-            ):
+        ) in sub.approvals():  # a round extension (phase 3, C-45): the owner's assent adds the rounds, once (the extension's text is the approval's id); a refusal, or an assent that is stale, closes the request as unresolved, once
+            if ar.subject.type != "round_extension" or decision is None:
                 continue
             record, body = sub.find(Request, ar.subject.target)
-            if any(e.text == ar.id for e in record.extensions):
-                continue
-            if (
-                decision.request_sha256 != ar.sha256
-                or record_sha256(record, body) != ar.subject.base
-            ):
-                append_decision(sub.decisions, kind="approval", by="lab_manager", target=ar.id, value="stale", reason="the request or the approval changed after the owner decided", request_sha256=ar.sha256)  # fmt: skip
-                continue
-            self.rewrite(record.model_copy(update={"extensions": [*record.extensions, Amendment(at=utc_now(), text=ar.id, reason=ar.note)]}))  # fmt: skip
-            emit(sub.events, "request.replied", record.id, f"the owner approved {ar.subject.change['added_rounds']} more rounds for {record.id}", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
+            if decision.value == "approve":
+                if any(e.text == ar.id for e in record.extensions):
+                    continue
+                if (
+                    record.status == "closed"
+                    or decision.request_sha256 != ar.sha256
+                    or record_sha256(record, body) != ar.subject.base
+                ):
+                    append_decision(sub.decisions, kind="approval", by="lab_manager", target=ar.id, value="stale", reason="the request is closed, or it or the approval changed after the owner decided", request_sha256=ar.sha256)  # fmt: skip
+                else:
+                    self.rewrite(record.model_copy(update={"extensions": [*record.extensions, Amendment(at=utc_now(), text=ar.id, reason=ar.note)]}))  # fmt: skip
+                    emit(sub.events, "request.replied", record.id, f"the owner approved {ar.subject.change['added_rounds']} more rounds for {record.id}", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
+                    continue
+            if not record.unresolved:  # rejected or stale (D-225 review): the postdoc's last answer stands, and the request goes to the digest
+                self.rewrite(
+                    record.model_copy(update={"status": "closed", "unresolved": True})
+                )
+                emit(sub.events, "request.replied", record.id, f"the extension of {record.id} was not granted: the postdoc's last answer stands", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
 
     def lower_replaced_shares(self) -> None:
         """Lower each replaced student's share of a problem to what it spent, once its session has ended and none of its trials is in flight (Q-BUDGET-4 (b)).
