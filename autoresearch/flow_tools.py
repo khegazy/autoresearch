@@ -1021,9 +1021,11 @@ class FlowTools:
         return {**{k: item[k] for k in ("id", "kind", "owner", "problem", "active", "mark")}, "score": round(score, 2), "same_approach": same, "text": self.inert(item["text"])}  # fmt: skip
 
     def find_matches(self, query: dict[str, Any], me: str) -> list[dict[str, Any]]:
-        """Return the matches of ``query`` among the other agents' records, best first, at most :data:`MATCH_LIMIT`.
+        """Return the matches of ``query`` among the other agents' records, at most :data:`MATCH_LIMIT`: the active ones first, each part best first.
 
-        A record matches when :meth:`compare` scores it at least :data:`MATCH_THRESHOLD`. The_lab.api's ``GET /ideas/search`` is not asked: it can score
+        A record matches when :meth:`compare` scores it at least :data:`MATCH_THRESHOLD`. An active record (another student's live intent
+        or approach) comes before every finished one, whatever the scores: a report is scored on two short tag lists, so finished reports
+        that scored 0.67 to 0.83 filled the eight places and hid an intent of another student on the same problem that scored 0.46 (D-217). The_lab.api's ``GET /ideas/search`` is not asked: it can score
         only a record whose ``lab_api_idea_id`` is set, and nothing sets it yet; the call would hold the lab's lock for nothing (D-128).
         """
         found = []
@@ -1031,7 +1033,7 @@ class FlowTools:
             score, same = self.compare(query, other)
             if other["owner"] != me and score >= MATCH_THRESHOLD:
                 found.append(self.describe(other, score, same))
-        return sorted(found, key=lambda m: -m["score"])[:MATCH_LIMIT]
+        return sorted(found, key=lambda m: (not m["active"], -m["score"]))[:MATCH_LIMIT]
 
     @staticmethod
     def query_of(intent: Intent) -> dict[str, Any]:

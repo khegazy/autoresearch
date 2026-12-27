@@ -317,6 +317,27 @@ def test_at_most_the_match_limit_matches_are_returned_best_first(tmp_path):
     )
 
 
+def test_another_students_live_work_is_listed_before_finished_records_that_score_higher(
+    tmp_path,
+):
+    """D-217 (live test lab, 27 Dec 2026): eight reports that scored 0.67 to 0.83 filled the matches of IN-0022 and left out
+    IN-0021 (0.46), the intent another student had posted on the same problem 80 s before, so no overlap was ever raised."""
+    lab = lab2(tmp_path)
+    for n in range(1, MATCH_LIMIT + 2):
+        lab.write_report(
+            f"RP-{n:03d}", tags={"components": ["loss"], "method_families": ["pinn"]}
+        )
+        append_decision(lab.decisions, kind="mark", by="postdoc", target=f"RP-{n:03d}", value="accepted_by_postdoc", record_sha256="a" * 64, verdict="good")  # fmt: skip
+    got = intent(lab, PEER, data_used="mesh points")[
+        "matches"
+    ]  # A-001 (student1's agreed approach) differs only in data_used
+    assert len(got) == MATCH_LIMIT
+    assert (got[0]["id"], got[0]["active"]) == ("A-001", True) and got[0][
+        "score"
+    ] < min(m["score"] for m in got[1:])
+    assert {m["kind"] for m in got[1:]} == {"report"}
+
+
 def test_agent_text_in_a_match_is_shown_inert_with_hidden_ids_masked_and_placeholders_filled(
     tmp_path,
 ):
