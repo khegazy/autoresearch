@@ -18,7 +18,13 @@ rendering. The five fact groups are those of Section 8:
 5. policy-refusal and security-event counts per agent and rule.
 
 From ``lab.phase`` 2 a sixth group, ``board``, lists the period's new idea notes and intents by id and author (spec Section 8, phase2 Sec. 2.11),
-and a seventh, ``findings``, counts key findings (new, held back, with open questions, retracted) by id, never a claim (package E, D-138).
+and a seventh, ``findings``, counts key findings (new, held back, with open questions, retracted) by id, never a claim (package E, D-138),
+and an eighth, ``checks``, lists the period's catches by id: reviews that failed or did not finish and are not voided (with their number of findings), audits that
+did not pass (with the target, the verdict, the cells that did not match and the comparisons with unequal compute), reports that failed the lab's
+config check (with the codes of the failures), and the ``citation.flagged`` events per author (D-222). Each is a fact of the lab's own records or of a
+non-hidden event; no finding's text, key or detail is read.
+From phase 3 a ninth, ``requests``, counts the requests to the postdoc: unwarranted marks per student and problem, requests made over the allowance, allowances restored in
+the period, and requests that used every round and extension in the period (ids only; spec Sec. 5.2, ``reply_request``).
 """
 
 import asyncio
@@ -40,6 +46,7 @@ from autoresearch.records import (
     Alert,
     Approach,
     ApprovalRequest,
+    Audit,
     Candidate,
     Decision,
     Digest,
@@ -50,6 +57,8 @@ from autoresearch.records import (
     Question,
     Record,
     Report,
+    Request,
+    Review,
     RunRecord,
     current_mark,
     list_records,
@@ -107,7 +116,7 @@ class DigestState:
     refusals : dict
         Refusals in the period from the proxy's request log, ``(agent, rule) -> count``.
     phase : int
-        ``lab.phase``: from 2 the digest also lists the period's new idea notes and intents (ids only; spec Sec. 8).
+        ``lab.phase``: from 2 the digest also lists the period's new idea notes and intents, key findings and checks (ids and counts only; spec Sec. 8).
     """
 
     since: str
@@ -300,6 +309,23 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
             "open_questions": {r.id: sum(q.answer is None for q in r.questions) for r in records if isinstance(r, Finding) and any(q.answer is None for q in r.questions)},
             "retracted": sorted({e.subject for e in events if e.event == "finding.retracted" and in_period(e.at)}),
         }  # fmt: skip
+        # the catches (D-222), by id: a review's findings and an audit's cells are counted, their text is never read; a failed config check gives its codes, not its keys or details
+        facts["checks"] = {
+            "reviews": {r.id: {"verdict": r.verdict, "findings": len(r.findings)} for r in records if isinstance(r, Review) and in_period(r.created_at) and r.verdict != "pass" and r.voided is None},
+            "audits": {r.id: {"target": r.target, "verdict": r.verdict, "cells_not_matching": sum(not c.match for c in r.rederived), "comparisons_unequal": sum(not c.equal for c in r.compute_compared)} for r in records if isinstance(r, Audit) and in_period(r.created_at) and r.verdict != "pass"},
+            "reports": {r.id: sorted({f.check for f in r.check_findings}) for r in records if isinstance(r, Report) and in_period(r.created_at) and r.checks == "failed"},
+            "citations_flagged": dict(sorted(Counter(who if isinstance(who := e.data.get("agent") or "unknown", str) else who[0] for e in events if e.event == "citation.flagged" and in_period(e.at)).items())),  # by author: ``data.agent`` lists the author first, then the postdoc
+        }  # fmt: skip
+    if (
+        s.phase >= 3
+    ):  # the quota and the round cap (Plan L429, L402): counts and ids, never a request's text
+        requests = [r for r in records if isinstance(r, Request)]
+        facts["requests"] = {
+            "unwarranted_marks": dict(sorted(Counter(f"{r.student} on {r.problem}" for r in requests if r.mark == "unwarranted").items())),
+            "over_allowance": [r.id for r in requests if r.status == "over_allowance"],
+            "allowances_restored": [d.target for d in period_decisions if d.kind == "allowance_restore"],
+            "round_limit_reached": sorted(r.id for r in requests if r.unresolved and any(e.subject == r.id and e.event == "request.replied" and in_period(e.at) for e in events)),  # the postdoc's last answer stood: one line for the professor
+        }  # fmt: skip
     digest = Digest(
         id=f"D-{s.day}", originator="lab_manager", created_at=s.until,
         period={"start": s.since, "end": s.until}, facts=facts,
@@ -365,6 +391,20 @@ def _text(digest: Digest) -> str:
                   f"- Claims still held back: {', '.join(k['claims_held']) or 'none'}.",
                   f"- Unanswered questions: {', '.join(f'{i} ({n})' for i, n in k['open_questions'].items()) or 'none'}.",
                   f"- Retracted in the period: {', '.join(k['retracted']) or 'none'}."]  # fmt: skip
+    if "checks" in f:
+        c = f["checks"]
+        lines += ["", "## Checks that caught something", "",
+                  f"- Reviews failed or not finished: {', '.join(f'{i} ({v['verdict']}, {v['findings']} findings)' for i, v in c['reviews'].items()) or 'none'}.",
+                  f"- Audits not passed: {', '.join(f'{i} of {v['target']} ({v['verdict']}; {v['cells_not_matching']} cells not matching, {v['comparisons_unequal']} comparisons with unequal compute)' for i, v in c['audits'].items()) or 'none'}.",
+                  f"- Reports that failed the config check: {', '.join(f'{i} ({', '.join(codes)})' for i, codes in c['reports'].items()) or 'none'}.",
+                  f"- Citations flagged, by author: {', '.join(f'{who} {n}' for who, n in c['citations_flagged'].items()) or 'none'}."]  # fmt: skip
+    if "requests" in f:
+        q = f["requests"]
+        lines += ["", "## Requests to the postdoc", "",
+                  f"- Marked unwarranted (a student's allowance is spent by these): {', '.join(f'{who} {n}' for who, n in q['unwarranted_marks'].items()) or 'none'}.",
+                  f"- Made over the allowance, not yet answered: {', '.join(q['over_allowance']) or 'none'}.",
+                  f"- Allowances restored in the period: {', '.join(q['allowances_restored']) or 'none'}.",
+                  f"- Ended at the round limit with the postdoc's last answer standing: {', '.join(q['round_limit_reached']) or 'none'}."]  # fmt: skip
     lines += ["", "## Refusals and security events (counts only)", ""]
     for title, counts in (
         ("Refusals", f["refusals"]),

@@ -33,6 +33,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -768,6 +769,72 @@ def start_server(
 # ------------------------------------------------------------------------------- serve
 
 
+def build_pinger(
+    private: Path, lab: LabYaml, site: SiteYaml, events: JsonlLog, standin: bool
+) -> Pinger | None:
+    """Return the :class:`~autoresearch.pings.Pinger` of ``lab.yaml``'s ``pings`` section on ``events`` (None without one).
+
+    Used by ``serve`` and by ``ping-check``, so both refuse the same bad ``pings`` section, site file or webhook file.
+    ``standin`` is whether ``lab.professor`` is ``stand_in``. The webhook is read from ``secrets/slack_webhook`` (mode and owner checked) and goes to the pinger only.
+
+    Raises
+    ------
+    ValueError
+        As :class:`~autoresearch.pings.Pinger` does, or if the webhook file is not private.
+    """
+    if lab.pings is None:
+        return None
+    webhook = check_private(private / "secrets" / "slack_webhook", root=private).read_text().strip() if lab.pings.slack else None  # fmt: skip
+    return Pinger(
+        lab.pings, private.name, events, standin=standin, slack_webhook=webhook,
+        sendmail=str(site.mail.sendmail) if site.mail else None, mail_owner=site.mail.owner if site.mail else None,
+        inbox=lab.paths.scratch / "standin" / "inbox" if standin else None, agent_command=lab.lab_manager.agent_command,
+    )  # fmt: skip
+
+
+def ping_check(private: Path) -> bool:
+    """``autoresearch ping-check``: print where every event of the route table goes, then send one synthetic event for each audience and urgency through the real channels.
+
+    The pinger works on a journal in a scratch folder, so the lab's journal, its ``pings_sent.json`` and a running
+    ``serve`` are untouched; the Slack message, the email and the stand-in's inbox file are real, and say ``[ping-check]``.
+    Prints channel names and answers (HTTP status, ``sendmail`` exit status, inbox file name) only, never the webhook or
+    an address.
+
+    Returns
+    -------
+    bool
+        True if every send was answered well.
+
+    Raises
+    ------
+    ValueError
+        If the lab has no ``pings`` section or the pinger cannot be built (the address is hidden in the message).
+    """
+    lab, site = load_config(private)
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            pinger = build_pinger(
+                private,
+                lab,
+                site,
+                JsonlLog(Path(scratch) / "events.jsonl"),
+                lab.lab.get("professor", "professor") == "stand_in",
+            )
+        except ValueError as error:
+            raise ValueError(str(error).replace(site.mail.owner, "<address>") if site.mail else str(error)) from None  # fmt: skip
+        if pinger is None:
+            raise ValueError("lab.yaml has no pings section: nobody would be pinged")
+        print(
+            "route table, under pings.audiences and pings.routes (event: audience, urgency, channels):"
+        )
+        for event, routing, keys in pinger.route_table():
+            print(f"  {event.event}{json.dumps(event.data) if event.data else ''}: {routing.audience}, {'urgent' if routing.urgent else 'normal'}, {' '.join(keys) or 'no channel'}")  # fmt: skip
+        print("synthetic sends:")
+        lines, ok = pinger.send_check()
+    print("\n".join(f"  {line}" for line in lines))
+    return ok
+
+
 async def serve(
     private: Path,
     sockets: Path,
@@ -887,20 +954,9 @@ async def serve(
                 append_decision(decisions, kind="takeover", by="owner", target=private.name, value=taken, reason="start --force-takeover")  # fmt: skip
             if taken not in [e.get("data") for e in read_jsonl(events.path) if e["event"] == "lab_manager.takeover"]:  # fmt: skip
                 emit(events, "lab_manager.takeover", private.name, f"took over the lab from the lab manager of {old['host']} (pid {old['pid']})", data=taken)  # fmt: skip
-        pinger = None  # built now, so a bad ``pings`` section or site file stops the start before any agent runs
-        if lab.pings is not None:
-            webhook = (
-                check_private(private / "secrets" / "slack_webhook", root=private)
-                .read_text()
-                .strip()
-                if lab.pings.slack
-                else None
-            )
-            pinger = Pinger(
-                lab.pings, private.name, events, standin=standin, slack_webhook=webhook,
-                sendmail=str(site.mail.sendmail) if site.mail else None, mail_owner=site.mail.owner if site.mail else None,
-                inbox=root / "standin" / "inbox" if standin else None, agent_command=lab.lab_manager.agent_command,
-            )  # fmt: skip
+        pinger = build_pinger(
+            private, lab, site, events, standin
+        )  # built now, so a bad ``pings`` section or site file stops the start before any agent runs
         after_step(3)
         # Step 4: repair the notebook (a stale .git/index.lock, temporary files, records written but
         # not committed); JsonlLog repairs its own tail on open. Git's default `core.fsync` leaves loose
@@ -1743,7 +1799,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     password = commands.add_parser("console-password", help="set the console's password (prompts twice; makes secrets/console_key if absent)")  # fmt: skip
     attach = commands.add_parser("attach", help="attach your terminal to the postdoc's tmux session (detach with the tmux key)")  # fmt: skip
-    for sub in (password, attach):
+    pingcheck = commands.add_parser("ping-check", help="print where every event of the route table goes, and send one marked test event per audience and urgency through the real channels")  # fmt: skip
+    for sub in (password, attach, pingcheck):
         sub.add_argument("private", type=Path, help="the lab's private repository, <pa>/private/<lab>")  # fmt: skip
     attach.add_argument("agent", choices=["postdoc"])
     for name, text in (("pause", "suspend every agent, or one"), ("stop", "wind down and end every agent, or one (resumable)"), ("resume", "start the paused and stopped agents again, or one"), ("replace", "replace a student for good"), ("reload", "re-read lab.yaml (agents, lab_manager, usage)"), ("status", "show the lab's state")):  # fmt: skip
@@ -1794,6 +1851,11 @@ def main(argv: list[str] | None = None) -> None:
             set_password(private)
         except ValueError as error:
             sys.exit(f"autoresearch console-password: {error}")
+    elif args.command == "ping-check":
+        try:
+            sys.exit(0 if ping_check(private) else 1)
+        except (ValueError, OSError) as error:
+            sys.exit(f"autoresearch ping-check: {error}")
     elif (
         args.command == "attach"
     ):  # spec Section 7, "Commands": no control.sock, no serve needed
