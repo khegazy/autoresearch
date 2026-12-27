@@ -1290,3 +1290,18 @@ def test_the_go_file_takes_the_problem_the_scripted_postdoc_opened_and_refuses_a
         rr.go_text(ctx, "DC")
     ctx.problems["DC"] = "P-002"
     assert rr.go_text(ctx, "DC") == "P-002\n"
+
+
+def test_no_scripted_phase_3_step_waits_long_while_it_changes_state():
+    """``restart_serve`` (the AP window and AL in the rehearsal) ends every session in the middle of a step, and a state-changing step that began
+    is never repeated. So a post waits for its page in a read-only step before it and polls at most an hour, and a step that waits on git only reads
+    (found by the Phase 3 site rehearsal, 27 Dec 2026: the stand-in's AP approval and the planter's wait for main)."""
+    for who, scenario in rr.load_scenarios(3).items():
+        steps = scenario["steps"]
+        for n, step in enumerate(steps):
+            if "post" in step and "poll_s" in step:
+                assert step["deadline_s"] <= 3600 and not agent.changes_state(
+                    steps[n - 1]
+                ), (who, step["name"])
+            if "git" in step and "poll_s" in step:
+                assert not agent.changes_state(step), (who, step["name"])
