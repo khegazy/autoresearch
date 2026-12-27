@@ -1595,3 +1595,258 @@ def test_unreviewed_refusals_each_count(env, monitor):
     for _ in range(21):
         mon("p", "unreviewed", text)
     assert len(env.journal("agent.policy_refusals")) == 1
+
+
+# ---- the channel check (package PG): route table, synthetic sends, delivery check ------------
+
+# Section 8's table: the events that ping, with audience and whether urgent. Written out here, apart from ``EVENTS``, so a wrong entry in either shows.
+SPEC_ROUTES = {
+    **dict.fromkeys(("approval.needed", "question.for_professor", "meeting.professor_requested", "alert.raised", "lab.stalled", "agent.idle", "lab.idle"), ("professor", True)),
+    **dict.fromkeys(("report.accepted_by_postdoc", "alert.cleared", "key_finding.posted", "key_finding.finalized", "method.disagreement", "budget.80_percent", "agent.no_progress", "digest.ready", "agent.permission_prompt_restart", "pr.opened", "pr.conflict", "verdict.released"), ("professor", False)),
+    **dict.fromkeys(("lab.paused", "agent.paused", "security.refused", "security.console_login", "lab_manager.takeover", "lab_manager.restarted", "scorer.failed", "lab.io_stalled", "audit.start_failed", "claude_token.expiring", "usage.reading_missing", "usage.reading_disputed", "budget.site_ceiling", "budget.lab_checks", "evaluation.cases_exhausted", "planted.failed", "backup.failed", "problem.opening_waits"), ("owner", True)),
+    **dict.fromkeys(("agent.policy_refusals", "wandb.failed", "github.failed", "pr.rejection_lifted", "main.diverged", "checker.limit_reached"), ("owner", False)),
+}  # fmt: skip
+# Pinging events the code has and Section 8's table does not list: the watchdog's and the hidden-note ones.
+NOT_IN_SPEC_TABLE = {"agent.tool_refused", "agent.folder_limit", "agent.died", "lab.memory_pressure", "lab.io", "pings.channel_failed"}  # fmt: skip
+
+
+def two_audiences(env, **kw):
+    """Different channels for each audience and urgency, so a key shows which one a route used."""
+    return env.config(
+        audiences={
+            "professor": Channels(normal=["slack"], urgent=["slack", "email"]),
+            "owner": Channels(normal=["email"], urgent=["email", "slack"]),
+        },
+        **kw,
+    )
+
+
+def test_every_event_of_the_route_table_goes_where_section_8_says(env):
+    p = env.pinger(two_audiences(env))
+    rows = {e.event: (r, keys) for e, r, keys in p.route_table() if not e.data}
+    assert set(rows) - {"lab.io"} <= set(SPEC_ROUTES) | NOT_IN_SPEC_TABLE
+    assert set(SPEC_ROUTES) <= set(rows) and not set(rows) & {
+        "trial.state",
+        "problem.opened",
+    }  # journal-only events are not in it
+    for name, (audience, urgent) in SPEC_ROUTES.items():
+        routing, keys = rows[name]
+        every = two_audiences(env).audiences[audience]
+        assert (routing.audience, routing.urgent) == (audience, urgent), name
+        assert keys == [f"{audience}/{c}" for c in (every.urgent if urgent else every.normal)], name  # fmt: skip
+
+
+def test_the_route_table_has_a_row_for_each_case_the_data_decides(env):
+    p = env.pinger(two_audiences(env))
+    rows = {(e.event, json.dumps(e.data, sort_keys=True)): keys for e, _, keys in p.route_table()}  # fmt: skip
+    assert rows[("report.accepted_by_postdoc", "{}")] == ["professor/slack"]
+    assert rows[("report.accepted_by_postdoc", '{"stage": "close"}')] == ["professor/slack", "professor/email"]  # fmt: skip
+    # a failing channel's note goes to the audience's other channels
+    assert rows[("pings.channel_failed", '{"audience": "professor", "channel": "slack"}')] == ["professor/email"]  # fmt: skip
+    assert rows[("pings.channel_failed", '{"audience": "owner", "channel": "email"}')] == ["owner/slack"]  # fmt: skip
+    standin = env.pinger(env.standin_config(), standin=True)
+    standin_rows = {(e.event, json.dumps(e.data)): keys for e, _, keys in standin.route_table()}  # fmt: skip
+    assert standin_rows[("agent.died", "{}")] == ["professor/inbox"]
+    assert standin_rows[("agent.died", '{"cause": "crash_loop"}')] == ["owner/slack", "owner/email"]  # fmt: skip
+    assert standin_rows[("lab.idle", "{}")] == ["professor/inbox", "owner/slack", "owner/email"]  # fmt: skip
+
+
+def test_a_stand_in_lab_never_sends_the_professor_audience_to_slack_or_email(env):
+    every_event_to_the_professor = {name: {"audience": "professor", "urgent": u} for name in EVENTS for u in [False]}  # fmt: skip
+    for routes in (
+        {},
+        every_event_to_the_professor,
+        {name: {"audience": "owner"} for name in EVENTS},
+    ):
+        rows = env.pinger(env.standin_config(routes=routes), standin=True).route_table()
+        assert rows
+        for event, routing, keys in rows:
+            assert all(k in ("professor/inbox", "owner/slack", "owner/email") for k in keys), (event, keys)  # fmt: skip
+            if routing.audience == "professor" and keys:
+                assert keys[0] == "professor/inbox", event.event
+            if (
+                event.event != "pings.channel_failed"
+                or event.data["audience"] == "owner"
+            ):
+                assert "professor/slack" not in keys and "professor/email" not in keys
+
+
+def test_a_failed_sendmail_raises_the_channel_failed_event(env):
+    p = env.pinger(env.config(audiences={"professor": Channels(normal=["slack"], urgent=["slack"]), "owner": Channels(normal=[], urgent=["email"])}, batch_minutes=1))  # fmt: skip
+    (env.mail_dir / "fail").write_text("")
+    env.ev("lab.paused", "lab", "usage ceiling")
+    for _ in range(3):
+        p.step()
+        env.clock.advance(180)
+    assert p.answers["owner/email"] == "sendmail exit 75"
+    assert [e["data"] for e in env.journal("pings.channel_failed")] == [{"audience": "owner", "channel": "email"}]  # fmt: skip
+
+
+def test_the_check_sends_one_marked_event_for_each_audience_and_urgency(env):
+    p = env.pinger(two_audiences(env))
+    lines, ok = p.send_check()
+    assert ok and len(lines) == 4
+    assert lines[0].startswith(
+        "professor normal (report.accepted_by_postdoc): professor/slack HTTP 200"
+    )
+    assert lines[1].startswith("professor urgent (approval.needed): professor/slack HTTP 200; professor/email sendmail exit 0")  # fmt: skip
+    assert lines[2].startswith(
+        "owner normal (agent.policy_refusals): owner/email sendmail exit 0"
+    )
+    assert lines[3].startswith("owner urgent (problem.opening_waits): owner/email sendmail exit 0; owner/slack HTTP 200")  # fmt: skip
+    assert (
+        len(env.mails()) == 3 and len(env.texts()) == 3
+    )  # one send for each channel of each event: no two events share a message
+    assert all("[ping-check]" in t for t in env.texts()) and all("[ping-check]" in m.get_content() for m in env.mails())  # fmt: skip
+    assert not any(
+        env.slack.url in line or "owner@example.org" in line for line in lines
+    )
+
+
+def test_the_check_names_the_inbox_file_then_deletes_it_and_leaves_real_ones(env):
+    p = env.pinger(env.standin_config(), standin=True)
+    env.ev(
+        "approval.needed", "AR-0001", "a real event"
+    )  # seq 1: file 0000000001-approval.needed.json
+    p.step()
+    lines, ok = p.send_check()
+    assert (
+        ok and "professor/inbox wrote 1000000001-" in lines[0]
+    )  # the answer names the file
+    assert [f.name for f in env.inbox.glob("*.json")] == [
+        "0000000001-approval.needed.json"
+    ]  # no check file stays: it would sort as the newest ping and wake the stand-in
+    assert lines[2].startswith("owner normal") and "owner/slack HTTP 200" in lines[2]
+
+
+def test_the_check_fails_when_a_configured_channel_is_never_exercised(env):
+    """Every event routed non-urgent: owner.urgent (slack) is configured but nothing is sent on it."""
+    cfg = env.config(
+        audiences={"professor": Channels(normal=["email"], urgent=["email"]), "owner": Channels(normal=["email"], urgent=["slack"])},
+        routes={name: {"urgent": False} for name in EVENTS},
+    )  # fmt: skip
+    lines, ok = env.pinger(cfg).send_check()
+    assert not ok and "owner/slack: not exercised" in lines
+
+
+def test_a_failed_send_logs_the_oserror_without_the_file_name(env, caplog):
+    p = env.pinger(env.config(), sendmail=str(env.sendmail.parent / "no-such-sendmail"))
+    env.ev("approval.needed", "AR-0001", "x")
+    p.step()
+    assert (
+        p.answers["professor/email"]
+        == "FileNotFoundError: No such file or directory (errno 2)"
+    )
+    assert (
+        "no-such-sendmail" not in caplog.text and "owner@example.org" not in caplog.text
+    )
+
+
+def test_the_check_reports_each_failed_send_with_its_answer_only(env):
+    p = env.pinger(two_audiences(env))
+    env.slack.reply = (404, "no_service")
+    (env.mail_dir / "fail").write_text("")
+    lines, ok = p.send_check()
+    text = "\n".join(lines)
+    assert not ok and "professor/slack Slack answered 404 FAILED" in text and "owner/email sendmail exit 75 FAILED" in text  # fmt: skip
+    assert env.slack.url not in text and "owner@example.org" not in text
+
+
+def test_the_check_says_when_no_event_goes_to_an_audience_and_urgency(env):
+    cfg = env.standin_config(routes={name: {"urgent": False} for name in EVENTS})
+    lines, _ = env.pinger(cfg, standin=True).send_check()
+    assert "professor urgent: no event of the route table goes there" in lines
+    assert "owner urgent: no event of the route table goes there" in lines
+
+
+def test_undelivered_lists_the_events_a_channel_of_their_route_has_not_got(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    sent = env.log.path.with_name("pings_sent.json")
+    assert (
+        p.undelivered(env.log.path, sent) == []
+    )  # nothing in the journal, no cursor file
+    env.ev("approval.needed", "AR-0001", "please decide")
+    env.ev("trial.state", "T-000001", "journal only")
+    assert len(p.undelivered(env.log.path, sent)) == 2  # not sent yet: slack and email
+    (env.mail_dir / "fail").write_text("")
+    p.step()
+    assert p.undelivered(env.log.path, sent) == ["approval.needed (seq 1) not delivered on professor/email"]  # fmt: skip
+    (env.mail_dir / "fail").unlink()
+    env.clock.advance(120)
+    p.step()
+    assert p.undelivered(env.log.path, sent) == []
+    with env.log.path.open("ab") as journal:
+        journal.write(b'{"unfinished')  # a line being written, and one that is no event
+    assert p.undelivered(env.log.path, sent) == []
+
+
+def test_ping_check_prints_channels_and_answers_never_the_webhook_or_the_address(
+    env, lab, monkeypatch, capsys, caplog
+):
+    """The command on a stand-in lab built on the fakes: route table, four sends, no secret in any output, the lab's journal untouched."""
+    import yaml
+    from autoresearch.lab_manager import main
+
+    lab.write_config()
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    config["lab"]["professor"] = "stand_in"
+    config["pings"] = {
+        "slack": True,
+        "audiences": {
+            "professor": {"normal": ["inbox"], "urgent": ["inbox"]},
+            "owner": {"normal": ["slack"], "urgent": ["slack", "email"]},
+        },
+    }
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    site = lab.private.parent / "sites" / "test.yaml"
+    site_config = yaml.safe_load(site.read_text())
+    site_config["mail"] = {"sendmail": str(env.sendmail), "owner": "owner@example.org"}
+    site.write_text(yaml.safe_dump(site_config))
+    webhook = lab.private / "secrets" / "slack_webhook"
+    webhook.write_text(env.slack.url + "\n")
+    webhook.chmod(0o600)
+    caplog.set_level("INFO")
+    with pytest.raises(SystemExit) as stopped:
+        main(["ping-check", str(lab.private)])
+    out = capsys.readouterr()
+    assert stopped.value.code == 0
+    assert "  approval.needed: professor, urgent, professor/inbox" in out.out
+    assert (
+        "  lab.idle: professor, urgent, professor/inbox owner/slack owner/email"
+        in out.out
+    )
+    assert (
+        "  owner urgent (problem.opening_waits): owner/slack HTTP 200; owner/email sendmail exit 0"
+        in out.out
+    )
+    assert "ping sent on owner/slack: HTTP 200" in caplog.text and "ping sent on professor/inbox: wrote 1000000" in caplog.text  # fmt: skip
+    shown = out.out + out.err + caplog.text
+    assert env.slack.url not in shown and "owner@example.org" not in shown and "/services/" not in shown  # fmt: skip
+    assert len(env.texts()) == 2 and not list(
+        (lab.scratch / "standin" / "inbox").glob("*.json")
+    )
+    assert not (lab.state / "events.jsonl").exists() and not (lab.state / "pings_sent.json").exists()  # fmt: skip
+
+
+def test_ping_check_refuses_a_lab_without_pings_and_hides_a_bad_address(
+    env, lab, capsys
+):
+    import yaml
+    from autoresearch.lab_manager import main
+
+    lab.write_config()
+    with pytest.raises(SystemExit, match="no pings section"):
+        main(["ping-check", str(lab.private)])
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    config["pings"] = {"slack": False, "audiences": {a: {"normal": ["email"], "urgent": ["email"]} for a in ("professor", "owner")}}  # fmt: skip
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    site = lab.private.parent / "sites" / "test.yaml"
+    site_config = yaml.safe_load(site.read_text())
+    site_config["mail"] = {
+        "sendmail": str(env.sendmail),
+        "owner": "bad address@example.org",
+    }
+    site.write_text(yaml.safe_dump(site_config))
+    with pytest.raises(SystemExit) as stopped:
+        main(["ping-check", str(lab.private)])
+    assert "not a plain mail address" in str(stopped.value) and "bad address" not in str(stopped.value)  # fmt: skip
