@@ -498,8 +498,8 @@ def podman_env(podman_scratch: Path) -> dict[str, str]:
     image layer once the container ends. Every container stacks a mount on the same folder and
     the unmount always reaches the top one, which is busy while a newer container runs; the
     wrapper's default (5 tries, 1 s apart) then gives up and the mount and its process stay
-    for good. Tried every minute for 30 days, each ended container removes one mount as soon
-    as the top is free, and a busy mount is never unmounted (D-215).
+    for good. Tried every 10 minutes for 30 days, each ended container removes one mount once
+    every container started after it has ended, and a busy mount is never unmounted (D-215).
 
     Parameters
     ----------
@@ -514,7 +514,7 @@ def podman_env(podman_scratch: Path) -> dict[str, str]:
     return {
         "PATH": HOST_PATH, "HOME": str(podman_scratch), "SCRATCH": str(podman_scratch),
         "USER": pwd.getpwuid(os.getuid()).pw_name,
-        "UMOUNT_WAIT_RETRIES": "43200", "UMOUNT_WAIT_DELAY": "60",  # 30 days, once a minute (D-215)
+        "UMOUNT_WAIT_RETRIES": "4320", "UMOUNT_WAIT_DELAY": "600",  # 30 days, every 10 minutes (D-215)
     }  # fmt: skip
 
 
