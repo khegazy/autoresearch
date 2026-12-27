@@ -105,6 +105,20 @@ def rec(kind, id_, created_at=IN, originator="postdoc", **fields):
             summary="s",
         ),
         "idea_note": dict(idea="i", belongs_to="outside"),
+        "review": dict(
+            verdict="fail",
+            commit_range=COMMIT,
+            purpose="p",
+            requested_by="lab_manager",
+            reviewer="reviewer-RV-001",
+        ),
+        "audit": dict(
+            method_vs_code="m",
+            config_check="c",
+            verdict="fail",
+            target="RP-001",
+            skeptic="skeptic-RP-001",
+        ),
     }
     return records.KINDS[kind](
         id=id_, originator=originator, created_at=created_at, **{**base[kind], **fields}
@@ -565,3 +579,98 @@ def test_the_digest_is_written_and_read_back_as_a_notebook_record(tmp_path):
         and body == text
         and json.loads(back.model_dump_json())["facts"] == digest.facts
     )
+
+
+# D-222: the "checks" group lists the period's catches by id, from phase 2.
+LEAK = "PLANTED-LEAK-7c1e"  # agent-written text that must never reach the digest
+FINDING = {"severity": "blocker", "location": LEAK, "description": LEAK, "test": LEAK}
+CELL = {"cell": LEAK, "reported": "1", "recomputed": "2", "match": False}
+COMPARE = {"result": ["T-000001"], "compared_with": ["T-000002"], "equal": False}
+
+
+def checks(**over):
+    """The ``checks`` group of a phase 2 digest that holds the planted catches."""
+    planted = [
+        rec("review", "RV-001", findings=[FINDING, FINDING]),  # listed: 2 findings
+        rec("review", "RV-002", verdict="not_finished", originator="lab_manager"),  # listed
+        rec("review", "RV-003", verdict="pass"),  # not listed: it passed
+        rec("review", "RV-004", created_at=BEFORE, findings=[FINDING]),  # before the period
+        rec("review", "RV-005", created_at=UNTIL, findings=[FINDING]),  # at the end: out
+        rec("audit", "AU-001", rederived=[CELL, {**CELL, "match": True}, CELL], compute_compared=[COMPARE, {**COMPARE, "equal": True}], method_vs_code=LEAK),
+        rec("audit", "AU-002", verdict="concerns", target="C-P-001-01"),  # listed, nothing counted
+        rec("audit", "AU-003", verdict="pass", rederived=[CELL]),  # not listed: it passed
+        rec("audit", "AU-004", created_at=BEFORE),  # before the period
+        rec("report", "RP-010", checks="failed", check_findings=[{"check": "not_varied", "key": "lr", "detail": LEAK}, {"check": "no_effect", "key": LEAK.replace("-", "_"), "detail": LEAK}, {"check": "not_varied", "key": "wd", "detail": LEAK}]),
+        rec("report", "RP-011", checks="passed"),  # not listed
+        rec("report", "RP-012", checks="placeholder"),  # no check ran: not listed
+        rec("report", "RP-013", created_at=BEFORE, checks="failed"),  # before the period
+    ]  # fmt: skip
+    cites = [
+        event(50, "citation.flagged", COMMIT, agent=["student1-g1", "postdoc"], keys=[LEAK]),
+        event(51, "citation.flagged", COMMIT, agent=["student1-g1", "postdoc"]),
+        event(52, "citation.flagged", COMMIT, agent=["postdoc"]),
+        event(53, "citation.flagged", COMMIT, at=BEFORE, agent=["student2-g1", "postdoc"]),
+        event(54, "citation.flagged", COMMIT, at=UNTIL, agent=["student2-g1", "postdoc"]),
+        event(55, "citation.flagged", COMMIT, agent=["student2-g1", "postdoc"], hidden=True),  # a hidden event
+        event(56, "citation.flagged", COMMIT, summary="cites H-000001", agent=["student2-g1", "postdoc"]),  # names a hidden run
+    ]  # fmt: skip
+    base = state()
+    return state(
+        phase=2,
+        records=[*base.records, *planted],
+        events=[*base.events, *cites],
+        **over,
+    )
+
+
+def test_the_checks_group_lists_each_catch_in_the_period_by_id():
+    f = build_digest(checks())[0].facts["checks"]
+    assert f["reviews"] == {
+        "RV-001": {"verdict": "fail", "findings": 2},
+        "RV-002": {"verdict": "not_finished", "findings": 0},
+    }
+    assert f["audits"] == {
+        "AU-001": {"target": "RP-001", "verdict": "fail", "cells_not_matching": 2, "comparisons_unequal": 1},
+        "AU-002": {"target": "C-P-001-01", "verdict": "concerns", "cells_not_matching": 0, "comparisons_unequal": 0},
+    }  # fmt: skip
+    assert f["reports"] == {"RP-010": ["no_effect", "not_varied"]}
+    assert f["citations_flagged"] == {"postdoc": 1, "student1-g1": 2}
+
+
+def test_the_checks_text_names_the_catches():
+    _, text = build_digest(checks())
+    for line in (
+        "## Checks that caught something",
+        "Reviews failed or not finished: RV-001 (fail, 2 findings), RV-002 (not_finished, 0 findings).",
+        "AU-001 of RP-001 (fail; 2 cells not matching, 1 comparisons with unequal compute)",
+        "Reports that failed the config check: RP-010 (no_effect, not_varied).",
+        "Citations flagged, by author: postdoc 1, student1-g1 2.",
+    ):
+        assert line in text
+
+
+def test_a_quiet_phase_2_period_says_none_and_phase_1_has_no_group():
+    quiet, text = build_digest(state(phase=2))
+    assert quiet.facts["checks"] == {
+        "reviews": {},
+        "audits": {},
+        "reports": {},
+        "citations_flagged": {},
+    }
+    assert text.count("none.") >= 4 and "Citations flagged, by author: none." in text
+    one, one_text = build_digest(replace(checks(), phase=1))
+    assert "checks" not in one.facts and "Checks that caught" not in one_text
+
+
+def test_the_checks_group_holds_no_agent_written_text_and_no_hidden_event():
+    digest, text = build_digest(checks())
+    blob = digest.model_dump_json() + text
+    assert (
+        LEAK not in blob
+        and LEAK.replace("-", "_") not in blob
+        and "H-000001" not in blob
+    )
+    plain = replace(
+        checks(), events=[e for e in checks().events if e.seq < 55]
+    )  # the two hidden events removed
+    assert build_digest(plain)[0] == digest  # they changed nothing
