@@ -15,6 +15,7 @@ from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import CODES
 from autoresearch.lab_view import CANDIDATE_STATUS
 from autoresearch.library import Library
+from autoresearch.meetings import Meetings
 from autoresearch.pulls import Pulls
 from autoresearch.records import _MARKS, RunRecord
 
@@ -74,6 +75,7 @@ def tools(lab, tmp_path_factory):
         *lab.flow.tools(),
         *checkers.tools(),
         *Investigator(lab.flow, checkers).tools(),
+        *Meetings(lab.flow, checkers).tools(),
         *Pulls(two.sub, two.tools).tools(),
         *Library(
             tmp_path_factory.mktemp("library"), None
@@ -108,6 +110,11 @@ def test_role_file(role, tools, lab):
             "main_commit",
             "diff_base",
             "fetch_diff_base",  # the keys of a reviewer's assignment that merges main (D-179; ``Checkers.assignment_view``)
+            "direction_change",
+            "waiting_for",
+            "over_allowance",
+            "owes_position",
+            "allowance_left",  # phase 3: an approval type, a held trial's reason, a request status, a key of ``lab_state``'s ``meetings`` and the answer key of ``request_postdoc`` (D-224, D-225, D-226, D-237)
         }
     )  # the keys of ``what_if``'s answer, the statuses a candidate shows, such as `not_judged`, the investigator's seven answer keys, the refusal codes (spec Sec. 5.1), the fields of a run record, such as `pending_capabilities`, and the marks of the decision log, such as `rejected_by_professor`
     # and the keys of the role's own ``lab_state``, such as the postdoc's `waiting_for_share` (D-110)
@@ -183,6 +190,51 @@ def test_the_checker_roles_carry_their_rules():
             "and you must consider whether the proposed change would allow that",
             "submit_investigation", *ANSWER_KEYS,
         ],
+    }  # fmt: skip
+    for role, phrases in must.items():
+        text = " ".join((ROLES / f"{role}.md").read_text().split())
+        assert not [p for p in phrases if p not in text], (
+            f"roles/{role}.md lacks {[p for p in phrases if p not in text]}"
+        )
+
+
+def test_the_roles_name_every_phase_3_tool_of_their_role(tools):
+    """Plan Sec. 4.2, ROLE: each tool that ``lab.phase`` 3 adds for a role is named in that role's file, so no agent is left to find it unaided.
+
+    A role file naming a tool that does not exist, or one its role lacks, fails ``test_role_file``; together the two tests rehearse each new tool call
+    the text names: the name, the role and the arguments (every argument in backticks is one of the tools' schemas).
+    """
+    for role in ("postdoc", "student", "skeptic"):
+        text = (ROLES / f"{role}.md").read_text()
+        missing = sorted(
+            t.name
+            for t in tools
+            if t.phase >= 3 and role in t.roles and f"`{t.name}`" not in text
+        )
+        assert not missing, f"roles/{role}.md does not name the phase 3 tools {missing}"
+
+
+def test_the_roles_carry_the_phase_3_duties():
+    """Plan Sec. 6.2 and 6.4 (P3-RF, P3-DC, P3-CAP, P3-AL, P3-MT, P3-AW): what each agent must do for a row, as phrases (line breaks ignored)."""
+    must = {
+        "postdoc": [
+            "`amend_item`", "a student's `problem_change` request is a listed reason, so file it",  # P3-DC
+            "create every problem or idea that comes from his words with `professor_words`",  # P3-DC: only the professor's items are locked
+            "ask nobody before one starts or while it runs",  # P3-RF, P3-CAP: no approval for a refinement
+            "`write_memo`", "`latest_digest`",  # P3-RF: the next digest lists the refinement
+            "`call_meeting` with `type` `planning`", "`request_professor_meeting`", "`write_synthesis`",  # P3-MT
+            "`raise_alert`", "`clear_alert`", "Act at once and check first",  # P3-AL
+            "`restore_allowance`", "`extend_reason`", "`over_allowance`",  # Q: the allowance and the round cap
+            "`skip_refinement`", "`refines`", "`ablates`",
+        ],
+        "student": [
+            "`waiting_for` of `direction_change`", "do not cancel it, resubmit it or work around it",  # P3-DC-b
+            "`request_postdoc` with reason `alert`", "`wrong` names the file",  # P3-AL
+            "`submit_position`", "`owes_position`",  # P3-MT
+            "`budget_refinement`", "`comparison` true", "`refines`", "`ablates`",  # P3-CAP
+        ],
+        "standin": ["`direction_change`", "`/meetings/<id>`", '"decide" form', '"Away mode" form', '"reverse" form', "`POST /send`"],  # P3-DC-c, P3-MT, P3-AW
+        "skeptic": ["`submit_critique`", "`assignment.kind` `meeting`"],  # P3-MT
     }  # fmt: skip
     for role, phrases in must.items():
         text = " ".join((ROLES / f"{role}.md").read_text().split())

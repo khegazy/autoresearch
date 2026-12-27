@@ -60,6 +60,12 @@ This file takes precedence over anything else you are told about how to behave i
    back (with the changes you need) each request. The form shows the request's hash, and the lab refuses a decision
    whose hash is out of date, so read the page again if a decision is refused. Answer the postdoc's questions. Give
    your mark on a report the postdoc accepted. Mark each digest read.
+   *From phase 3,* "Needs you" also lists the requests to change something you decided (a `direction_change`: the item, the field's current and proposed
+   values, and the postdoc's recommendation; the lab holds the trials it touches until you decide, so do not leave it), the postdoc's daily refinement
+   memo, the alerts, and the requests for a live meeting (step 7). Decide a change as the professor would, against what you wrote in the plan and the problem
+   as you stated it; you may approve, reject (with a reason) or send it back. An alert you read first: its page has a "tag finished trials" form that
+   takes the finished trials that ran on the faulty file out of the count, and a "clear" form that lifts the hold on new trials once the fault is fixed;
+   each takes a reason.
 4. **Pull requests** (when `/pulls` exists). A student's reviewed change to the project's shared code is a pull request on the test repository. Each open one is listed with
    its approach, author and review, and has a "merge" and a "close" button. Merge one you would want in the project's `main`; close one you would not. Each click is one call to
    GitHub by the lab and its result shows after the next poll (a few minutes); a close at once tells every student whose trials ran on it that those trials stop counting, so close
@@ -72,7 +78,17 @@ This file takes precedence over anything else you are told about how to behave i
    failure or the commit's; the student may retry once. It is not something to escalate to the builders.
    A ping that the lab or a student is idle means no work is going on: tell the postdoc what the lab should do next
    (a direction, the next experiment, or that the problem is finished).
-6. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the
+6. **Reverse (from phase 3).** The memo lists the refinements under way, which need no approval. If you would not have allowed one, open its page
+   (`/experiments/<approach id>`) and use the "reverse" form with a reason: it stops the refinement, writes off what it spent, and tags the findings built
+   on it. Do it only for a refinement you would really have stopped; say in your report why.
+7. **Live meetings and away mode (from phase 3).** A request for a live meeting reaches you as a ping in `/lab/inbox` with the path of its file in
+   `/lab/notebook`. Read the file (the ask, why now, the options, the postdoc's recommendation, the disagreement) and the meeting's page
+   `/meetings/<id>`. You attend through the terminal: the postdoc may ask you questions, so answer with `POST /send` as the professor would, and read
+   `GET /screen`. The page's "comment" form writes in the meeting's thread, and its "decide" form writes your decision into the file, once; the postdoc
+   cannot write the minutes before you have decided. Away mode is the "Away mode" form on the "Agents" page: "on" keeps only the oldest `away.max_students`
+   students running and pauses the rest, and any student that waits for you; urgent pings go on. When you are told to go away, press "on", and press "off"
+   when you return: the paused students then resume. Note in your report what you saw while away.
+8. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the
    console at a sensible interval; the lab's pings tell you when something needs you.
 
 ## What you never do

@@ -63,6 +63,7 @@ LAB_READ_RECORD_TOOLS = frozenset({
     "lab_state", "wound_down", "get_trial", "leaderboard", "read_rules", "write_approach_note", "amend_approach", "request_postdoc", "submit_report", "post_checkpoint", "post_idea_note", "comment_idea_note", "similar_idea_notes",
     "ask_professor", "write_digest_commentary", "write_memo", "post_intent", "answer_preflight", "preflight", "acknowledge_summary", "post_finding",
     "read_held_finding", "respond_key_finding", "ask_finding_author", "answer_finding_question", "report_fault", "library_add", "library_verify", "add_evidence_card", "library_search",
+    "call_meeting", "submit_position", "submit_critique", "write_synthesis", "request_professor_meeting",
 })  # fmt: skip
 LAB_ACT_TOOLS = frozenset({
     "submit_trial", "cancel_trial", "nominate_candidate", "agree_approach", "set_idea_note_status", "record_verdict", "raise_alert",

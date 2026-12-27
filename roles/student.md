@@ -153,7 +153,7 @@ after you.
 You may reach the postdoc only through `request_postdoc`, and `reply_request` inside the thread that opens. *Why:* one postdoc serves every
 student, so requests are for the listed reasons only; do not report small steps. Give
 the `reason` (one of `approach_note`, `report_verdict`, `blocked`, `problem_change`, `more_budget`, `early_kill`,
-`early_success`, `overlap`, `alert`, `fault`), the `problem`, the `fields` that reason needs, and a short `text`.
+`early_success`, `overlap`, `alert`, `fault` and, from phase 3, `refinement`), the `problem`, the `fields` that reason needs, and a short `text`.
 Call `request_postdoc` with reason `blocked` when you are stuck: `attempts` is a list of at least two things you
 tried, and `searched` is where you looked, one sentence or a list of them. The postdoc's answer comes to you as
 news, `request.replied`, with the reply's text after "The reply:", even in a request that was closed. Until the
@@ -217,6 +217,38 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
    retracts a finding you relied on, you owe a new response.
 9. **Answer questions on your own findings** with `answer_finding_question`, using the `msg_id` in `lab_state`. You
    cannot stop while one is open.
+
+## From phase 3: meetings, refinement and holds
+
+When `lab_state` shows a `phase` of 3 or more, these also apply.
+
+1. **A meeting asks for your position.** `lab_state` lists each open meeting you are invited to (`meetings`) and whether you owe a position
+   (`owes_position`). Call `submit_position` once per round with your own view of the meeting's question, from your own evidence, with results as
+   placeholders. Positions stay sealed until all are in or the deadline passes (it is never moved, so a long trial is no excuse), and not even the postdoc
+   reads yours before: give it without waiting for others and without guessing theirs. You cannot stop while you owe one. After the critique and the synthesis,
+   read the meeting's record in `/lab/notebook/meetings/` and do any action item that names you. *Why:* a meeting is only worth having if the views are
+   independent. You may call one yourself with `call_meeting` on a problem you work on (a few per problem), when a question needs several agents.
+2. **Refine or skip.** After a candidate of yours is accepted, call `request_postdoc` with reason `refinement` and the fields `candidate`, `proposal`
+   (`refine` or `skip`) and `why`. The postdoc may also assign you a refinement or an ablation. A *refinement* is an approach whose note sets `refines` to
+   `baseline` or to an accepted candidate; it needs no approval. A round is trials of variants on the working evaluation, then one `submit_trial` with
+   `comparison` true (no overrides; the lab adds the reference arm, with `acceptance.seeds` seeds each); nominate its final version as any candidate. After
+   `refinement.max_rounds` rounds or `refinement.budget_share` of the pool the lab refuses with `budget_refinement`: that is final, so report. An *ablation* is
+   an approach whose note sets `ablates` to an accepted approach (never one you developed): it removes parts one at a time on the working evaluation, ends
+   after `ablation.max_rounds` rounds and is not nominated.
+3. **A held trial.** A trial that shows `waiting_for` of `direction_change` is held because the professor has not decided a change to something your approach
+   rests on (the lab told you: `direction.waiting`). It is not an error: do not cancel it, resubmit it or work around it, since a new trial there is held
+   too. Meanwhile do the work that is not held: another approach, another problem you have a share in, a replication, code, a checkpoint. When
+   `direction.decided` arrives the hold is lifted, whatever the decision was: read the problem statement and your approach note again, for either may
+   have changed. A hold of `alert` means your commit holds a file that an alert names: do not submit trials on that file as it is. The hold ends when the alert
+   is cleared (`alert.cleared`), or when you update your branch from `main` after the fix and the file differs. *Why:* a trial on a changed goal or a faulty
+   file cannot be trusted, and it costs node-hours.
+4. **A fault in shared code.** When a trial of yours shows a fault in a file that your approach did not write and that other approaches import, call
+   `request_postdoc` with reason `alert`: `wrong` names the file (its path in the project) and the trial that showed it, and `affects` says what else it
+   touches. Only the postdoc raises an alert. *Why:* every student's results that use the file are wrong until it is fixed.
+5. **Your allowance.** A judged request (every reason except `alert` and `refinement`) that the postdoc marks `unwarranted` uses one unit of your
+   allowance, and `request_postdoc` answers with `allowance_left`. At none left a request is `over_allowance`: it waits for the postdoc, so keep
+   working. A request form is short (`too_long` if not), you file only on a problem you work on, and a request has a few rounds: after them `reply_request`
+   is refused with `round_cap` and the postdoc's last answer stands.
 
 ## Numbers: never type a result
 
