@@ -4173,6 +4173,24 @@ quiet moment instead.
 - **Reverse if:** the owner answers Q-P3-3 with (b) or names one of the deferred controls; or the Phase 3 run's
   experience report shows the stand-in missing something the Plan page leaves out.
 
+**D-230. `ping-check`: a route table and one synthetic send per audience and urgency, on a scratch journal (lead, 27 Dec 2026; Phase 3 plan, package PG).**
+- **Why.** Phase 4's acceptance asks that each configured channel answers (A4.3, Plan L1277), and the driver needs to
+  compare a run's events with the sends. Sending through `serve` would add check events to the lab's journal and
+  move its cursors in `pings_sent.json`.
+- **What is decided.** `autoresearch ping-check <private repo>` builds the pinger as `serve` does (`build_pinger`,
+  extracted from `serve`) but on a scratch journal whose seq starts at 10^9, so a check inbox file can never
+  overwrite a real one; it prints the route table of Sec. 8, sends one `[ping-check]` event per audience and
+  urgency, prints channel names and answers only, deletes its inbox files once written (so neither the stand-in nor
+  `serve`'s nudge loop reads them as news), and fails when a send fails or a configured `<audience>/<channel>` is
+  never exercised. Each send is logged by its answer, a failure by its answer and not its error text (a failed
+  `sendmail`'s text holds the address). `Pinger.undelivered` compares a journal with the cursors only, since
+  `pings_sent.json` records no per-event sends; it is given a copy of the journal, never the live one, whose tail
+  repair could cut a line `serve` is writing. `Pinger.route`'s urgency is now always a `bool` (it was `None` for a
+  report that does not close a problem). Review fixes: the inbox clean-up, the unexercised channel, the `OSError`
+  detail.
+- **Reverse if:** a channel is added whose check cannot run without a lab event (for example a reply-tracking
+  channel), or the owner wants check pings kept in the inbox as a record.
+
 **D-231. The request allowance counts each request once, rounds are counted from the journal, and a closed request takes no extension (lead, 27 Dec 2026; Phase 3 plan, package Q).**
 - **Why.** Package Q built the allowance of D-225, the round cap of Plan L402 with the owner's assent for each
   extension (C-45), and the request form's word limit (Plan L426). Its review found that repeated restores could lift
