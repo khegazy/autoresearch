@@ -938,6 +938,8 @@ def test_start_runs_the_container_in_a_tmux_session_with_a_cleaned_environment(
         "HOME",
         "SCRATCH",
         "USER",
+        "UMOUNT_WAIT_RETRIES",
+        "UMOUNT_WAIT_DELAY",
         "LC_CTYPE",
         "LANG",
     }  # trial.podman_env, and the locale Python adds

@@ -374,7 +374,7 @@ def test_the_podman_command_has_exactly_the_expected_flags_and_mounts(lab):
     assert srun[0].endswith("srun") and podman[0].endswith("podman-hpc")
     assert srun[1:] == [
         "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--mem={MEMORY_MIB}M",
-        f"--export=PATH=/usr/bin:/bin,HOME={lab['scratch']},SCRATCH={lab['scratch']},USER={USER}",
+        f"--export=PATH=/usr/bin:/bin,HOME={lab['scratch']},SCRATCH={lab['scratch']},USER={USER},UMOUNT_WAIT_RETRIES=4320,UMOUNT_WAIT_DELAY=600",
     ]  # fmt: skip
     assert podman[1:] == [
         "run", "--rm", "--name", "name-1", "--network=none", "--gpu", *trial.TRIAL_LIMITS,
@@ -502,7 +502,7 @@ def test_a_batch_runs_end_to_end_with_a_cleaned_environment(lab, monkeypatch):
             f"hydra.run.dir={folder / 'out'}",
         ]
         assert (folder / "stdout.log").is_file() and (folder / "stderr.log").is_file()
-    # One srun step per trial, each with one GPU; podman-hpc saw only the four cleaned variables
+    # One srun step per trial, each with one GPU; podman-hpc saw only the six cleaned variables
     # (the fake srun applies --export like Slurm).
     steps = [
         json.loads(line) for line in (lab["log"] / "srun.log").read_text().splitlines()
@@ -516,6 +516,8 @@ def test_a_batch_runs_end_to_end_with_a_cleaned_environment(lab, monkeypatch):
             "HOME",
             "SCRATCH",
             "USER",
+            "UMOUNT_WAIT_RETRIES",
+            "UMOUNT_WAIT_DELAY",
         }  # LC_CTYPE: Python's own
 
 
