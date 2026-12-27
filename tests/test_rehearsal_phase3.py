@@ -1061,7 +1061,7 @@ def test_live_prepare_says_how_many_trials_p_cap_must_hold(live, capsys):
     ):  # the pricing of the made-up lab need not fit: the lead's part is printed first
         live.main("live-prepare")
     out = capsys.readouterr().out
-    assert re.search(r"equals its pool: [0-9.]+ node-hours, the opening runs' reservation \([0-9.]+\) rounded up to 0\.1, no more, so that CAP reaches its share, and [0-9]+ trials", out)  # fmt: skip
+    assert re.search(r"equals its pool: [0-9.]+ node-hours, the opening runs' reservation \([0-9.]+\) rounded up to 0\.1, no more, so that CAP reaches its share, and [0-9]+ trials, its [0-9]+ noise runs and CAP's variants;", out)  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------ the problem of CAP and DC
@@ -1444,22 +1444,36 @@ def test_a_restart_waits_only_for_the_agents_that_ran_at_the_stop(
     )
 
 
-def test_a_console_read_that_times_out_polls_again_and_a_post_still_fails(monkeypatch):
-    """Site rehearsal try 7 (27 Dec 2026): the stand-in's ``AP-seen`` (a read of ``/needs``) ended on one 30 s socket timeout."""
-    monkeypatch.setattr(
-        agent,
-        "console",
-        lambda ctx, step: (_ for _ in ()).throw(TimeoutError("timed out")),
+def test_a_console_page_that_times_out_is_asked_again_and_a_post_that_times_out_fails(
+    monkeypatch,
+):
+    """Site rehearsal try 7 (27 Dec 2026): one 30 s socket timeout of ``/needs`` ended the stand-in's ``AP-seen``; a post step (``AP-approve``)
+    reads the same page first. A GET posted nothing, so it is asked again; a POST that timed out may have been applied, so it still fails (review of b54f725)."""
+    sent = []
+
+    def slow(path, method, url, body=None, headers=None):
+        sent.append(method)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(agent, "unix_http", slow)
+    ctx = types.SimpleNamespace(
+        standin_dir=Path("/nonexistent"), cookies={"session_stand_in": "x"}
     )
-    read = {
-        "name": "AP-seen",
-        "console": "/needs",
-        "poll_s": 30,
-        "expect": {"status": 200},
-    }
-    assert agent.act(None, read)["status"] == 0
+    standin = {s["name"]: s for s in rr.load_scenarios(3)["standin"]["steps"]}
+    for name in ("AP-seen", "AP-approve"):
+        assert agent.act(ctx, standin[name]) == {
+            "status": 0,
+            "n": 0,
+            "text": "TimeoutError reading the console",
+        }
+    assert sent == ["GET", "GET"]
+    page = '<form method="post" action="/decide"><input type="hidden" name="csrf" value="x"></form>'
+    monkeypatch.setattr(agent, "unix_http", lambda path, method, url, body=None, headers=None: (_ for _ in ()).throw(TimeoutError("timed out")) if method == "POST" else (200, [], page))  # fmt: skip
     with pytest.raises(TimeoutError):
-        agent.act(None, {**read, "post": [{"action": "approve"}]})
+        agent.act(
+            ctx,
+            {"name": "x", "console": "/needs", "post": "/decide", "expect": {"n": 1}},
+        )
 
 
 def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_path):
