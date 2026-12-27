@@ -39,7 +39,7 @@ from autoresearch.sessions import (
     run_tmux,
 )
 
-from helpers import DUMMY_TOKEN, GIT_IDENTITY
+from helpers import DUMMY_TOKEN, GIT_IDENTITY, wait_for
 
 STUDENT = "student1-g1"
 GOOD_IDS = [
@@ -1873,5 +1873,10 @@ def test_end_kills_the_session_only_once_the_container_client_has_exited(
     ] * 100_000  # a client that never exits (the start's own checks see it alive too)
     monkeypatch.setattr(sessions_module, "CLIENT_EXIT_S", 1.0)
     start(lab, sessions, STUDENT)
+    pane = int(wait_for(lambda: real_tmux(lab.sockets, "list-panes", "-t", f"=test-lab--{STUDENT}:", "-F", "#{pane_pid}").stdout.strip(), "the pane's command"))  # fmt: skip
+    signals, real_kill = [], os.kill
+    monkeypatch.setattr(sessions_module.os, "kill", lambda pid, sig: (signals.append((pid, sig)), real_kill(pid, sig))[1])  # fmt: skip
     sessions.end(STUDENT)
     assert seen[-1] == "kill" and not lab.tmux_sessions()
+    # D-216: the client ignores SIGHUP, so one still alive at the deadline is sent SIGTERM itself (not its group).
+    assert signals == [(pane, signal.SIGTERM)]
