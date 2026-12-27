@@ -26,6 +26,7 @@ from typing import Annotated, Any
 from pydantic import Field, StringConstraints
 
 from autoresearch.checkers import MEETING_SKEPTIC, Checkers
+from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import LAB_ID, LAB_MANAGER, FlowTools
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
@@ -35,6 +36,7 @@ from autoresearch.records import (
     Finding,
     Meeting,
     Problem,
+    Prose,
     Report,
     Strict,
     glob_records,
@@ -64,9 +66,9 @@ BOARD_PART_CHARS = BOARD_ENTRY_CHARS - len(
 )  # room for the part number of a split entry
 BOARD_RETRIES = 5  # rereads of a board that changed under a write (409)
 Text = Annotated[
-    str,
+    Prose,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=POSITION_CHARS),
-]
+]  # agent text that may not pass for the lab's voice (``records.prose``): a position, an agenda, a decision
 
 
 class CallMeeting(tool_input(Meeting, "A", ("type", "problem", "invitees"))):  # type: ignore[misc]
@@ -101,24 +103,17 @@ class ActionItem(Strict):
     """One action item: who does what."""
 
     owner: AgentId
-    item: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
-    ]
+    item: Text
 
 
 class WriteSynthesis(Strict):
     """The postdoc's synthesis of a round, after the critique: ``close`` ends the meeting, else the next round opens (at most ``rounds.meeting_max``)."""
 
     meeting: ident("M")
-    outcome: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True, min_length=1, max_length=300, pattern=ONE_LINE
-        ),
-    ]
-    decisions: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]] = Field([], max_length=8)  # fmt: skip
+    outcome: Annotated[Text, StringConstraints(max_length=300, pattern=ONE_LINE)]
+    decisions: list[Text] = Field([], max_length=8)
     action_items: list[ActionItem] = Field([], max_length=8)
-    questions_for_professor: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]] = Field([], max_length=5)  # fmt: skip
+    questions_for_professor: list[Annotated[Text, StringConstraints(max_length=500)]] = Field([], max_length=5)  # fmt: skip
     close: bool
 
 
@@ -183,7 +178,7 @@ class Meetings:
     def board(self, thread: str, entries: list[tuple[str, str, str | None]]) -> None:
         """Write ``(category, text, owner)`` entries to the thread's board as ``lab_manager``, one entry per call (spec Sec. 10, item 9).
 
-        A text over :data:`BOARD_ENTRY_CHARS` is split into numbered parts, ``(1/3) ...``. A 409 (the board changed) rereads the version and tries again,
+        A text over :data:`BOARD_ENTRY_CHARS` is split into numbered parts, ``(1/3) ...``. An entry already on the board (same category, text and owner) is not written again, so a repeated call after a crash adds nothing. A 409 (the board changed) rereads the version and tries again,
         at most :data:`BOARD_RETRIES` times.
 
         Raises
@@ -198,7 +193,7 @@ class Meetings:
         )
         reply = client.get(url, headers=headers)
         reply.raise_for_status()
-        version = reply.json()["version"]
+        version, have = reply.json()["version"], {(e["category"], e["text"], e.get("owner")) for e in reply.json()["entries"]}  # fmt: skip
         for category, text, owner in entries:
             parts = (
                 [
@@ -214,6 +209,12 @@ class Meetings:
                     "text": f"({n}/{len(parts)}) {part}" if len(parts) > 1 else part,
                     "owner": owner,
                 }
+                if (
+                    category,
+                    body["text"],
+                    owner,
+                ) in have:  # a repeated call after a crash: written already
+                    continue
                 for _ in range(BOARD_RETRIES):
                     reply = client.patch(
                         url,
@@ -249,6 +250,11 @@ class Meetings:
         """
         sub, flow, me = self.sub, self.flow, agent.lab_id
         problem = sub.find(Problem, a.problem)[0]
+        if agent.role == "student" and me not in flow.view.students_on(problem.id):
+            raise Refusal(
+                "invalid",
+                f"you are not on {problem.id}: a student calls meetings only on its own problems",
+            )
         called = sum(
             m.convener == me and m.problem == problem.id
             for m in list_records(sub.notebook, Meeting)
@@ -284,7 +290,7 @@ class Meetings:
             next_id(sub.notebook, Meeting),
         )
         deadline = self.now(sub.lab.communication.position_deadline_hours)
-        thread = flow.messenger.send(self.lab, self.said(me, f"Meeting {number} ({a.type}) on {problem.id}, called", f"{a.question} Agenda: {a.agenda} Evidence: {', '.join(a.evidence) or 'none'}. Give your position with submit_position before {deadline}; positions stay sealed until all are in or then, and are posted here after that"), members=expected, title=f"meeting {number}")  # fmt: skip
+        thread = flow.open_thread(self.lab, f"meeting {number}", self.said(me, f"Meeting {number} ({a.type}) on {problem.id}, called", f"{a.question} Agenda: {a.agenda} Evidence: {', '.join(a.evidence) or 'none'}. Give your position with submit_position before {deadline}; positions stay sealed until all are in or then, and are posted here after that"), expected)  # fmt: skip
         write_sealed(
             sub.state_dir,
             Sealed(target=number, round=1, expected=expected, deadline=deadline),
@@ -294,7 +300,6 @@ class Meetings:
         write_record(
             sub.notebook, record, packet, slug=slug(" ".join(a.question.split()[:6]))
         )
-        flow._threads = None  # the proxy's set of lab-managed threads is read again from the records (D-227)
         emit(sub.events, "meeting.opened", number, f"{me} called meeting {number} on {problem.id}; round 1: give your position with submit_position before {deadline}", data={"agent": expected})  # fmt: skip
         return {"meeting": number, "thread_id": thread, "position_deadline": deadline}
 
@@ -314,8 +319,15 @@ class Meetings:
             raise Refusal(
                 "invalid", f"{meeting.id} is not taking positions ({meeting.status})"
             )
+        if (
+            self.now() >= meeting.position_deadline
+        ):  # the step may not have unsealed yet, but the deadline is the deadline (D-226)
+            raise Refusal(
+                "invalid",
+                f"the deadline of {meeting.id}, round {meeting.round}, has passed",
+            )
         self.flow.messenger.check(
-            self.lab,
+            agent,  # the caller's own identity: a student's text obeys the student mention rule
             {
                 "text": self.said(
                     agent.lab_id, f"Position, round {meeting.round},", a.text
@@ -509,7 +521,16 @@ class Meetings:
                         / "resume.json"
                     ).exists()
                 ):
-                    self.checkers.assign("skeptic", target=f"{meeting.id}-r{meeting.round}", kind="meeting", inputs=[meeting.id], problem=meeting.problem, detail={"meeting": meeting.id, "round": meeting.round})  # fmt: skip
+                    target = f"{meeting.id}-r{meeting.round}"
+                    try:
+                        self.checkers.assign("skeptic", target=target, kind="meeting", inputs=[meeting.id], problem=meeting.problem, detail={"meeting": meeting.id, "round": meeting.round})  # fmt: skip
+                    except Exception as error:  # as ``Checkers.start_audits``: the owner is told once for each target, and the start is tried again at every step (D-192)
+                        if not any(e["event"] == "audit.start_failed" and e["subject"] == target for e in read_jsonl(sub.events.path)):  # fmt: skip
+                            logger.exception(
+                                "%s: its critique could not start; the next step tries again",
+                                target,
+                            )
+                            emit(sub.events, "audit.start_failed", target, f"the critique of {target} could not start and waits ({type(error).__name__}: {error}); the lab tries again at every step")  # fmt: skip
             except Exception:
                 logger.exception(
                     "meeting %s: its step failed; the next pass tries again", meeting.id

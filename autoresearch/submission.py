@@ -2373,17 +2373,14 @@ class Submission:
     def owed_positions(self, agent: str) -> list[str]:
         """Return the meetings whose position ``agent`` owes now: the Stop gate of spec Sec. 5.4 and Sec. 10, item 11 (D-226), the one place that says so.
 
-        Owed: the sealed file of a meeting (:mod:`autoresearch.sealed`) is still sealed, expects ``agent`` and has no entry from it, and its deadline has not passed
+        Owed: the meeting's record says ``positions`` and its sealed file (:mod:`autoresearch.sealed`) is of the same round (a crashed synthesis can leave the file one round ahead, where the agent could not give its position), is still sealed, expects ``agent`` and has no entry from it, and its deadline has not passed
         (after it the lab unseals without the position, so it holds the gate no longer). A replaced agent owes nothing.
         """
         if self.agent_state(agent) == "replaced":
             return []
         now = utc_now(self.clock().timestamp())
-        sealed = (
-            read_sealed(self.state_dir, m.id)
-            for m in list_records(self.notebook, Meeting)
-        )
-        return [s.target for s in sealed if s and s.unsealed_at is None and agent in s.expected and agent not in s.entries and now < s.deadline]  # fmt: skip
+        found = ((m, read_sealed(self.state_dir, m.id)) for m in list_records(self.notebook, Meeting) if m.status == "positions")  # fmt: skip
+        return [m.id for m, s in found if s and s.round == m.round and s.unsealed_at is None and agent in s.expected and agent not in s.entries and now < s.deadline]  # fmt: skip
 
     def require_summary(self, agent: Agent, approach: str) -> None:
         """Refuse with ``gate_checkpoint`` while ``agent`` owes a summary of ``approach``; the text names only a ``B-`` batch of its own trials.

@@ -515,8 +515,8 @@ class LabView:
             "alerts": [{"alert": a.id, "scope": a.scope.model_dump(), "reason": show(a.reason, "text")} for a in list_records(sub.notebook, Alert) if a.id not in cleared],
         }  # fmt: skip
         requests = list_records(sub.notebook, Request)
-        if sub.lab.lab.phase >= 3 and agent.role in ("student", "postdoc"):  # spec Sec. 10, item 11: who has submitted, never what  # fmt: skip
-            out["meetings"] = [{"meeting": m.id, "round": m.round, "status": m.status, "deadline": m.position_deadline, "owes_position": m.id in sub.owed_positions(me), "positions_in": sorted(s.entries) if (s := read_sealed(sub.state_dir, m.id)) and s.unsealed_at is None else None} for m in list_records(sub.notebook, Meeting) if m.status != "closed" and me in m.invitees]  # fmt: skip
+        if sub.lab.lab.phase >= 3 and agent.role in ("student", "postdoc"):  # spec Sec. 10, item 11: the convener and the postdoc see who has submitted, never what; the others only their own status  # fmt: skip
+            out["meetings"] = [{"meeting": m.id, "round": m.round, "status": m.status, "deadline": m.position_deadline, "owes_position": m.id in sub.owed_positions(me), "positions_in": sorted(s.entries) if me in (m.convener, "postdoc") and (s := read_sealed(sub.state_dir, m.id)) and s.unsealed_at is None else None} for m in list_records(sub.notebook, Meeting) if m.status != "closed" and me in m.invitees]  # fmt: skip
         if agent.role == "student":
             out |= self.student_view(me)
         elif agent.role == "postdoc":

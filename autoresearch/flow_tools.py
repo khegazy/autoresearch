@@ -1909,7 +1909,13 @@ class FlowTools:
         write_durable(
             sub.state_dir / "held_findings" / f"{f.id}.json", json.dumps(text), 0o600
         )
-        thread = f.thread_id or str(self.open_thread(sender, f.id, f.originator))
+        thread = f.thread_id or str(
+            self.open_thread(
+                sender,
+                f"finding {f.id}",
+                f"Discussion of finding {f.id}, by {f.originator}. Questions to its author and the answers are posted here by the lab.",
+            )
+        )
         held = self.make(Finding, **{**f.model_dump(), "claim": HELD, "not_yet_done": "", "affects": Tags(), "references": [], "claim_released": False, "thread_id": thread})  # fmt: skip
         write_record(sub.notebook, held, "")
         scores = ", ".join(
@@ -1942,17 +1948,17 @@ class FlowTools:
 
         return {"finding": finding_view(sub, f), "audit": shown(json.loads(audit_file.read_text())) if audit_file.exists() else None, "skeptic_check": f.skeptic_check}  # fmt: skip
 
-    def open_thread(self, sender: Agent, finding: str, author: str) -> int:
-        """Open the lab-managed thread of ``finding`` (written by ``author``) as ``sender`` with the lab, the postdoc and every student as members, and keep the proxy from letting agents write in it.
+    def open_thread(
+        self, sender: Agent, title: str, text: str, members: Sequence[str] | None = None
+    ) -> int:
+        """Open a lab-managed thread titled ``title`` with first message ``text`` as ``sender``, and keep the proxy from letting agents write in it.
 
-        The first message says only that the thread exists: a held claim is never posted to the_lab.api, so no member can read it there (spec Sec. 5.5.8, *mine*).
+        ``members`` default to the lab, the postdoc and every student (a key finding's thread); a meeting names its own (D-227). ``sender`` is never a member
+        in its own list. A key finding's first message says only that the thread exists: a held claim is never posted to the_lab.api, so no member can read
+        it there (spec Sec. 5.5.8, *mine*).
         """
-        members = [
-            m
-            for m in dict.fromkeys(["lab_manager", "postdoc", *self.students()])
-            if m != sender.lab_id
-        ]
-        thread = self.messenger.send(sender, f"Discussion of finding {finding}, by {author}. Questions to its author and the answers are posted here by the lab.", members=members, title=f"finding {finding}")  # fmt: skip
+        members = [m for m in dict.fromkeys(members if members is not None else ["lab_manager", "postdoc", *self.students()]) if m != sender.lab_id]  # fmt: skip
+        thread = self.messenger.send(sender, text, members=members, title=title)
         self._threads = None if self._threads is None else self._threads | {thread}
         return thread
 
