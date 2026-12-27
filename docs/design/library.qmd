@@ -86,8 +86,8 @@ network. Three callers use it:
 
 ## 5. The console form
 
-On the dashboard, from phase 2, a section "References to check" lists each entry whose identifier is a plain URL and that is not
-verified: key, title, authors, year and the URL, all as plain text (never a live link, R-SHOW). Its button calls
+On the Library page (`/library`, D-229; the form moved there from the dashboard), from phase 2, the table of references has a verify button on each entry whose identifier is a plain URL and that is not
+verified; the row shows key, title, authors, year and the URL, all as plain text (never a live link, R-SHOW). The same page adds a paper for the postdoc (`Library.add` as the professor). Its button calls
 `Library.verify_url(key, who, shown)`; the form carries a hash of the entry as listed, and the call is refused if the entry has
 changed since, so a verification covers only what the owner saw. It writes `lab_verified = {professor <time>}` (`stand_in` on the stand-in's console). The form
 carries only the key, so no text of the owner reaches an agent through it. The owner is told to open the link and verify only

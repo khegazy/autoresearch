@@ -195,7 +195,7 @@ AGENT_TEXT = {
     "agent.idle": "Its last message",
     "intent.notice": "The peer's words",
     "key_finding.released": "The claim",
-    "finding.retracted": "The postdoc's reason",
+    "finding.retracted": "The reason",
     "finding.asked": "The question",
     "finding.answered": "The answer",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)

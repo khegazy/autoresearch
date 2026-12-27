@@ -354,6 +354,9 @@ def test_every_text_box_of_an_owner_page_is_listed_and_ids_and_hashes_are_not_ch
         "/experiments",
         "/meetings",
         "/timeline",
+        "/findings",
+        "/library",
+        "/plan",
     ):
         seen |= set(
             re.findall(
@@ -361,9 +364,9 @@ def test_every_text_box_of_an_owner_page_is_listed_and_ids_and_hashes_are_not_ch
                 owner.get(page).text,
             )
         )
-    assert seen == set(TEXT_FIELDS) | {
-        "belongs_to"
-    }  # belongs_to is an id, checked by FlowTools.post_idea_note
+    # belongs_to is an id, checked by FlowTools.post_idea_note; q is the text filter of a GET form, which reaches no agent; this lab has no
+    # library, so the library's two boxes (identifier, bibtex) are listed by tests/test_console_phase4.py instead
+    assert seen == (set(TEXT_FIELDS) - {"identifier", "bibtex"}) | {"belongs_to", "q"}
     digits = re.sub(
         r"\D", "", repr(next(iter(expected(released).values())))
     )  # the digits of a hidden number, as a hash

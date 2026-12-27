@@ -90,6 +90,7 @@ from autoresearch.flow_tools import (
     ClearAlert,
     FlowTools,
     RaiseAlert,
+    SetFindingStatus,
     audits_of,
 )
 from autoresearch.investigator import (
@@ -99,7 +100,14 @@ from autoresearch.investigator import (
     section_numbers,
 )
 from autoresearch.lab_tools import Refusal, run_locked
-from autoresearch.library import describe, fingerprint, identity
+from autoresearch.library import (
+    KEY,
+    Library,
+    LibraryAdd,
+    Looked,
+    describe,
+    fingerprint,
+)
 from autoresearch.pings import HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
@@ -115,8 +123,12 @@ from autoresearch.records import (
     Checkpoint,
     Digest,
     Direction,
+    Finding,
     Handoff,
+    IdeaCard,
+    IdeaNote,
     Investigation,
+    Memo,
     Problem,
     Question,
     Report,
@@ -178,7 +190,7 @@ STANDIN_HIDDEN_PROPOSALS = (
     *EVALUATION_CHANGES,
     "hidden_patch_run",
 )  # subject types whose proposal may name the ranking or the evaluation, and the patch that reads hidden cases
-PAGES = ("/", "/needs", "/experiments", "/meetings", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/settings", "/pulls")  # fmt: skip
+PAGES = ("/", "/needs", "/experiments", "/meetings", "/findings", "/library", "/plan", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/settings", "/pulls")  # fmt: skip
 # The pages with an id in the path, and what the id must look like (``records.WIDTH``). The id is checked here, before any
 # record or file is looked for, so no path is ever built from an unchecked string.
 DETAIL = {
@@ -188,25 +200,49 @@ DETAIL = {
     "/meetings": rf"(?:R-[0-9]{{{WIDTH['R']},}}|Q-[0-9]{{{WIDTH['Q']},}})",
     "/hidden": rf"C-P-[0-9]{{{WIDTH['P']},}}-(?:[0-9]{{2,}}|R[1-9][0-9]*)",  # a candidate id (``records.Candidate``); the owner's page, after the verdict is released
 }  # fmt: skip
-FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}"}  # the query parameters a page takes, and what each may be  # fmt: skip
+FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}", "q": r"[ -~]{0,100}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs",
     "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
-    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/",
+    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
 }  # fmt: skip
-NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
+NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/findings": "Findings", "/library": "Library", "/plan": "Plan", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
 # The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
 # stays off the stand-in's page until someone decides. ``trial.state`` is shown only where the state changed.
 STANDIN_EVENTS = frozenset({
     "trial.state", "report.marked", "report.accepted_by_postdoc", "question.answered", "alert.raised", "alert.cleared",
     "digest.ready", "checkpoint.posted", "key_finding.posted", "key_finding.finalized",
 })  # fmt: skip
+# The decision kinds the stand-in's Plan page lists (D-229, *mine*): a list of what may be shown, as for the timeline, so a kind added later
+# stays off the page until someone decides. Left out: ``acceptance`` (a verdict and a score), ``alert_hold`` and ``review_voided`` (they name
+# runs), ``config_reload``, ``capability_rejected``, ``takeover``, ``reference_change``, ``digest_read`` and ``originator_disowned``.
+STANDIN_DECISIONS = frozenset({
+    "approval", "mark", "direction_decision", "method_disagreement", "refinement_reversal", "budget_allocation", "pool_extension",
+    "allowance_restore", "alert_cleared",
+})  # fmt: skip
+STAGES = {
+    "open": ("open", "proposed"),
+    "promoted": ("promoted", "chosen"),
+    "parked": ("parked",),
+    "dropped": ("dropped",),
+}  # the Dashboard's idea board: the columns, and the ``idea_note.status`` or ``idea_card.status`` values each holds
+DECISIONS_SHOWN = 200  # decisions on the Plan page
 SHOWN_MAX = 20_000  # characters of any one agent text on a page
 # The owner's boxes whose text reaches an agent (a reply, a reason on an approval or a mark, an alert's reason and patterns, the
 # direction, an idea, the message to the postdoc); :meth:`Console.refuse_hidden_numbers` reads exactly these fields. The other
 # fields of a form are ids and hashes (``belongs_to`` is checked as an id by ``FlowTools.post_idea_note``); a test lists the
 # fields of every owner form against this tuple, so a box added later cannot stay unguarded.
-TEXT_FIELDS = ("reason", "text", "paths", "data", "title", "goal", "idea")
+TEXT_FIELDS = (
+    "reason",
+    "text",
+    "paths",
+    "data",
+    "title",
+    "goal",
+    "idea",
+    "identifier",
+    "bibtex",
+)
 MIN_SIGNIFICANT, MAX_SIGNIFICANT = (
     3,
     17,
@@ -605,6 +641,26 @@ class Console:
                 return f'<a href="{page}/{ident_}">{ident_}</a>'
         return self.t(ident_)
 
+    def by(self, writer: str, text: str) -> str:
+        """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab."""
+        return f'<div class="agent"><p class="by">written by {self.t(writer)}, not checked by the lab</p>{self.t(text, True)}</div>'
+
+    def matches(self, query: str | None, *texts: str) -> bool:
+        """Say whether ``query`` (``?q=``) is in any of ``texts``, in upper or lower case; the stand-in's texts are searched as it sees them, so a hidden id cannot be found."""
+        haystack = " ".join(texts)
+        return (
+            not query
+            or query.lower()
+            in (
+                HIDDEN_ID.sub("<hidden>", haystack) if self.standin else haystack
+            ).lower()
+        )
+
+    @property
+    def library(self) -> Library | None:
+        """The reference library, or ``None`` in a lab without one and before phase 2, when the library tools are off (spec Sec. 5.2); its page and forms ask this."""
+        return self.sub.library if self.sub.lab.lab.phase >= 2 else None
+
     @property
     def wandb(self) -> Wandb | None:
         """The ``wandb`` block of ``lab.yaml`` for the owner's pages; ``None`` for the stand-in's console and with the upload off (D-072, Q-UI-14)."""
@@ -757,12 +813,26 @@ class Console:
             raise Refused(404, "no such page")
         query = {k: v for k, v in request.query_params.items() if k in FILTERS}
         if bad := [k for k, v in query.items() if not re.fullmatch(FILTERS[k], v)]:
-            raise Refused(400, f"the {bad[0]} filter is not an id")
+            raise Refused(400, f"the {bad[0]} filter is not valid")
         banner = ""
         if method == "POST":
             # Not under the lab's lock: a stop may take minutes, and the settings' reload takes that lock itself.
             run = asyncio.to_thread if path == "/agent" else partial(run_locked, self.settings_lock if path == "/settings" else self.lock)  # fmt: skip
-            banner = await run(self.act, path, form)
+            prepared = None
+            if (
+                path == "/library_add" and self.library
+            ):  # the lookup is slow, so it is made before the lab's lock, as the tools' ``prepare`` step is (``Library.prepare``)
+                add = LibraryAdd(
+                    identifier=form.get("identifier", "").strip(),
+                    bibtex=form.get("bibtex", "").strip() or None,
+                )
+                prepared = (
+                    add,
+                    await asyncio.to_thread(
+                        self.library.prepare, SimpleNamespace(lab_id=self.who), add
+                    ),
+                )
+            banner = await run(self.act, path, form, prepared)
         # The research pages in three steps (plan Sec. 3.7): what to read, found under the lab's lock (which also
         # refuses an unknown id); the trials' files, the thread and the journal, read outside it; the page, composed under it.
         wanted = await run_locked(self.lock, self.wanted, page, ident) if method == "GET" and (ident or page in ("/timeline", "/needs")) else {}  # fmt: skip
@@ -841,6 +911,12 @@ class Console:
             out.append(self.trial_page(ident, reads))
         elif page == "/meetings":
             out.append(self.meetings(ident, rec, reads))
+        elif page == "/findings":
+            out.append(self.findings(form, query, rec))
+        elif page == "/library":
+            out.append(self.library_page(form))
+        elif page == "/plan":
+            out.append(self.plan(rec, decisions))
         elif page == "/timeline":
             out.append(self.timeline(query, reads))
         elif page == "/hidden":
@@ -848,16 +924,11 @@ class Console:
         elif page == "/needs":
             needs = self.needs(rec, decisions)
 
-            def by(
-                writer: str, text: str
-            ) -> str:  # agent prose under its writer's name (console plan R4), so it cannot read as the lab
-                return f'<div class="agent"><p class="by">written by {t(writer)}, not checked by the lab</p>{t(text, True)}</div>'
-
             out.append("<h2>Approvals</h2>")
             for request in needs["approvals"]:
                 s = request.subject
                 change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
-                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{by(request.requested_by, request.note)}{self.study_html(request, by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{self.by(request.requested_by, request.note)}{self.study_html(request, self.by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
@@ -871,25 +942,25 @@ class Console:
                     ValueError,
                 ):  # no resume record of the asker: the page still shows the question, without follow-ups
                     asker = None
-                follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{by(q.originator, m.get('text', ''))}" for m in later if m.get("from_agent") == asker)  # fmt: skip
-                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
+                follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{self.by(q.originator, m.get('text', ''))}" for m in later if m.get("from_agent") == asker)  # fmt: skip
+                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{self.by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
             for a in needs["alerts"]:
-                out.append(f"<article><h3>{t(a.id)}</h3>{by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(a.id)}</h3>{self.by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
             raising = '<p><textarea name="paths" rows="2" cols="60" placeholder="file patterns, one per line"></textarea></p><p><textarea name="data" rows="2" cols="60" placeholder="data paths, one per line"></textarea></p><p><textarea name="reason" rows="2" cols="60" placeholder="reason"></textarea></p>'  # fmt: skip
             out += ["<h3>Raise an alert</h3>", form("/raise", None, raising, ("raise",)), "<h2>Reports awaiting your mark</h2>"]  # fmt: skip
             # The live run of 18 Dec 2026: a professor told nothing waited for an audit phase 1 never runs (D-082).
             phase1_checks = "<p>Phase 1 runs no code review, skeptic audit or citation and number checks, so a report's review, audit and checks fields read placeholder: judge it on its trials.</p>" if sub.lab.lab.phase == 1 else ""  # fmt: skip
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
-                beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{by(a.skeptic, a.method_vs_code)}" for a in audits_of(r, rec(Audit)))  # fmt: skip
+                beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{self.by(a.skeptic, a.method_vs_code)}" for a in audits_of(r, rec(Audit)))  # fmt: skip
                 if (
                     blocked := self.flow.audit_block(r)
                 ):  # the approve button waits for the audit; reject and send back do not
                     beside += f"<p>{t(blocked)}</p>"
                 if r.checks != "placeholder":
                     beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{self.by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Checkers waiting for you</h2>")
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
@@ -927,12 +998,19 @@ class Console:
                 out += [f"<tr><td>{t(r['rank'])}</td><td>{t(r['candidate']) if r['status'] == 'under_evaluation' else self.link(r['candidate'])}</td><td>{t(r['approach'])}</td><td>{t(r['status'])}</td><td>{t(r['full_rounded'])}</td><td>{t(r['working_mean'])}</td></tr>" for r in self.flow.trials.ranked(p.id)]  # fmt: skip
                 out.append("</table>")
         elif page == "/digest":
-            digests = list_records(sub.notebook, Digest)
-            if digests:
-                latest = digests[-1]  # the records' own order (``list_records``)
-                commentary = sub.notebook / "digests" / f"{latest.id}.commentary.md"
-                out.append(f"<h2>{t(latest.id)}</h2>{t(sub.find(Digest, latest.id)[1], True)}{t(commentary.read_text(), True) if commentary.exists() else ''}{form('/digest_read', {'digest': latest.id}, '', ('mark read',))}")  # fmt: skip
-            else:
+            q = query.get("q", "")
+            out.append(f'<form method="get" action="/digest"><input name="q" maxlength="100" value="{t(q)}"><button>search</button></form>')  # fmt: skip
+            digests = list_records(sub.notebook, Digest)[
+                ::-1
+            ]  # every digest, newest first
+            for d in digests:
+                commentary = sub.notebook / "digests" / f"{d.id}.commentary.md"
+                body = sub.find(Digest, d.id)[1] + (
+                    "\n\n" + commentary.read_text() if commentary.exists() else ""
+                )
+                if self.matches(q, d.id, body):
+                    out.append(f"<h2>{t(d.id)}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
+            if not digests:
                 out.append("<p>No digest has been written yet.</p>")
             disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
             out.append("<h2>Items the postdoc made from your words</h2>")
@@ -1437,13 +1515,15 @@ class Console:
         out.append(
             f"</ul><h3>Add an idea</h3>{form('/idea', None, fields, ('post idea',))}"
         )
-        if (
-            sub.library is not None and sub.lab.lab.phase >= 2
-        ):  # references the lab cannot look up: only you can verify a plain URL (spec Sec. 5.2, library_verify)
-            urls = [s for k, e in sub.library.entries().entries.items() if identity(e)[0] == "url" and not (s := describe(k, e))["verified"]]  # fmt: skip
-            out.append("<h2>References to check</h2><p>Open each link yourself. Verify only if the title and authors below are what the page says.</p><ul>")  # fmt: skip
-            out += [f'<li><span class="agent">{t(s["key"])}: {t(s["title"])}, {t("; ".join(s["authors"]))} ({t(s["year"])}), {t(s["identifier"].removeprefix("url:"))}</span> <span class="by">written by an agent, not checked by the lab</span> {form("/verify_url", {"key": s["key"], "shown": fingerprint(s)}, "", ("verify",))}</li>' for s in urls] or ["<li>none</li>"]  # fmt: skip
-            out.append("</ul>")
+        cards = [
+            *rec(IdeaNote),
+            *rec(IdeaCard),
+        ]  # the board: one column per stage, notes and cards alike (D-229)
+        columns = {
+            stage: [c for c in cards if c.status in statuses]
+            for stage, statuses in STAGES.items()
+        }
+        out.append("<h2>Idea board</h2><table><tr>" + "".join(f"<th>{stage} ({len(held)})</th>" for stage, held in columns.items()) + "</tr><tr>" + "".join("<td><ul>" + "".join(f'<li>{self.link(c.id)}: <span class="agent">{t(c.idea if isinstance(c, IdeaNote) else c.title)}</span> <span class="by">written by {t(c.originator)}, not checked by the lab</span></li>' for c in held) + "</ul></td>" for held in columns.values()) + "</tr></table>")  # fmt: skip
         out.append(
             f"<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}"
         )
@@ -1704,6 +1784,117 @@ class Console:
         rows = "".join(f"<tr><td>{self.t(e.at)}</td><td>{self.t(e.event)}</td><td>{self.link(e.subject)}</td><td>{self.t(e.summary)}</td></tr>" for e in reversed(shown[-TIMELINE_EVENTS:]))  # fmt: skip
         return f"<table><tr><th>time</th><th>event</th><th>subject</th><th>summary</th></tr>{rows}</table>"
 
+    def findings(
+        self,
+        form: Callable[..., str],
+        query: dict[str, str],
+        rec: Callable[[type], list],
+    ) -> str:
+        """Return ``/findings`` (D-229): the ledger newest first, ``?problem=`` and ``?q=`` (a text filter) narrowing it, and "mark as wrong" on each finding not retracted yet.
+
+        A finding's claim is the notebook's own text, so a held claim shows the lab's sentence that it is held. The button calls
+        :meth:`autoresearch.flow_tools.FlowTools.set_finding_status` (:meth:`act`), which tells the agents that cited the finding.
+        """
+        t, q, problem = self.t, query.get("q", ""), query.get("problem")
+        shown = [
+            f for f in sorted(rec(Finding), key=lambda f: (f.created_at, f.id), reverse=True)
+            if (problem is None or problem in f.problems) and self.matches(q, f.id, f.claim, f.category, f.status, f.originator, f.not_yet_done, *f.references, *(r.reason for r in f.responses.values()))
+        ]  # fmt: skip
+        out = [f'<form method="get" action="/findings"><input name="q" maxlength="100" value="{t(q)}"><button>search</button></form><p>{len(shown)} findings shown.</p>']  # fmt: skip
+        reason = '<p><textarea name="reason" rows="2" cols="60" maxlength="400" placeholder="reason (required)"></textarea></p>'
+        for f in shown:
+            judged = {
+                None: "not judged yet",
+                True: "warranted",
+                False: "not warranted",
+            }[f.warranted]
+            held = (
+                ""
+                if f.claim_released
+                else "<p>The claim is held by the lab and has not been shown to the agents.</p>"
+            )
+            answers = "".join(f"<li>{t(who)}: {t(r.response)}: {t(r.reason)} <span class=\"by\">written by {t(who)}, not checked by the lab</span></li>" for who, r in sorted(f.responses.items()))  # fmt: skip
+            out.append(
+                f"<article><h3>{t(f.id)}: {t(f.status)}{', key finding' if f.key else ''}</h3><p>Problems: {', '.join(self.link(p) for p in f.problems)}. Category: {t(f.category)}. The postdoc's check: {judged}. Route: {t(f.route)}.</p>"
+                f"{self.by(f.originator, f.claim)}{held}<p>Evidence: {', '.join(self.link(x) for x in f.evidence_trial_ids) or 'none'}.</p>"
+                + (f"<p>Not yet done: <span class=\"agent\">{t(f.not_yet_done)}</span></p>" if f.not_yet_done else "")
+                + (f"<p>References: {t(', '.join(f.references))}</p>" if f.references else "")
+                + (f"<p>Responses of the students:</p><ul>{answers}</ul>" if answers else "")
+                + (form("/retract", {"finding": f.id}, reason, ("mark as wrong",)) if f.status != "retracted" else "")
+                + "</article>"
+            )  # fmt: skip
+        return "".join(out)
+
+    def library_page(self, form: Callable[..., str]) -> str:
+        """Return ``/library`` (D-229): every reference with its verified state and evidence cards, the verify button of a plain URL, and the form that adds a paper for the postdoc (:meth:`act`).
+
+        The lab verifies an arXiv id or a DOI itself; only a plain URL waits for the owner (spec Sec. 5.2, ``library_verify``).
+        """
+        t, lib = self.t, self.library
+        if lib is None:
+            return "<p>This lab has no reference library before phase 2.</p>"
+        rows = []
+        for key, entry in lib.entries().entries.items():
+            d = describe(key, entry)
+            cards = ""
+            for path in (
+                sorted((lib.root / "evidence" / key).glob("*.md"))
+                if KEY.match(key)
+                else ()
+            ):
+                try:  # a card is ``---``, its front matter, ``---`` and the claim, written by ``Library.evidence_card``
+                    _, head, claim = path.read_text().split("---\n", 2)
+                    card = yaml.safe_load(head)
+                    cards += f"<article>Evidence card: {t(card['place'])}, by {t(card['by'])}, {t(card['at'])}<pre>{t(claim)}</pre></article>"
+                except (ValueError, KeyError, TypeError, yaml.YAMLError):
+                    cards += f"<article>Evidence card {t(path.name)} could not be read.</article>"
+            verify = (
+                form(
+                    "/verify_url",
+                    {"key": key, "shown": fingerprint(d)},
+                    "",
+                    ("verify",),
+                )
+                if d["identifier"].startswith("url:") and not d["verified"]
+                else ""
+            )
+            rows.append(f'<tr><td>{t(key)}</td><td class="agent">{t(d["title"])}</td><td>{t("; ".join(d["authors"]))}</td><td>{t(d["year"])}</td><td>{t(d["identifier"])}</td><td>{"verified" if d["verified"] else "not verified"} {verify}</td></tr><tr><td colspan="6">{cards}</td></tr>')  # fmt: skip
+        adding = '<p><input name="identifier" size="60" placeholder="arXiv id, DOI or plain URL"></p><p><textarea name="bibtex" rows="4" cols="60" placeholder="BibTeX entry (needed for a plain URL)"></textarea></p>'
+        return (
+            "<p>Titles and authors are written by agents, not checked by the lab. For a plain URL, open the link yourself and verify only if the title and authors are what the page says.</p>"
+            f"<table><tr><th>key</th><th>title</th><th>authors</th><th>year</th><th>identifier</th><th>state</th></tr>{''.join(rows)}</table><h2>Add a paper for the postdoc</h2>{form('/library_add', None, adding, ('add',))}"
+        )
+
+    def plan(self, rec: Callable[[type], list], decisions: list) -> str:
+        """Return ``/plan`` (D-229): the directions, the problem statements, the memos and the decision log, each newest first.
+
+        The stand-in's log lists only the kinds of :data:`STANDIN_DECISIONS`, and no approval of a hidden request.
+        """
+        t, hidden = self.t, self.sub.hidden_requests() if self.standin else set()
+        out = ["<h2>Directions</h2>"]
+        out += [f"<article><h3>{t(d.id)}: {t(d.title)}</h3>{self.by(d.originator, d.goal)}<p class=\"by\">set at {t(d.created_at)}</p></article>" for d in sorted(rec(Direction), key=lambda d: (d.created_at, d.id), reverse=True)]  # fmt: skip
+        out.append("<h2>Problems</h2>")
+        out += [f"<article><h3>{self.link(p.id)}</h3>{self.by(p.originator, f'Question: {p.question}\n\nSuccess test: {p.success_test}\n\nBaseline: {p.baseline}')}</article>" for p in sorted(rec(Problem), key=lambda p: (p.created_at, p.id), reverse=True)]  # fmt: skip
+        out.append("<h2>Memos</h2>")
+        for m in sorted(rec(Memo), key=lambda m: (m.created_at, m.id), reverse=True):
+            underway = "".join(
+                f"<li>{self.link(r.approach)}: {t(r.reason)}</li>"
+                for r in m.refinements_underway
+            )
+            waiting = "".join(
+                f"<li>{t(w.item)}: {t(w.recommendation)}</li>"
+                for w in m.direction_changes_waiting
+            )
+            out.append(f"<article><h3>{t(m.id)}: {t(m.period.start)} to {t(m.period.end)}</h3>{self.by(m.originator, self.sub.find(Memo, m.id)[1])}<p>Refinements underway:</p><ul>{underway}</ul><p>Direction changes waiting:</p><ul>{waiting}</ul></article>")  # fmt: skip
+        log = [
+            d
+            for d in reversed(decisions)
+            if not self.standin
+            or (d.kind in STANDIN_DECISIONS and d.target not in hidden)
+        ]
+        rows = "".join(f"<tr><td>{t(d.at)}</td><td>{t(d.kind)}</td><td>{t(d.by)}</td><td>{self.link(d.target)}</td><td>{t(d.value if d.value is not None else '')}</td><td>{t(d.reason or '')}</td></tr>" for d in log[:DECISIONS_SHOWN])  # fmt: skip
+        return "".join(out) + f'<h2>Decision log (newest {DECISIONS_SHOWN})</h2><table><tr><th>time</th><th>kind</th><th>by</th><th>target</th><th>value</th><th>reason</th></tr>{rows}</table><p><a href="/message">Comment to the postdoc</a></p>'  # fmt: skip
+
     def hidden(self, c: Candidate) -> dict[str, list]:
         """Return the hidden numbers of a candidate whose verdict is released (call under the lab's lock): the one reader of them, for :meth:`hidden_page` and :meth:`refuse_hidden_numbers`.
 
@@ -1860,8 +2051,15 @@ class Console:
         reply.raise_for_status()
         return reply.json()["thread"]["id"] if thread is None else thread
 
-    def act(self, path: str, form: dict[str, str]) -> str:
+    def act(
+        self,
+        path: str,
+        form: dict[str, str],
+        prepared: tuple[LibraryAdd, Looked | None] | None = None,
+    ) -> str:
         """Run one POST action and return the notice to show (call under the lab's lock, except ``/agent``).
+
+        ``prepared`` is what :meth:`answer` made before the lock for the action: the :class:`~autoresearch.library.LibraryAdd` and its lookup, for ``/library_add``.
 
         Raises
         ------
@@ -1970,10 +2168,23 @@ class Console:
             path == "/idea"
         ):  # the one writer is FlowTools.post_idea_note, which checks the caps and the ids
             return f"{self.flow.post_idea_note(who, need('idea'), [], need('belongs_to'))} posted"
-        if path == "/verify_url":  # the one writer is Library.verify_url
-            if sub.library is None or sub.lab.lab.phase < 2:
+        if path in (
+            "/verify_url",
+            "/library_add",
+        ):  # the writers are Library.verify_url and Library.add, as the professor
+            if self.library is None:
                 raise Refused(404, "no such page")
-            return f"{sub.library.verify_url(need('key'), who, need('shown'))} verified by you"
+            if (
+                path == "/library_add"
+            ):  # ``prepared`` is the lookup that :meth:`answer` made before the lab's lock
+                made = self.library.add(SimpleNamespace(lab_id=who), *prepared)
+                return f"{made['key']} added, {'verified' if made['verified'] else 'not verified yet'}"
+            return f"{self.library.verify_url(need('key'), who, need('shown'))} verified by you"
+        if (
+            path == "/retract"
+        ):  # the one writer is FlowTools.set_finding_status; its retraction path tells the agents that cited the finding
+            made = self.flow.set_finding_status(SimpleNamespace(lab_id=who), SetFindingStatus(finding=need("finding"), status="retracted", reason=need("reason")))  # fmt: skip
+            return f"{made['finding']} marked as wrong"
         if path in (
             "/pr_merge",
             "/pr_close",
