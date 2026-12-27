@@ -41,7 +41,7 @@ Revision 1) sit beside the Phase 1 pages; what each shows is in [the user page](
 | `/students/<agent>` | `Console.student_page` | `student_view`, the approach notes, `Console.summary`. |
 | `/experiments`, `/experiments/<A-id or P-id>` | `Console.experiments`, `Console.experiment` | `Submission.approach_trials(ident, VISIBLE_KINDS)` (`Console.subject`), `Console.configurations`, `Console.seed_table` (`summarize`, `moments`), `Console.curves` (`rread` mode `series`). |
 | `/trials/<T-id>` | `Console.trial_page` | The run's records, `TrialTools.score`, `rread` modes `series` and `tail`. |
-| `/meetings`, `/meetings/<R-id or Q-id>` | `Console.meetings` | Records; the thread with `GET /api/v1/threads/{id}?peek=1&limit=50`, 5 s timeout. |
+| `/meetings`, `/meetings/<R-id, Q-id or M-id>` | `Console.meetings` | Records, and for an `M-id` the sections of the meeting's file; the thread with `GET /api/v1/threads/{id}?peek=1&limit=50`, 5 s timeout. |
 | `/timeline` | `Console.timeline` | The journal (`events.jsonl`), read outside the lock. |
 | `/hidden/<C-id>` (owner only, after release) | `Console.hidden_page`, `Console.hidden` | `TrialTools.released_candidates`, the candidate record, `Candidate.effective_runs` and `TrialTools.grid`, the reader the acceptance test uses for the hidden scores. See "Hidden numbers after release" below. |
 
@@ -135,13 +135,33 @@ The Phase 1 pages:
   `sha256` and a mark against the report's `record_sha256`; a stale hash, a request that is already
   closed or a report that is not waiting is refused, and the decision written is the one
   `FlowTools.apply_approved` reads.
+  From Phase 3 each open alert also has a "tag finished trials" form (the `alert_hold` decision), and a reject mark spreads to the work built
+  on the report's approach (D-2xx); an alert the postdoc cleared stays on this page while the professor's hold on finished trials is in force, until he or the
+  stand-in clears it; the writer of both, and of the reversal below, is `FlowTools.tag_work`.
+- **Reversal (Phase 3).** The page of a refinement approach (`/experiments/A-...`) has a "reverse" form: the approach stops (`abandoned`),
+  its trials not yet finished are cancelled (`Submission.cancel_now`, as the student's `cancel_trial`), the node-hours it spent at that moment are written off in a `refinement_reversal` decision (the page shows the current charge beside it), and its trials and
+  findings are tagged `refinement_reversed`. The tags, derived by `Submission.tags` from the decision log, are listed on the experiment and trial
+  pages; `Checkers.count` moves tagged trials out of `counted` (counting only, no score changes).
 - **Agents.** Role, state and stop reason, the time of the latest line of the agent in the proxy
   request log, refusal counts per rule (counts only), and the buttons pause, stop, resume and, for
-  students only, replace.
+  students only, replace. From `lab.phase` 3, an away-mode switch (form `/away`, button `on` or `off`) calls `Control.command("away")`.
 - **Leaderboard.** `TrialTools.ranked` for each problem: rank, candidate, status, the full score
   rounded to `delta`, and the working mean. It never returns the ranking keys.
-- **Digest.** The latest digest and the postdoc's commentary, a "mark read" button (`digest_read`),
-  and the items whose originator is `professor_present`, each with "not mine" (`originator_disowned`).
+- **Digest.** Every digest with the postdoc's commentary, newest first, `?q=` a case-blind text search (printable ASCII, at
+  most 100 characters, `console.FILTERS`), from phase 3 the digests of the owner's last away period (`state/away.json`) listed by id above them, a "mark read" button on each (`digest_read`), and the items whose originator is
+  `professor_present`, each with "not mine" (`originator_disowned`).
+- **Findings, Library, Plan and the idea board (D-229).** Each page is built for both consoles with R-SHOW and R-VIEW, in
+  `Console.render`; none reads outside the lab's lock, so `Console.wanted` is unchanged. `/findings` (`?problem=`, `?q=`)
+  lists the findings newest first with status, the postdoc's check, evidence trials, the students' responses and, for a finding
+  not retracted, "mark as wrong" (`/retract`, a reason is required), which calls `FlowTools.set_finding_status` with the console's
+  `who`; its retraction path tells the agents. A held claim shows the lab's sentence that it is held; the held file is never read.
+  `/library` lists every reference with its verified state and evidence cards, a verify button for each unverified plain
+  URL (moved from the dashboard) and "add a paper for the postdoc" (`/library_add`: `Library.prepare` runs before the lab's lock
+  and `Library.add` under it); its forms exist from phase 2 only. `/plan` lists directions, problem statements and memos and the
+  decision log (newest 200), each newest first; the stand-in's log lists only `console.STANDIN_DECISIONS` and no approval of a
+  hidden request. "Comment" is a link to the message to the postdoc. The dashboard's "Idea board" has one column per stage
+  (`console.STAGES`: idea notes and idea cards together). The search boxes are GET forms and carry no CSRF token (they change
+  nothing and a token would show in the address).
 - **Message to the postdoc.** Posted as `lab_manager` with the prefix `[professor]` (`[stand-in]`), in
   the thread named in `state/professor_thread.json` (`{"thread_id": n}`; made on the first message).
 - **Test settings** (stand-in only). See Section 4.

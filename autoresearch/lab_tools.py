@@ -51,6 +51,7 @@ CODES = frozenset({
     "duplicate_open", "too_many_open", "rate_limited", "fetch_refused", "folder_over",
     "unreviewed", "review_pending", "review_failed",
     "checks_failed", "audit_pending", "github_unavailable",
+    "pending",  # ``amend_item`` (D-223): a locked-field edit while a ``direction_change`` request on the item is open
 })  # fmt: skip
 TOOLS_PATH = "/lab/v1/tools"
 # The markup of a model's own tool call: in an argument, it means the model ran several arguments into one (the live

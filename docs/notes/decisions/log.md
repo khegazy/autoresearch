@@ -4209,6 +4209,39 @@ quiet moment instead.
 - **Reverse if:** Phase 3 runs show the postdoc restoring units through the console rather than by reply, or students
   needing to file on a problem they do not work on (for example an `overlap` request about another student's problem).
 
+**D-232. Refinement of accepted candidates, ablations and the memo, as built (lead, 27 Dec 2026; Phase 3 plan, package R).**
+- **Why.** D-228 extends gate 8a to every refinement; D-051 gives the student's refine-or-skip proposal and the
+  postdoc's `refinement_skip`; R5-33 makes an ablation its own approach; Plan L301 keeps an idea's developer off its
+  ablation; the memo is Plan L1276's daily note to the professor.
+- **What is decided.** `refines` takes `baseline` or a `C-` id (phase 2: `baseline` only); a rejected, unknown, skipped
+  or already-refined candidate is refused. The proposal is a request with reason `refinement` (not judged); the postdoc
+  decides with the new `skip_refinement`. `ablates` names an accepted approach of the same problem; one live ablation
+  per approach, rounds counted across all its ablations (`ablation.max_rounds`, default 2 as in Sec. 2.3); the idea's
+  developer may not run it; its comparison arm is the ablated approach's newest accepted candidate, not the current best;
+  it has no pool share and cannot be nominated. A refinement of an older accepted candidate keeps the current best as
+  its comparison arm, because it aims to become the best and acceptance still goes through the hidden check.
+  `write_memo` (postdoc, phase 3) refuses typed numbers; the lab fills `period`, `refinements_spent` (milli-node-hours,
+  the same `Submission.spent` the gate uses, both arms, hidden runs excluded) and `waiting_approvals`, and lists every
+  live refinement itself. The memo is linked from the digest and shown on "Needs you", placeholders filled, until a
+  digest is read after it. Review fixes: the placeholders, the per-approach ablation cap, the ablation's reference arm,
+  the refinements the postdoc left out. Deferred: the postdoc's "needs no ablation" record (R5-33).
+- **Reverse if:** Phase 3 runs show ablations that need their own pool share, or the professor wants a refinement of
+  an older candidate compared with that candidate rather than with the current best.
+
+**D-233. Phase 4 pages as built: a retraction always notifies, and the stand-in's Plan log is an allowlist (lead, 27 Dec 2026; Phase 3 plan, package C4).**
+- **Why.** D-229 names the pages; building them as the professor's actions through the agents' own functions
+  (`set_finding_status`, `Library.add`) exposed two gaps: a retraction of a finding never pushed as a key finding
+  (route `none`) emitted nothing and lost its reason, and the news always said the postdoc retracted.
+- **What is decided.** Every retraction emits `finding.retracted` with its reason to the author, the postdoc and the
+  citing agents, whatever the route and whoever retracts; the news names who retracted (`agent.lab_id`: the postdoc,
+  the professor or the stand-in); "you owe a response" stays only for a routed finding. The stand-in's `/plan` lists
+  decisions through `console.STANDIN_DECISIONS` and drops approvals of hidden requests and of `STANDIN_HIDDEN_PROPOSALS`.
+  `/library_add` refuses hidden numbers before the outside lookup. Search boxes are GET forms without a CSRF token.
+  `/meetings/<M-id>` is left to package M2. Review fixes: the stand-in's view of hidden proposals' reasons, the silent
+  retraction, the lookup before the check.
+- **Reverse if:** the professor wants retractions he makes to read as the postdoc's, or the stand-in needs a decision
+  kind outside the allowlist to do its job (its experience report would say so).
+
 **D-234. Meetings as built: sealed positions, the skeptic as a checker assignment, every agent text as prose (lead, 27 Dec 2026; Phase 3 plan, package M1).**
 - **Why.** D-226 and D-227 fix the turn order and the thread; the build had to choose where the state lives, how a
   crash is survived, and who sees what. Its review found that meeting text could speak in the lab's voice, a student
@@ -4226,3 +4259,84 @@ quiet moment instead.
   `questions_for_professor` stay in the record; the postdoc uses `ask_professor`.
 - **Reverse if:** meetings run past the board's 100-entry limit, or a Phase 3 run shows invitees missing the deadline
   because a long job was running (then the deadline, not the turn order, is the setting to change).
+
+**D-235. Away mode as built: one start check, a held list resumed in order, an unreadable state counting as away (lead, 27 Dec 2026; Phase 3 plan, package AW).**
+- **Why.** Plan L1101 and C-64 set the numbers; the build had to make "paused while away" hold against every way a
+  student starts. Its review found that a lab-wide pause and resume, a usage resume, `replace` and `retire` all started
+  held students, that the owner's `resume <student>` answered ok while doing nothing, that a failed start re-queued at
+  every cycle (one `agent.died` each), and that a corrupt `away.json` locked out `away off`.
+- **What is decided.** `Control.away_blocks(agent)` is the single test on every start path. `away off` resumes every
+  student it held, staggered. The owner's `resume <student>` while away is refused with the reason. One orphan re-queue
+  serves the usage and away cycles; a failed start is reported once and held until the owner resumes it (this also
+  changes the usage cycle, which re-queued every cycle). An unreadable `away.json` counts as away (fail closed); `on`
+  and `off` overwrite it. "Waits for the professor" is one rule, `records.reports_awaiting_professor`, shared with the
+  console's "Needs you" and `lab_state`. The stand-in may use the switch (it plays the professor; row P3-AW needs it).
+  Gated on `lab.phase >= 3`. Deferred: the one-summary record of the away period; reloading `away.*`.
+- **Reverse if:** the owner wants away mode to stop urgent email, or a failed start to be retried on its own.
+
+**D-236. The graduation harness: boundary-test runs paid from the lab's check budget, and a report that reads the stand-in's text without following links (lead, 27 Dec 2026; Phase 3 plan, package G0).**
+- **Why.** Graduation checks G1, G3 and G7 need the acceptance rule's boundary rate on about 200 noise seeds (C-34),
+  a table of the site proofs S1 to S19, and a report generator (Plan L1335). The stand-in writes its experience
+  reports in a folder it controls.
+- **What is decided.** `autoresearch boundary-test <private> --problem P --target 200 [--per-call N]` asks the lab for
+  lab-launched `boundary_test` runs of the problem's current reference through `Submission.add_batch`, at most two
+  jobs' worth at a time and none while any are in flight; it resumes by counting the recorded seeds at that commit, and
+  starting a new test removes the old summary. The runs are a visible kind (noise runs of the reference, nothing
+  hidden) paid from `budget.lab_checks`, not the pool. The rate pools and resamples per C-34 (a); the 400 pairs follow
+  `acceptance.boundary_rate`; the power multiples (2, 3 and 4 times delta), the 20 resamples and the one-point flag are
+  *mine*, provisional. `autoresearch graduation-report <private>` writes `state/graduation/report.md` (never mounted);
+  hidden events are counted, never listed. The stand-in's reports are read below its home with `O_NOFOLLOW`, each entry
+  by `lstat` in a child reader; a link, FIFO, hard link, unreadable or non-text file refuses that report only; hidden
+  ids are masked after control characters are stripped, in names and text; each report is labelled by a lab-made
+  number. `docs/graduation/proofs.md` lists S1 to S19 with the evidence for each. Review fixes: the symlinked folder,
+  the report-suppression paths, markdown injection through names, the two-job cap.
+- **Reverse if:** the boundary test needs more than two jobs at a time to finish before graduation, or the owner wants
+  the boundary runs hidden from agents.
+
+**D-237. Direction changes as built: one edit tool, a hold in `promote`, approval checked by hash (lead, 27 Dec 2026; Phase 3 plan, package DC1).**
+- **Why.** D-223 and D-224 set the edit tool and the hold; the build placed the hold and the share check. Its review
+  and the automated security check found a packed batch escaping the hold, an approved allocation cut unasked, a
+  `direction` relink that needed no approval (and zeroed the stored share), a stale request dropped instead of refiled,
+  a crash leaving an applied change marked stale, and a problem's `question` left unlocked.
+- **What is decided.** `amend_item` (postdoc, phase 3) applies unlocked fields at once and files one `direction_change`
+  for locked fields of a professor's item (not disowned), `base` the hash after the unlocked fields; refusal code
+  `pending` while a change is open. A problem's `question` is locked (it is the problem's claim), and `direction` is
+  locked when the item, its old direction or its new one is the professor's. The gate 10 hold lives in
+  `Submission.promote`, the one path from pending to approved, and holds a packed batch if any trial is touched.
+  `apply_approved` checks the hash; a stale request is refiled against the current hash, keeps holding the same trials
+  and the requester is told; a change already applied after a crash closes as `applied`. Each request is closed by a lab
+  `direction_decision`. The share check compares node-hours and trials. `records.disowned_items` is the one reader of
+  disowned items. Events `direction.waiting` and `direction.decided` go to the touched students.
+- **Reverse if:** the professor finds the `question` lock or the relink approval too strict in Phase 3 runs.
+
+**D-238. Reversal, rejection tags and alert holds: tags derived from the decision log, failing closed (lead, 27 Dec 2026; Phase 3 plan, package DC2).**
+- **Why.** Plan L294 (reversal), L531 (a rejection spreads) and spec Sec. 3.2 (alert holds). The review and the
+  automated security check found a postdoc's clear lifting the professor's hold, a reversal skipping `submit_unknown`
+  trials, in-flight trials escaping a hold, a lifted tag skipping the blocking checks, and errors failing open.
+- **What is decided.** `Submission.tags()` derives `refinement_reversed`, `alert_hold`, `built_on_rejected` and, when a
+  record cannot be read, `underived` (fail closed: nothing is promoted while a tag cannot be worked out). A held
+  `counted` trial goes back to `reviewed` with `held_by` and returns only through the normal checks (coverage,
+  `Pulls.blocked`). An `alert_hold` holds every agent trial whose commit holds the suspect blob, also one in flight at
+  the decision, and lifts only on a human `alert_cleared`; a human may clear an alert the postdoc cleared. "Work built
+  on" follows `builds_on`, `refines` and `ablates`. The reversal cancels first through `Submission.cancel_now` (the body
+  of `cancel_trial`, shared), then writes `refinement_reversal` with the charge at the reversal, then abandons the
+  approach; the page shows the current charge beside it. Event `work.tagged` is addressed. Both decisions need a reason
+  and a human writer.
+- **Reverse if:** Phase 3 runs show `underived` holding trials for long; then the record that cannot be read is the
+  fault to fix, not the rule.
+
+**D-239. Professor meetings as built: a request file, one decision per meeting, idempotent filing from a verdict (lead, 27 Dec 2026; Phase 3 plan, package M2).**
+- **Why.** Plan L516-529 and spec Sec. 10 items 10-12. The review found that six or more "affects me" answers broke an
+  acceptance (field limits), a crash between filing and marking filed twice, a replaced author blocked the request, the
+  postdoc could close a request before the professor answered, and the decide button could append several decisions.
+- **What is decided.** A meeting with the professor is the postdoc's request file (`professor: requested`, status
+  `packet`), no rounds and no sealed positions; scores only as placeholders filled from the scorer's records. The open
+  count is `FlowTools.open_asks`, shared by `ask_professor`, `ask_approval` and this tool. `record_verdict` gains
+  `affects_others` (accepted results, phase 3) and files the request before the mark, idempotently through
+  `Meeting.about`; at most five students are named, with the rest counted in words, and long text is cut with a lab
+  note. Authors who are no longer students are not invited. The minutes (`write_synthesis`) are refused until the
+  professor attends; only the console's decide button writes `## Professor's decision`, once, through
+  `Meetings.record_decision`, and agent text stays quoted. Event `meeting.professor_replied` is addressed to the
+  invitees. Deferred: `figures` (Sec. 10 item 10); the tool refuses the argument.
+- **Reverse if:** the professor wants the postdoc to close an unanswered request itself, or figures are needed before
+  graduation.

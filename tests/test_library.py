@@ -866,11 +866,15 @@ def test_the_console_lists_unverified_plain_urls_and_its_form_verifies_one(tmp_p
     done = verified_key(lab)  # an arXiv entry is not listed: the lab verifies those
     rig = Rig(tmp_path, lab=lab)
     assert rig.login().status_code == 303
-    page = rig.get("/").text
+    page = rig.get(
+        "/library"
+    ).text  # the form moved from the dashboard to the Library page (D-229)
     assert (
-        "References to check" in page
-        and "https://example.org/paper?x=1" in page
-        and done not in page
+        "https://example.org/paper?x=1" in page
+        and done in page
+        and page.count('action="/verify_url"')
+        == 1  # the arXiv entry has no button: the lab verifies those
+        and "References to check" not in rig.get("/").text
     )
     assert (
         "A &lt;b&gt;Blog&lt;/b&gt; Post" in page
@@ -881,7 +885,7 @@ def test_the_console_lists_unverified_plain_urls_and_its_form_verifies_one(tmp_p
     assert (
         got.status_code == 200
         and f"{url} verified by you" in got.text
-        and "<li>none</li>" in got.text
+        and 'action="/verify_url"' not in got.text
     )
     assert (
         lab.lib.unverified([url]) == {}
@@ -903,7 +907,7 @@ def test_the_stand_in_verifies_as_stand_in_and_phase_one_has_no_form(tmp_path):
     one = Rig(tmp_path / "one", lab=library_lab(tmp_path / "one", phase=1))
     assert one.login().status_code == 303
     assert (
-        "References to check" not in one.get("/").text
+        "no reference library" in one.get("/library").text
         and one.act("/verify_url", key="x", shown="x").status_code == 404
     )
 

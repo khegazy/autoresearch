@@ -31,9 +31,9 @@ links and markup in it do nothing.
 | `/meetings/<R-id or Q-id>` | One of them: the lab's facts, the postdoc's closing summary, and the thread's newest 50 messages. Reading a thread does not mark it read for the agents. |
 | `/timeline` | The newest 200 events of the lab's journal. `?kind=trial` keeps the events whose name starts with `trial`. |
 | `/hidden/<C-id>` | Only after a candidate's verdict is released: that candidate's hidden numbers (see [below](#hidden)). It is linked from the candidate's row on the experiment page and on `/leaderboard`. |
-| `/agents` | One row per agent: role, state, last activity and a count of refusals by rule (counts only), with the buttons to pause, stop and resume it (and to replace it, for a student). |
+| `/agents` | One row per agent: role, state, last activity and a count of refusals by rule (counts only), with the buttons to pause, stop and resume it (and to replace it, for a student). From Phase 3 it also has the away-mode switch: while it is on only the oldest student runs, and a student that waits for you stays paused until you turn it off. |
 | `/leaderboard` | Each problem's candidates in rank order, with rounded scores and, once the verdict is released, the verdict and a link to `/hidden/<C-id>`. |
-| `/digest` | The latest daily digest with the postdoc's commentary, a button to mark it read, and, for each item the postdoc made from your words, a "not mine" button. |
+| `/digest` | The latest daily digest with the postdoc's commentary, a button to mark it read, from Phase 3 the digests written while you were away, and, for each item the postdoc made from your words, a "not mine" button. |
 | `/message` | A box to write to the postdoc. The lab posts it as `[professor]`. |
 
 A student's summary of an approach is **out of date** when a batch of its trials has settled

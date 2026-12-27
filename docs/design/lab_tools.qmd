@@ -155,7 +155,10 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
 | `raise_alert`, `clear_alert` | postdoc | An alert on `scope.paths` and `scope.data` of `main` (`raise_alert` takes `professor_words`, below) |
 | `allocate_budget`, `extend_pool` | postdoc | The `budget_allocation` and `pool_extension` decisions, directly when within the limits, else through an approval request that `FlowTools.step` applies after the professor approves |
 | `write_problem_statement` | postdoc | Creates a problem record (`professor_words`, below) |
+| `amend_item` | postdoc | From Phase 3, the one edit path for a problem, direction or idea card (D-223): unlocked fields apply at once; the locked fields (a problem's `question` and `success_test`, an idea card's `claim`, `kill_criterion` and `expected_effect`, a direction's `goal`, and a `direction` link that touches an item of his) of an item that counts as the professor's file one `direction_change` request (refused `pending` while one is open on the item, or on its old direction when relinking), which gate 10 holds the touched approaches for, and which `FlowTools.apply_approved` applies after his approval, or closes as `stale` if the item changed. `allocate_budget` files one too when it cuts the professor's share by more than `budget.professor_share_cut` (`FlowTools.cuts_share`) |
 | `write_digest_commentary` | postdoc | Commentary beside a digest, results only as placeholders |
+| `write_memo` | postdoc | Phase 3. The refinement memo: refinements underway and direction changes waiting (digits only as placeholders); the lab adds every live refinement the postdoc leaves out and fills `period`, `refinements_spent` (milli-node-hours from the run records, as gate 8a counts them) and `waiting_approvals` (the open `direction_change` request on each item; an item with none is `invalid`). The digest links the period's newest memo and "Needs you" shows it until a digest is read after it |
+| `skip_refinement` | postdoc | Phase 3. A `refinement_skip` decision on an accepted candidate (D-051); a student's refine-or-skip proposal is a `request_postdoc` with reason `refinement` and fields `candidate`, `proposal`, `why`, not counted against the allowance |
 
 **`professor_words`** (spec Section 3.2, C-12 (d), R5-35) is an optional argument of the three postdoc tools that create an item with an originator:
 `write_problem_statement`, `post_idea_note` and `raise_alert` (not `ask_professor`: a question to the professor cannot come from his words). `FlowTools.originator`
@@ -166,7 +169,7 @@ postdoc's and the answer's `professor_words` says why (fewer than 3 words, nothi
 
 `FlowTools.write_direction(originator, title, goal)` is not a tool: the console's form calls it for `professor` or
 `stand_in` (title one line of at most 120 characters, goal at most 1000). Each change is a new `DIR-` record, in effect at once and
-not approved (the Phase 3 `direction_change` approval is not built). `FlowTools.fill(text)` fills the placeholders the lab can
+not approved; from Phase 3 the postdoc edits an existing direction with `amend_item`, whose locked `goal` asks the professor. `FlowTools.fill(text)` fills the placeholders the lab can
 resolve for display, with the evaluator version of each value; anything else stays as typed.
 
 ### 5.1 The summary gate (console plan R1, R2)

@@ -73,6 +73,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "problem.ready": ("journal", False, "research"),  # a problem's noise runs have ended and the release time came (``Submission.open_problems``); news for the postdoc (``data.agent``; ``lab_view.ADDRESSED``), which may now allocate budgets
     "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it; or the lab lowered a replaced student's share to what it spent (``FlowTools.lower_replaced_shares``): news for the postdoc
     "alert.cleared": ("professor", False, "research"),
+    "direction.waiting": ("journal", False, "research"),  # a direction_change request on an item was filed (``FlowTools.ask_approval``): news for the students of the approaches it touches (``data.agent``; ``lab_view.ADDRESSED``), whose trials gate 10 holds until it is decided (D-224)
+    "direction.decided": ("journal", False, "research"),  # that request was closed, applied or not (``FlowTools.apply_approved``): news for the same students, whose held trials go on (D-224)
     "lab.paused": ("owner", True, "usage"),
     "agent.paused": ("owner", True, "security"),
     "agent.policy_refusals": ("owner", False, "security"),
@@ -101,7 +103,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "key_finding.finalized": ("professor", False, "research"),  # the responses to a key finding were unsealed (all in, or the deadline passed): the tally only (``FlowTools.settle_finding``; phase 2)
     "key_finding.released": ("journal", False, "research"),  # a key finding's claim was released to every student and the postdoc: the claim rides in ``data.text``, never in the summary, which pings carry (``FlowTools.release_finding``)
     "key_finding.held": ("journal", False, "research"),  # the skeptic's quick check of a key finding did not pass: news for the postdoc (``data.agent``), which cross-checks it (``promote_finding``)
-    "finding.retracted": ("journal", False, "research"),  # the postdoc retracted a pushed finding: news for everyone, and the responses that relied on it are open again (``set_finding_status``)
+    "finding.retracted": ("journal", False, "research"),  # a finding was retracted (by the postdoc, the professor or the lab, whatever its route): news for everyone, and the responses that relied on it are open again (``set_finding_status``)
     "finding.asked": ("journal", False, "research"),  # a question on a finding reached its author (``data.agent``; ``ask_finding_author``); wakes an idle author
     "finding.answered": ("journal", False, "research"),  # the author's answer reached the asker (``data.agent``; ``answer_finding_question``)
     "method.disagreement": ("professor", False, "research"),
@@ -145,8 +147,11 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receivers, one event with ``data.agent`` a list for each notice text (``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2, D-196)
     "meeting.opened": ("journal", False, "research"),  # a meeting round takes positions: news for every expected agent (``data.agent``; ``lab_view.ADDRESSED``), which wakes an idle one (``Meetings.call_meeting``, ``write_synthesis``; phase 3, D-226)
     "meeting.unsealed": ("journal", False, "research"),  # a round's positions were unsealed (all in, or the deadline passed): they are in the meeting's thread, the skeptic's critique follows (``Meetings.step``; ``lab_view.ADDRESSED``)
+    "meeting.professor_replied": ("journal", False, "research"),  # the professor (or the stand-in) wrote in a meeting's thread or decided at a meeting with the professor: news for the invitees, the postdoc included (``data.agent``; ``Console.act``; ``lab_view.ADDRESSED``)
     "meeting.critiqued": ("journal", False, "research"),  # the critique of a round is in (the skeptic's, or the lab's "not finished"): news for the postdoc and the convener, who write the synthesis (``Meetings.write_critique``)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
+    "away.on": ("journal", False, "research"),  # the owner turned away mode on (``Control.set_away``, Phase 3): journal only; urgent pings go on as routed
+    "away.off": ("journal", False, "research"),  # the owner turned away mode off; the students resume (``Control.away_cycle``)
 }  # fmt: skip
 # Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
 # lab or student (Q-FLOW-3, 19 Dec 2026), of a stalled lab, and of a student with no progress for 6 hours, which the stand-in cannot
@@ -202,7 +207,7 @@ AGENT_TEXT = {
     "agent.idle": "Its last message",
     "intent.notice": "The peer's words",
     "key_finding.released": "The claim",
-    "finding.retracted": "The postdoc's reason",
+    "finding.retracted": "The reason",
     "finding.asked": "The question",
     "finding.answered": "The answer",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)

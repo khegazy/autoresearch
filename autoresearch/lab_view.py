@@ -62,6 +62,7 @@ from autoresearch.records import (
     current_mark,
     list_records,
     read_decisions,
+    reports_awaiting_professor,
 )
 from autoresearch.sealed import read_sealed
 from autoresearch.sessions import CHECKER_ROLES, Sessions, role_of
@@ -102,6 +103,8 @@ ADDRESSED = frozenset(
         "request.opened",
         "request.replied",
         "budget.allocated",
+        "direction.waiting",
+        "direction.decided",
         "verdict.released",
         "checker.limit_reached",
         "audit.refused",
@@ -113,12 +116,14 @@ ADDRESSED = frozenset(
         "citation.flagged",
         "key_finding.held",
         "finding.asked",
+        "work.tagged",
         "finding.answered",
         "pr.conflict",
         "capability.rejected",
         "meeting.opened",
         "meeting.unsealed",
         "meeting.critiqued",
+        "meeting.professor_replied",
     }
 )  # with ``data.agent`` (an id, or a list of ids: ``addressed_to``); ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
@@ -369,6 +374,15 @@ class LabView:
         busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
         return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff")) if p.parent.name not in busy}  # fmt: skip
 
+    def awaiting_professor(self) -> set[str]:
+        """Return the agents that wait for the professor (:meth:`~autoresearch.control.Control.away_cycle`, away mode, Phase 3).
+
+        The originator of a problem-finishing (``close``) report whose latest mark is the postdoc's acceptance, which is what
+        the console's "Needs you" page lists; and the convener of a meeting the professor was asked to or attends that is not closed.
+        """
+        reports = (r for r in reports_awaiting_professor(list_records(self.sub.notebook, Report), read_decisions(self.sub.decisions.path)) if r.stage == "close")  # fmt: skip
+        return {r.originator for r in reports} | {m.convener for m in list_records(self.sub.notebook, Meeting) if m.professor != "none" and m.status != "closed"}  # fmt: skip
+
     def held(self, student: str) -> str:
         """Return the id of the first request in which the postdoc holds ``student`` (``reply_request`` with ``hold``), or ``""``.
 
@@ -576,7 +590,7 @@ class LabView:
                 "questions": [{"question": q.id, "status": q.status} for q in list_records(sub.notebook, Question) if q.status == "open"],
                 "waiting_for_professor": {
                     "approvals": [r.id for r, d in sub.approvals() if d is None and r.id not in hidden],
-                    "reports": [r.id for r in reports if (m := current_mark(decisions, r.id)) is not None and m.value == "accepted_by_postdoc"],
+                    "reports": [r.id for r in reports_awaiting_professor(reports, decisions)],
                 },
                 "direction": direction and {"direction": direction.id, "title": show(direction.title, "text"), "goal": show(direction.goal, "text")},  # the newest one
                 "ideas": self.ideas(),

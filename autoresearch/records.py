@@ -360,9 +360,12 @@ class Approach(Record):
     component_changed: str = own("A")
     data_used: str = own("A")
     builds_on: list[str] = own("A")
-    refines: Literal["baseline"] | None = own(
+    refines: Literal["baseline"] | Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")] | None = own(
         "A", None, late=True
-    )  # from Phase 2: the baseline's start refinement (spec Sec. 5.5.4)
+    )  # from Phase 2: the baseline's start refinement (spec Sec. 5.5.4); from Phase 3 also an accepted candidate's id (D-228)  # fmt: skip
+    ablates: ident("A") | None = own(
+        "A", None, late=True
+    )  # from Phase 3: the accepted approach this approach ablates (spec Sec. 3.3, 5.3 gate 8a)
     template: str = own("A")
     trial_steps: int = own("A", ge=1)
     status: Literal["proposed", "agreed", "abandoned", "student_choice_stands"] = own(
@@ -708,6 +711,9 @@ class Meeting(Record):
     )
     outcome: str | None = own("L", None)
     board: list[dict[str, Any]] = own("L", [])
+    about: ident("RP") | None = own(
+        "L", None
+    )  # the report whose acceptance asked the professor to this meeting (``record_verdict``, ``affects_others``): a retry reuses the request
 
 
 class Dissent(Strict):
@@ -724,7 +730,7 @@ class Request(Record):
     KIND, PREFIX, PATH = "request", "R", "requests/{id}.md"
     reason: Literal[
         "approach_note", "report_verdict", "blocked", "problem_change", "more_budget",
-        "early_kill", "early_success", "overlap", "alert", "fault",
+        "early_kill", "early_success", "overlap", "alert", "fault", "refinement",
     ] = own("A")  # fmt: skip
     problem: ident("P") = own("A")
     fields: dict[str, Any] = own("A", {})  # per reason (Plan L410-420)
@@ -1287,16 +1293,23 @@ _MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
     "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
 }
 _VALUE_MODELS = {"budget_allocation": BudgetAllocation, "pool_extension": PoolExtension}
-_HUMAN = {"professor", "stand_in"}
+HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
-    "digest_read": _HUMAN,
-    "originator_disowned": _HUMAN,
-    "alert_cleared": _HUMAN | {"postdoc"},
+    "digest_read": HUMAN,
+    "originator_disowned": HUMAN,
+    "alert_cleared": HUMAN | {"postdoc"},
     "acceptance": {"lab_manager"},
     "takeover": {"owner"},
     "review_voided": {"owner"},
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
+    "refinement_skip": {"postdoc"},
+    "refinement_reversal": HUMAN,
+    "alert_hold": HUMAN,
+}
+_TAG_VALUES = {  # the keys of the value of the two decisions that set blocking tags: the node-hours (milli) and the number of trials written off, or the trials tagged
+    "refinement_reversal": {"node_hours_milli", "trials"},
+    "alert_hold": {"trials"},
 }
 
 
@@ -1316,6 +1329,7 @@ class Decision(Strict):
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
         "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
+        "refinement_skip",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
@@ -1334,7 +1348,7 @@ class Decision(Strict):
             if self.value not in ("approve", "reject", "send_back", "stale"):
                 problems.append("approval value is approve, reject, send_back or stale")
             if (self.by == "lab_manager") != (self.value == "stale") or (
-                self.by not in _HUMAN | {"lab_manager"}
+                self.by not in HUMAN | {"lab_manager"}
             ):
                 problems.append(
                     "only lab_manager writes stale; humans write the others"
@@ -1375,8 +1389,15 @@ class Decision(Strict):
                 problems.append(
                     "reference_change value is {commit, source: C-id or PR-<n>} only"
                 )
-        elif self.kind == "alert_cleared" and not self.reason:
-            problems.append("alert_cleared needs a reason")
+        elif self.kind in ("alert_cleared", "refinement_skip") and not self.reason:
+            problems.append(f"{self.kind} needs a reason")
+        elif (
+            self.kind in _TAG_VALUES
+        ):  # the professor's tags (phase 3, spec Sec. 3.4, Sec. 4)
+            if not isinstance(self.value, dict) or set(self.value) != _TAG_VALUES[self.kind]:  # fmt: skip
+                problems.append(f"{self.kind} value is {{{', '.join(sorted(_TAG_VALUES[self.kind]))}}} only")  # fmt: skip
+            if not self.reason:
+                problems.append(f"{self.kind} needs a reason")
         elif self.kind in _VALUE_MODELS:
             try:  # gate 7 reads these values; a malformed one must never reach the log (WP9b review, open point 4)
                 _VALUE_MODELS[self.kind].model_validate(self.value)
@@ -1426,6 +1447,23 @@ def current_mark(decisions: list[Decision], target: str) -> Decision | None:
     """Return the latest ``mark`` entry of ``target`` (spec Sec. 3.2), or None."""
     marks = [d for d in decisions if d.kind == "mark" and d.target == target]
     return marks[-1] if marks else None
+
+
+def disowned_items(decisions: list[Decision]) -> set[str]:
+    """Return the ids of the items the professor disowned (``originator_disowned`` entries, spec Sec. 3.2): they count as the postdoc's."""
+    return {d.target for d in decisions if d.kind == "originator_disowned"}
+
+
+def reports_awaiting_professor(
+    reports: Iterable[Report], decisions: list[Decision]
+) -> list[Report]:
+    """Return the reports whose latest mark is the postdoc's acceptance: they wait for the professor ("Needs you", the postdoc's ``lab_state``, away mode)."""
+    return [
+        r
+        for r in reports
+        if getattr(current_mark(decisions, r.id), "value", None)
+        == "accepted_by_postdoc"
+    ]
 
 
 def approach_ended(report: Report, mark: Decision) -> bool:

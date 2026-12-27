@@ -1,18 +1,21 @@
 """The lab manager's control: the owner's commands, the usage pause and the watchdog (WP9c).
 
 Research-grade code, one object. A :class:`Control` is built by ``serve`` (cold-start step 11)
-and does three things, all through :class:`autoresearch.sessions.Sessions`, so ``serve`` stays
+and does four things, all through :class:`autoresearch.sessions.Sessions`, so ``serve`` stays
 the only writer of the agents' records (interface specification Sections 1.1, 2.3, 7 and 9):
 
 1. **Commands** (:meth:`Control.command`): ``pause``, ``stop``, ``resume``, ``replace``,
-   ``reload``, ``away`` and ``status``. Each answers ``{"ok": bool, "reason": str}``; the
+   ``reload``, ``away on|off`` and ``status``. Each answers ``{"ok": bool, "reason": str}``; the
    owner reaches them as ``POST /control/<command>`` on ``<sockets>/control.sock``
    (:func:`serve_control`), and the console's buttons will call the same methods.
 2. **The usage rule** (:meth:`Control.usage_cycle`, spec Section 2.3, "Usage rule"). Agents
    write ``~/.lab/usage.json`` and can lie, so a reading from them may *pause* the lab but never
    unpause it; only the lab's own reading (``usage.lab_reading``) or the owner's ``resume``
    unpauses, and the agents then come back one at a time (``usage.resume_stagger_minutes``).
-3. **The watchdog** (:meth:`Control.watchdog_cycle`), every ``lab_manager.watchdog_minutes``
+3. **Away mode** (:meth:`Control.set_away`, :meth:`Control.away_cycle`; Phase 3, spec Section 10, item 4). While the owner is away
+   only ``away.max_students`` students run (the oldest slots), and a student whose problem-finishing report or live-meeting
+   result waits for the professor stays paused until ``away off``. The state is ``state/away.json``, so a restart of ``serve`` keeps it.
+4. **The watchdog** (:meth:`Control.watchdog_cycle`), every ``lab_manager.watchdog_minutes``
    inside ``serve``, because Perlmutter allows no scheduled check from outside: agents whose
    container died are started again, students without progress are reported, and low free
    memory is reported; an agent whose clone and home hold too much is told to delete files, and may not submit trials until it has.
@@ -29,6 +32,7 @@ specification and what is unverified are in ``docs/design/control.qmd``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -40,7 +44,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,7 +120,7 @@ HELD = ("security", "usage_dispute", "crash_loop")
 COMMANDS = {  # command -> the argument names it accepts
     "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
     "replace": {"agent"}, "reload": {"by"}, "away": {"state"}, "status": set(),
-    "void-review": {"review", "reason"},
+    "void-review": {"review", "reason"}, "boundary-test": {"problem", "target", "per_call"},
 }  # fmt: skip
 _stuck_reader: rread.Child | None = None  # a killed usage reader that has not ended yet
 WIND_DOWN_TEXT = (
@@ -163,6 +167,26 @@ class UsageConfig(BaseModel):
     resume_stagger_minutes: float = Field(5, ge=0)
     lab_reading: Literal["sdk_usage", "probe_session", "none"] = "probe_session"
     probe_command: list[str] | None = Field(None, min_length=1)
+
+
+class AwayConfig(BaseModel):
+    """``lab.yaml``'s ``away`` (spec Section 2.3, from Phase 3): how many students keep running while the owner is away, and which are paused first.
+
+    ``newest_first`` pauses the students of the highest slot number first (``student3-g1`` before ``student1-g1``; a successor ``-g2`` is
+    newer than its predecessor). The settings are not reloadable: a change needs a restart of ``serve``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    max_students: int = Field(1, ge=0)
+    pause_order: Literal["newest_first"] = "newest_first"
+
+
+class AwayRecord(BaseModel):
+    """``state/away.json``: when the owner left and, once back, when; the file stays after ``away off``, so the console can list the period's digests."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    since: Time
+    until: Time | None = None
 
 
 class Window(BaseModel):
@@ -235,6 +259,22 @@ def read_pause(state: Path) -> PauseRecord | None:
     try:
         return PauseRecord.model_validate_json(
             (state / "pause.json").read_bytes()[:65536]
+        )
+    except FileNotFoundError:
+        return None
+
+
+def read_away(state: Path) -> AwayRecord | None:
+    """Return ``state/away.json`` (the owner's latest away period; it is away while ``until`` is ``None``), or ``None`` if there never was one.
+
+    Raises
+    ------
+    ValueError
+        If the file exists but is not a valid record.
+    """
+    try:
+        return AwayRecord.model_validate_json(
+            (state / "away.json").read_bytes()[:65536]
         )
     except FileNotFoundError:
         return None
@@ -589,6 +629,11 @@ class Control:
     void_review : Callable[[str, str], str], optional
         Called with a review id and the owner's reason, under the lab's lock: voids the review (:meth:`~autoresearch.checkers.Checkers.void_review`, D-180).
         Raises ``ValueError`` for a refusal. ``None``: a lab without code review refuses the command.
+    away : AwayConfig, optional
+        ``lab.yaml``'s ``away``, given by ``serve`` from ``lab.phase`` 3; ``None`` at an earlier phase, where ``away`` is refused.
+    awaiting : Callable[[], set[str]]
+        The agents that wait for the professor: a problem-finishing report he has not marked, a live meeting he was asked to
+        (:meth:`~autoresearch.lab_view.LabView.awaiting_professor`); :meth:`away_cycle`.
 
     Attributes
     ----------
@@ -615,12 +660,20 @@ class Control:
         over_limit: Callable[[str], str | None] = lambda agent: None,
         checking: Callable[[str], bool] = lambda agent: True,
         void_review: Callable[[str, str], str] | None = None,
+        away: AwayConfig | None = None,
+        awaiting: Callable[[], set[str]] = set,
+        boundary_test: Callable[[str, int, int | None], str] | None = None,
     ) -> None:
-        self.over_limit, self.checking, self.void_review = (
+        self.over_limit, self.checking, self.void_review, self.boundary_test = (
             over_limit,
             checking,
             void_review,
+            boundary_test,
         )
+        self.away, self.awaiting = away, awaiting
+        self._start_failed: set[str] = (
+            set()
+        )  # agents whose start failed: not queued again by the cycle, until the owner's ``resume``
         self._ending: set[str] = set()  # checkers :meth:`end_checkers` is stopping now
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
@@ -750,8 +803,26 @@ class Control:
                     "ok": True,
                     "reason": self.void_review(args["review"], args["reason"]),
                 }
+            if name == "boundary-test":
+                if self.boundary_test is None:
+                    raise ValueError("this lab has no trial tools")
+                if not (
+                    isinstance(args.get("problem"), str)
+                    and type(args.get("target")) is int
+                    and type(args.get("per_call", 1)) is int
+                    and args.get("per_call", 1) >= 1
+                ):
+                    raise ValueError(
+                        "boundary-test needs a problem id (text), a target (whole number) and, if given, a per_call of at least 1"
+                    )
+                return {
+                    "ok": True,
+                    "reason": self.boundary_test(
+                        args["problem"], args["target"], args.get("per_call")
+                    ),
+                }
             if name == "away":
-                raise ValueError("away mode is Phase 3 and is not built")
+                return {"ok": True, "reason": self.set_away(args.get("state"))}
             if name == "reload":
                 return {"ok": True, "reason": self.reload(args.get("by", "owner"))}
             if name == "status":
@@ -781,6 +852,107 @@ class Control:
                 "ok": False,
                 "reason": f"internal error: {type(error).__name__}: {error}",
             }
+
+    def is_away(self) -> bool:
+        """Whether away mode is on (Phase 3). An unreadable ``state/away.json`` counts as on, so that nothing starts by mistake; ``away off`` rewrites it."""
+        try:
+            record = read_away(self.state)
+        except ValueError:
+            return self.away is not None
+        return self.away is not None and record is not None and record.until is None
+
+    def away_blocks(self, agent: str) -> bool:
+        """Whether away mode keeps ``agent`` from starting now (Phase 3): a student that waits for the professor (:attr:`awaiting`), or one that would make more than ``away.max_students`` students run.
+
+        The one test of every way a student starts: :meth:`drain` (so the owner's lab-wide ``resume``, the usage rule's resume
+        and ``away off`` all pass it), :meth:`replace` (and so :meth:`retire`) and the owner's ``resume <student>``.
+        """
+        if not (self.is_away() and role_of(agent) == "student"):
+            return False
+        running = [a for a, r in self.sessions.load()[0].items() if r.state == "running" and role_of(a) == "student"]  # fmt: skip
+        return agent in self.awaiting() or len(running) >= self.away.max_students
+
+    def set_away(self, state: object) -> str:
+        """Turn away mode ``on`` or ``off`` (the owner's ``away``, Phase 3; spec Section 10, item 4); return what changed.
+
+        ``state/away.json`` is written first, so a crash leaves the lab away; the event ``away.on`` or ``away.off`` follows and
+        :meth:`away_cycle` pauses or resumes the students. ``off`` also takes the students that :meth:`drain` held back while
+        away out of the queue and queues them again with the rest, so that they start one every ``usage.resume_stagger_minutes``.
+        A file that cannot be read counts as away (:meth:`is_away`) and either command overwrites it.
+
+        Raises
+        ------
+        ValueError
+            If the lab runs an earlier phase, ``state`` is not ``on`` or ``off``, or the lab is in that state already.
+        """
+        if self.away is None:
+            raise ValueError(
+                "away mode is Phase 3 and this lab runs an earlier phase (lab.phase)"
+            )
+        if state not in ("on", "off"):
+            raise ValueError("away needs state on or off")
+        if (state == "on") == self.is_away():
+            raise ValueError(f"away mode is already {state}")
+        record = None
+        with contextlib.suppress(ValueError):  # an unreadable file keeps no start time
+            record = read_away(self.state)
+        now = utc_now()
+        write_durable(self.state / "away.json", AwayRecord(since=record.since if state == "off" and record else now, until=None if state == "on" else now).model_dump_json() + "\n")  # fmt: skip
+        emit(
+            self.events,
+            f"away.{state}",
+            "lab",
+            f"the owner is {'away' if state == 'on' else 'back'}",
+        )
+        held: list[str] = []
+        if state == "off":
+            with self._lock:
+                held = [a for _, a in self.queue if role_of(a) == "student"]
+                self.queue = [(t, a) for t, a in self.queue if a not in held]
+        changed = self.away_cycle(held)
+        return f"away mode is {state}; {'paused' if state == 'on' else 'resuming'}: {', '.join(changed) or 'nobody'}"
+
+    def away_cycle(self, held: Iterable[str] = ()) -> list[str]:
+        """Make the students match away mode (Phase 3); return the students paused (away) or queued to resume (back).
+
+        **Away.** A running student is paused (``stop_reason`` ``away``) when it waits for the professor (:attr:`awaiting`:
+        its problem-finishing report is unmarked, or its live meeting is open), and the running students beyond the first
+        ``away.max_students`` by slot number are paused too, the newest first. A student starts again only through
+        :meth:`drain`, which asks :meth:`away_blocks`; the postdoc, the checkers and the stand-in are never paused. Urgent
+        pings go on as routed (``pings.routes``).
+
+        **Back.** Students paused ``away`` that nothing has queued, and ``held`` (the students :meth:`set_away` took out of
+        the queue), are queued one every ``usage.resume_stagger_minutes`` (:meth:`_requeue_orphans`). Checked every cycle, so a
+        restart of ``serve`` after ``away off`` finishes the resume.
+        """
+        if self.away is None:
+            return []
+        records, _ = self.sessions.load()
+        if not self.is_away():
+            return self._requeue_orphans(records, "away", held)
+        waiting = self.awaiting()
+        running = sorted((a for a, r in records.items() if r.state == "running" and role_of(a) == "student"), key=lambda a: [int(n) for n in re.findall(r"\d+", a)])  # fmt: skip
+        free = [a for a in running if a not in waiting]
+        to_pause = [a for a in running if a in waiting] + free[
+            self.away.max_students :
+        ][::-1]
+        return [a for a in to_pause if self._try(self.pause, a, reason="away") is None]
+
+    def _requeue_orphans(
+        self, records: Mapping[str, Any], reason: str, extra: Iterable[str] = ()
+    ) -> list[str]:
+        """Queue, one every ``resume_stagger_minutes``, the agents paused for ``reason`` (``usage`` or ``away``) that nothing has queued, and ``extra``; return them in admission order.
+
+        The one piece that ends a usage pause or away mode whose queue a restart of ``serve`` lost. Not while the lab is paused as
+        a whole, and not an agent whose start failed (:meth:`drain` reported it once): it stays paused until the owner's ``resume``.
+        """
+        with self._lock:
+            busy = {a for _, a in self.queue} | self._starting | self._start_failed
+        back = {a for a, r in records.items() if (r.state, r.stop_reason) == ("paused", reason) and a not in busy} | set(extra)  # fmt: skip
+        if read_pause(self.state) is not None or not back:
+            return []
+        self._queue_staggered(list(back), self.clock())
+        return admission_order(back)
 
     def _stop_agents(
         self,
@@ -979,6 +1151,8 @@ class Control:
                 raise ValueError(
                     f"{agent} is a checker whose assignment is over ({records[agent].stop_reason}); it cannot be resumed"
                 )
+            if self.away_blocks(agent):
+                raise ValueError(f"{agent} is held while you are away; run `away off`")
             if agent in unstarted:
                 raise ValueError(f"{agent} is the successor of {unstarted[agent]} and was never started (its proxy socket was refused); run replace {unstarted[agent]} again")  # fmt: skip
         # A checker waiting for a slot, or done, starts only through ``start_checkers`` (one session per role, spec Sec. 5.5.1).
@@ -1004,6 +1178,7 @@ class Control:
         )  # drain decides which of them may start (a HELD pause only for the owner's resume <agent>)
         with self._lock:
             now = self.clock()
+            self._start_failed -= set(wanted)  # the owner asks again
             if agent is not None:
                 self._owner_resumed[agent] = records[agent].stopped_at
             self.queue += [
@@ -1057,6 +1232,16 @@ class Control:
                 emit(self.events, "agent.died", new, text, data={"agent": new})
                 raise RuntimeError(text) from error
             try:
+                if self.away_blocks(
+                    new
+                ):  # a student of the kept ones may continue; the others wait for ``away off``
+                    with self._lock:
+                        self.queue.append(
+                            (self.clock(), new)
+                        )  # ``retire`` skips a successor that is queued
+                    return (
+                        f"{agent} was replaced by {new}; {new} waits while you are away"
+                    )
                 if (
                     self.sessions.read_record(new).stop_reason == "created"
                 ):  # not started by a nested retry
@@ -1115,7 +1300,7 @@ class Control:
         agent would restart it), or whose pause is :data:`HELD` and not the one the owner's
         ``resume <agent>`` ended, is dropped. This is the one place that decides whether an
         agent may start again, whoever paused it and whenever. A start that fails for another reason is logged, reported to the
-        owner as ``agent.died``, and not tried again.
+        owner as ``agent.died``, and not tried again (until the owner's ``resume``: ``_start_failed``).
         """
         started: list[str] = []
         waiting: list[str] = []
@@ -1138,6 +1323,12 @@ class Control:
                         )
                     if called_off or record.state not in ("paused", "stopped"):
                         continue
+                    if self.away_blocks(
+                        agent
+                    ):  # kept back until ``away off`` (``set_away`` queues it again then)
+                        with self._lock:
+                            self.queue.append((when, agent))
+                        continue
                     self.sessions.start(agent)
                     with self._lock:
                         self._owner_resumed.pop(agent, None)
@@ -1150,6 +1341,10 @@ class Control:
                         self.queue.append((when, agent))
             except Exception as error:
                 logger.error("%s did not start: %s", agent, error)
+                with self._lock:
+                    self._start_failed.add(
+                        agent
+                    )  # held: the cycle does not queue it again (:meth:`_requeue_orphans`)
                 emit(
                     self.events,
                     "agent.died",
@@ -1191,12 +1386,7 @@ class Control:
             for a, r in records.items()
             if r.state == "paused" and r.stop_reason == "usage"
         ]
-        with self._lock:
-            waiting = {a for _, a in self.queue} | self._starting
-        if pause is None and (
-            orphans := [a for a in paused_for_usage if a not in waiting]
-        ):
-            self._queue_staggered(orphans, now)
+        self._requeue_orphans(records, "usage")
         running = [
             a
             for a, r in records.items()
@@ -1413,6 +1603,11 @@ class Control:
             successor = records.get(self.sessions.successor(student))
             if record.state == "replaced" and successor and (successor.state, successor.stop_reason) != ("stopped", "created"):  # fmt: skip
                 continue
+            with self._lock:
+                if self.sessions.successor(student) in {
+                    q for _, q in self.queue
+                }:  # made, and waiting to start (away mode, or memory)
+                    continue
             with self._lock:
                 if student in self._retiring:
                     continue
@@ -1915,6 +2110,7 @@ class Control:
         parts = (
             self.usage_cycle,
             self._watchdog_when_due,
+            self.away_cycle,
             self.start_checkers,
             self.drain,
             self.wake,
