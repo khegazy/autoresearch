@@ -65,6 +65,7 @@ from autoresearch.backup import (
 from autoresearch.checkers import Checkers
 from autoresearch.console import TEST_KEYS, draw_standin_password, serve_console
 from autoresearch.control import (
+    AwayConfig,
     Control,
     UsageConfig,
     console_command,
@@ -205,6 +206,9 @@ class LabYaml(_Keys):
     agents: AgentsConfig
     lab_manager: LabManagerConfig = LabManagerConfig()
     usage: UsageConfig = UsageConfig()
+    away: AwayConfig = (
+        AwayConfig()
+    )  # used from ``lab.phase`` 3 (``Control.away_cycle``); not reloadable
     communication: dict[str, Any] = Field(
         default_factory=lambda: {"message_max_chars": 4000}
     )
@@ -1076,6 +1080,7 @@ async def serve(
             partial(progress_times, lab.paths.notebook, state), sockets,
             finished=parts.flow.view.finished_students if parts.flow is not None else dict,
             in_flight=parts.flow.view.in_flight if parts.flow is not None else bool,
+            **({"away": lab.away, **({"awaiting": parts.flow.view.awaiting_professor} if parts.flow is not None else {})} if lab.lab.get("phase", 1) >= 3 else {}),
             **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating, "over_limit": parts.flow.view.checkers.over_limit, "checking": lambda agent: parts.flow.view.checkers.assignment(agent) is not None and parts.flow.view.checkers.written(agent) is None} if parts.flow is not None else {}),
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
             **({"void_review": lambda review, reason: call_locked(loop, lock, partial(parts.flow.view.checkers.void_review, review, reason), RELOAD_WAIT_S)} if parts.flow is not None and parts.flow.view.checkers is not None else {}),

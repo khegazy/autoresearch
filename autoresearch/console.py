@@ -82,7 +82,7 @@ from starlette.routing import Route
 
 from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
-from autoresearch.control import Control
+from autoresearch.control import Control, read_away
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import (
     AUDIT_RANK,
@@ -191,7 +191,7 @@ DETAIL = {
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs",
-    "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
+    "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
     "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/",
 }  # fmt: skip
 NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
@@ -761,7 +761,7 @@ class Console:
         banner = ""
         if method == "POST":
             # Not under the lab's lock: a stop may take minutes, and the settings' reload takes that lock itself.
-            run = asyncio.to_thread if path == "/agent" else partial(run_locked, self.settings_lock if path == "/settings" else self.lock)  # fmt: skip
+            run = asyncio.to_thread if path in ("/agent", "/away") else partial(run_locked, self.settings_lock if path == "/settings" else self.lock)  # fmt: skip
             banner = await run(self.act, path, form)
         # The research pages in three steps (plan Sec. 3.7): what to read, found under the lab's lock (which also
         # refuses an unknown id); the trials' files, the thread and the journal, read outside it; the page, composed under it.
@@ -921,6 +921,10 @@ class Console:
                 )
                 out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(r.state)} {t(r.stop_reason or '')}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td><td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
             out.append("</table>")
+            if sub.lab.lab.phase >= 3:
+                away = read_away(self.control.state)
+                here = away is not None and away.until is None
+                out.append(f"<h2>Away mode</h2><p>{f'On since {t(away.since)}: only the oldest students run, and a student that waits for you stays paused.' if here else 'Off.'} Urgent pings go on as before.</p>{form('/away', None, '', ('off',) if here else ('on',))}")  # fmt: skip
         elif page == "/leaderboard":
             for p in list_records(sub.notebook, Problem):
                 out.append(f"<h2>{t(p.id)}</h2><table><tr><th>rank</th><th>candidate</th><th>approach</th><th>status</th><th>full score (rounded to delta)</th><th>working mean</th></tr>")  # fmt: skip
@@ -934,6 +938,14 @@ class Console:
                 out.append(f"<h2>{t(latest.id)}</h2>{t(sub.find(Digest, latest.id)[1], True)}{t(commentary.read_text(), True) if commentary.exists() else ''}{form('/digest_read', {'digest': latest.id}, '', ('mark read',))}")  # fmt: skip
             else:
                 out.append("<p>No digest has been written yet.</p>")
+            if sub.lab.lab.phase >= 3 and (away := read_away(self.control.state)):
+                period = [
+                    d.id
+                    for d in digests
+                    if away.since <= d.created_at
+                    and (away.until is None or d.created_at <= away.until)
+                ]
+                out.append(f"<h2>Digests of your away period ({t(away.since)} to {t(away.until or 'now')})</h2><p>{', '.join(t(i) for i in period) or 'none'}</p>")  # fmt: skip
             disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
             out.append("<h2>Items the postdoc made from your words</h2>")
             for r in (r for cls in KINDS.values() for r in list_records(sub.notebook, cls) if r.originator == "professor_present" and r.id not in disowned):  # fmt: skip
@@ -1996,6 +2008,13 @@ class Console:
                     "invalid", "the buttons are pause, stop, resume and replace"
                 )
             answer = self.control.command(button, {"agent": need("agent")})
+            if not answer["ok"]:
+                raise Refused(409, answer["reason"])
+            return answer["reason"]
+        if (
+            path == "/away"
+        ):  # Phase 3; ``Control.set_away`` refuses it at an earlier phase
+            answer = self.control.command("away", {"state": button})
             if not answer["ok"]:
                 raise Refused(409, answer["reason"])
             return answer["reason"]

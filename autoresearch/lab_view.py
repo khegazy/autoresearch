@@ -53,6 +53,7 @@ from autoresearch.records import (
     Finding,
     IdeaNote,
     Intent,
+    Meeting,
     Problem,
     Question,
     Report,
@@ -363,6 +364,15 @@ class LabView:
         """
         busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
         return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff")) if p.parent.name not in busy}  # fmt: skip
+
+    def awaiting_professor(self) -> set[str]:
+        """Return the agents that wait for the professor (:meth:`~autoresearch.control.Control.away_cycle`, away mode, Phase 3).
+
+        The originator of a problem-finishing (``close``) report whose latest mark is the postdoc's acceptance, which is what
+        the console's "Needs you" page lists; and the convener of a meeting the professor was asked to or attends that is not closed.
+        """
+        decisions = read_decisions(self.sub.decisions.path)
+        return {r.originator for r in list_records(self.sub.notebook, Report) if r.stage == "close" and getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"} | {m.convener for m in list_records(self.sub.notebook, Meeting) if m.professor != "none" and m.status != "closed"}  # fmt: skip
 
     def held(self, student: str) -> str:
         """Return the id of the first request in which the postdoc holds ``student`` (``reply_request`` with ``hold``), or ``""``.

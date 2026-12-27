@@ -1,0 +1,161 @@
+"""Away mode (package AW, Phase 3; spec Section 10, item 4): the owner's ``away on|off``, the cycle that keeps the students to ``away.max_students``, and the console's switch.
+
+Runs against the fakes of ``tests/fakes`` with a clock the test advances, as ``tests/test_control.py`` does.
+"""
+
+import pytest
+from autoresearch.control import AwayConfig, Control, UsageConfig, read_away
+from autoresearch.durable import JsonlLog
+from autoresearch.lab_view import LabView
+from autoresearch.records import Digest, Meeting, append_decision, write_record
+from autoresearch.trial import write_durable
+
+from helpers import make_control, make_phase1
+from test_control import POSTDOC, states
+
+S1, S2, S3 = "student1-g1", "student2-g1", "student3-g1"
+STAGGER = 300.0  # ``UsageConfig.resume_stagger_minutes`` 5 minutes, in seconds
+
+
+@pytest.fixture
+def three(lab):
+    """A running postdoc and three running students, in a lab at phase 3 (``Control.away`` is given)."""
+    rig = make_control(lab, POSTDOC, S1, S2, S3)
+    rig.control.away, rig.waiting = AwayConfig(), set()
+    rig.control.awaiting = lambda: rig.waiting
+    return rig
+
+
+def test_away_is_refused_before_phase_3_and_for_a_bad_state(lab, three):
+    early = make_control(lab, start=False)
+    answer = early.control.command("away", {"state": "on"})
+    assert answer["ok"] is False and "Phase 3" in answer["reason"]
+    assert (
+        "state on or off" in three.control.command("away", {"state": "maybe"})["reason"]
+    )
+    assert "already off" in three.control.command("away", {"state": "off"})["reason"]
+    assert read_away(three.sessions.state) is None and three.control.away_cycle() == []
+
+
+def test_away_with_three_students_pauses_the_two_newest(three):
+    answer = three.control.command("away", {"state": "on"})
+    assert answer["ok"] and answer["reason"].startswith(
+        "away mode is on; paused: student3-g1, student2-g1"
+    )
+    assert states(three) == {POSTDOC: ("running", None), S1: ("running", None), S2: ("paused", "away"), S3: ("paused", "away")}  # fmt: skip
+    assert read_away(three.sessions.state).until is None
+    assert [e["subject"] for e in three.events("away.on")] == ["lab"]
+    assert "already on" in three.control.command("away", {"state": "on"})["reason"]
+
+
+def test_a_student_who_finishes_a_problem_while_away_stays_paused(three):
+    three.control.command("away", {"state": "on"})
+    three.waiting = {S1}  # its problem-finishing report waits for the professor
+    assert three.control.away_cycle() == [S1]
+    assert states(three)[S1] == ("paused", "away") and three.control.queue == []
+    three.control.resume(
+        S2
+    )  # the owner's resume of one away-paused student, and of all of them
+    three.control.resume()
+    assert {states(three)[s] for s in (S1, S2, S3)} == {("paused", "away")}
+
+
+def test_away_off_resumes_the_students_oldest_first_with_the_stagger(three):
+    three.control.command(
+        "pause", {"agent": S1}
+    )  # paused by the owner for another reason: away leaves it alone
+    three.control.command("away", {"state": "on"})
+    three.waiting = {S2}
+    three.control.away_cycle()
+    now = three.clock()
+    answer = three.control.command("away", {"state": "off"})
+    assert answer["ok"] and "resuming: student2-g1, student3-g1" in answer["reason"]
+    assert three.control.queue == [(now, S2), (now + STAGGER, S3)]
+    assert read_away(three.sessions.state).until is not None and three.events(
+        "away.off"
+    )
+    assert three.control.drain() == ([S2], []) and states(three)[S3] == (
+        "paused",
+        "away",
+    )
+    three.clock.advance(STAGGER)
+    assert three.control.drain() == ([S3], [])
+    assert states(three)[S1] == ("paused", "owner_pause")
+
+
+def test_a_restart_of_serve_while_away_keeps_away(lab, three):
+    three.control.command("away", {"state": "on"})
+    again = Control(three.sessions, JsonlLog(lab.state / "events.jsonl"), UsageConfig(), lambda a: None, lambda by: "", dict, lab.sockets, three.clock, away=AwayConfig())  # fmt: skip
+    assert "already on" in again.command("away", {"state": "on"})["reason"]
+    again.resume()  # nothing starts an away pause while away
+    assert states(three)[S2] == ("paused", "away")
+    three.sessions.start(
+        S3, None
+    )  # a student that got going anyway (a successor) is paused again, newest first
+    assert again.away_cycle() == [S3]
+    three.control.command("away", {"state": "off"})
+    third = Control(three.sessions, JsonlLog(lab.state / "events.jsonl"), UsageConfig(), lambda a: None, lambda by: "", dict, lab.sockets, three.clock, away=AwayConfig())  # fmt: skip
+    assert third.away_cycle() == [S2, S3] and [a for _, a in third.queue] == [
+        S2,
+        S3,
+    ]  # the resume a crash interrupted is finished
+
+
+def test_max_students_and_the_lab_pause(lab):
+    rig = make_control(lab, POSTDOC, S1, S2, S3)
+    rig.control.away = AwayConfig(max_students=2)
+    assert rig.control.command("away", {"state": "on"})["reason"].startswith(
+        "away mode is on; paused: student3-g1"
+    )
+    rig.control.pause()
+    rig.control.command("away", {"state": "off"})
+    assert rig.control.queue == [] and read_pause_exists(
+        rig
+    )  # a lab paused as a whole queues nothing
+
+
+def read_pause_exists(rig):
+    return (rig.sessions.state / "pause.json").exists()
+
+
+def test_who_waits_for_the_professor(tmp_path):
+    lab = make_phase1(tmp_path)
+    view = LabView(lab.sub, lab.tools, lab.sessions)
+    lab.write_report("RP-001")
+    lab.write_report("RP-002", stage="close", originator="student2-g1")
+    lab.write_report("RP-003", stage="close")
+    for report in ("RP-002", "RP-003"):
+        append_decision(lab.decisions, kind="mark", by="postdoc", target=report, value="accepted_by_postdoc", verdict="good", record_sha256="a" * 64)  # fmt: skip
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-003", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    meeting = {"originator": "postdoc", "created_at": "2026-12-14T10:00:00Z", "type": "result_review", "convener": "student1-g1", "invitees": []}  # fmt: skip
+    write_record(
+        lab.notebook,
+        Meeting(id="M-1001", professor="requested", status="synthesis", **meeting),
+    )
+    write_record(
+        lab.notebook,
+        Meeting(id="M-1002", professor="requested", status="closed", **meeting),
+    )
+    write_record(lab.notebook, Meeting(id="M-1003", professor="none", **meeting))
+    assert view.awaiting_professor() == {"student2-g1", "student1-g1"}
+
+
+def test_the_console_switch_and_the_digests_of_the_period(tmp_path):
+    """The Agents page offers the switch from phase 3 only, through the console's form and CSRF token; the Digest page lists the period's digests."""
+    from test_console import Rig
+
+    before = Rig(tmp_path / "early")
+    before.login()
+    assert "Away mode" not in before.get("/agents").text
+    rig = Rig(tmp_path / "late", lab=make_phase1(tmp_path / "late", lab_changes={"lab": {"instance": "test-lab", "site": "test", "phase": 3}}))  # fmt: skip
+    rig.login()
+    page = rig.get("/agents").text
+    assert "Away mode" in page and 'action="/away"' in page and 'value="on"' in page
+    assert rig.act("/away", button="on").status_code == 200 and rig.control.commands == [("away", {"state": "on"})]  # fmt: skip
+    assert rig.post("/away", {"button": "on"}).status_code == 403  # no CSRF token
+    write_record(rig.lab.notebook, Digest(id="D-2026-12-14", originator="lab_manager", created_at="2026-12-14T07:00:00Z", period={"start": "2026-12-13T07:00:00Z", "end": "2026-12-14T07:00:00Z"}, facts={}))  # fmt: skip
+    write_durable(
+        rig.control.state / "away.json",
+        '{"since": "2026-12-14T06:00:00Z", "until": null}',
+    )
+    assert "Digests of your away period" in rig.get("/digest").text and "D-2026-12-14" in rig.get("/digest").text.split("away period")[1]  # fmt: skip
