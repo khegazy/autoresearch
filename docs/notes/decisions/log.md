@@ -4357,3 +4357,22 @@ quiet moment instead.
 - **Deferred.** Nothing addresses `digest.ready` to the postdoc, so the memo waits for its next wake-up; a stated item
   whose quote failed is unlocked in code; `docs/roles/*.qmd` are not updated.
 - **Reverse if:** Phase 3 runs show the classifier refusing ordinary meeting calls, or the postdoc missing digest periods.
+
+**D-241. The Phase 3 and 4 acceptance driver: items, rows and pricing (lead, 27 Dec 2026; Phase 3 plan, package Z3).**
+- **Why.** Plan Sec. 4.2 (Z3) and Sec. 6. The review found three rows that a correct lab would fail: P3-DC-b counted
+  trials made after the decision, P3-CAP summed final charges where gate 8a counts in-flight trials at their reserved
+  size, and CAP, AP and DC chose their problem by its place in `lab_state`'s list.
+- **What is decided.** The planter's Phase 3 items (MT, CAP, AP, DC, AL) live once, as public step lists, in
+  `tests/rehearsal/p3_items.json`; a private scenario copies them after the Phase 2 items, in that order. The rows of
+  Sec. 6.4 are `phase3_rows` in `tests/rehearsal/run.py`, used by the `phase3` stage and by `live-check` when
+  `lab.phase >= 3`. The lead names the problems: `live-check --problem CAP=<id> --problem DC=<id>` writes the id into the
+  go file, and AP uses CAP's. P3-CAP reads the lab's own accounting (`Submission.spent`, `Submission.pool`). P3-DC-b
+  counts trials made between the filing and the decision. P3-MT does not require the planter's position first, and its
+  wait is soft, so a failed meeting does not block the later items. P3-AL-b passes when each session that was running at
+  the alert was woken or acted within 30 minutes, because no record gives the time an event cursor moved.
+  `check_approval_split` prices every submit step of an item, with both arms for a comparison: the AP batch must be held,
+  and no other step may be. The rule takes these names: `PRICED`, `HELD`, the scenario files `phase<N>_*`, the `items`
+  key, and the runner expectation `lacks`.
+- **Limits.** P4-PG logs in to the stand-in's console only. The `ping-check` half of P4-PI is run by hand, because it
+  posts. The bug and its fix are the lead's two pushes to the test repository's `main` (Q-P3-5 (a)).
+- **Reverse if:** a live run shows a row failing on a correct lab, or the planter's items need a slot-specific step.
