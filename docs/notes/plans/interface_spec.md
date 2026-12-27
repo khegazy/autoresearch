@@ -2795,7 +2795,12 @@ when written. From Phase 2 and 3 the digest adds findings, idea notes, refinemen
 spend, allowance counts, key-finding and request counts, and the memo (Plan L1095). Revision 6
 fixes the Phase 2 lines: new intents and idea notes, audits, reviews and investigations by id and
 verdict, and the fault requests with dissents by id and count (Plan L984); as ids and counts only,
-since the digest holds no agent text. The
+since the digest holds no agent text. As built (D-222), its `checks` group lists the period's
+catches by id and count: reviews with verdict `fail` or `not_finished` that are not voided (number of
+findings), audits that are not `pass` (target, verdict, `rederived` cells with `match: false`,
+`compute_compared` entries with `equal: false`), reports whose lab `checks` is `failed` (the codes of
+`check_findings`), and `citation.flagged` events per author; refusals stay counts per agent and rule.
+Investigations are not listed yet. The
 digest is built by `digest.build_digest`, a pure function of the lab's state that holds only
 ids, counts and numbers, never agent text (D-030); loading that state and the layout of the
 console page are package 10's second part.
