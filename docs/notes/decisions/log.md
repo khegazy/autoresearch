@@ -4226,3 +4226,22 @@ quiet moment instead.
   `questions_for_professor` stay in the record; the postdoc uses `ask_professor`.
 - **Reverse if:** meetings run past the board's 100-entry limit, or a Phase 3 run shows invitees missing the deadline
   because a long job was running (then the deadline, not the turn order, is the setting to change).
+
+**D-236. The graduation harness: boundary-test runs paid from the lab's check budget, and a report that reads the stand-in's text without following links (lead, 27 Dec 2026; Phase 3 plan, package G0).**
+- **Why.** Graduation checks G1, G3 and G7 need the acceptance rule's boundary rate on about 200 noise seeds (C-34),
+  a table of the site proofs S1 to S19, and a report generator (Plan L1335). The stand-in writes its experience
+  reports in a folder it controls.
+- **What is decided.** `autoresearch boundary-test <private> --problem P --target 200 [--per-call N]` asks the lab for
+  lab-launched `boundary_test` runs of the problem's current reference through `Submission.add_batch`, at most two
+  jobs' worth at a time and none while any are in flight; it resumes by counting the recorded seeds at that commit, and
+  starting a new test removes the old summary. The runs are a visible kind (noise runs of the reference, nothing
+  hidden) paid from `budget.lab_checks`, not the pool. The rate pools and resamples per C-34 (a); the 400 pairs follow
+  `acceptance.boundary_rate`; the power multiples (2, 3 and 4 times delta), the 20 resamples and the one-point flag are
+  *mine*, provisional. `autoresearch graduation-report <private>` writes `state/graduation/report.md` (never mounted);
+  hidden events are counted, never listed. The stand-in's reports are read below its home with `O_NOFOLLOW`, each entry
+  by `lstat` in a child reader; a link, FIFO, hard link, unreadable or non-text file refuses that report only; hidden
+  ids are masked after control characters are stripped, in names and text; each report is labelled by a lab-made
+  number. `docs/graduation/proofs.md` lists S1 to S19 with the evidence for each. Review fixes: the symlinked folder,
+  the report-suppression paths, markdown injection through names, the two-job cap.
+- **Reverse if:** the boundary test needs more than two jobs at a time to finish before graduation, or the owner wants
+  the boundary runs hidden from agents.
