@@ -1692,10 +1692,11 @@ class Submission:
                     "not_offered",
                     "this lab was started without the reference derivation a comparison needs",
                 )
-            reference = self.reference(problem)
+            reference = self.reference(problem, ablating=approach.ablates)
             if reference.commit is None:
                 raise Refusal(
-                    "invalid", f"{problem.id} has no baseline commit to compare against"
+                    "invalid",
+                    f"{problem.id} has no commit to compare {approach.id} against",
                 )
             arms.append((reference.commit, reference.branch))
 
@@ -1734,7 +1735,8 @@ class Submission:
             if approach.ablates
             else None
         )
-        rounds = {r.comparison.round for r in self.runs.values() if r.approach == approach.id and r.comparison} if limit else set()  # fmt: skip
+        kin = {o.id for o in list_records(self.notebook, Approach) if o.ablates == approach.ablates} if approach.ablates else {approach.id}  # the cap is per ablated approach: every ablation of it counts, a refiled one included  # fmt: skip
+        rounds = {(r.approach, r.comparison.round) for r in self.runs.values() if r.approach in kin and r.comparison} if limit else set()  # fmt: skip
         if limit and (len(rounds) >= limit or (approach.refines and self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours)):  # fmt: skip
             raise Refusal("budget_refinement", f"{approach.id} has used its {limit} rounds" + (f" or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}" if approach.refines else ""))  # fmt: skip
         # Gate 9: large compute. Above per_trial for a trial, per_batch for the whole job the call ends up in (D-214): a request, the trials wait.
@@ -1756,7 +1758,7 @@ class Submission:
             )  # the early review and its hold (spec Sec. 5.5.3, item 1.2); last, so a refused batch has started no review
         if comparing:
             self.reference(
-                problem, publish=True
+                problem, publish=True, ablating=approach.ablates
             )  # only now, the gates passed: the reference arm runs from the lab's branch
         trials = [t for arm, (c, branch) in enumerate(arms) for t in self.add_batch("agent", template=arguments.template, overrides=overrides, seeds=seeds, steps=steps, commit=c, branch=branch, problem=problem.id, approach=approach.id, student=agent.lab_id, pack=pack, comparison={"round": len(rounds) + 1, "arm": "reference" if arm else "chosen"} if comparing else None)]  # fmt: skip
         if large:

@@ -106,6 +106,9 @@ def test_an_ablation_is_refused_past_its_rounds_and_the_pool_share_does_not_appl
         refines=None,
         ablates="A-002",
     )
+    release(
+        lab, CANDIDATE, "A-002", "accepted", commit=lab.commits.ok
+    )  # the full approach the ablation compares against
     for number in (
         1,
         2,
@@ -150,14 +153,14 @@ def lab3(tmp_path, phase=3, **kwargs):
     return lab
 
 
-def release(lab, candidate, approach, verdict):
-    """Write a candidate with ``verdict`` and its ``acceptance`` entry, as a release does."""
+def release(lab, candidate, approach, verdict, commit="e" * 40, score=0.1):
+    """Write a candidate with ``verdict``, ``commit`` and rounded full score ``score``, and its ``acceptance`` entry, as a release does."""
     number = int(candidate.rsplit("-", 1)[1])
-    record = Candidate(id=candidate, problem="P-001", number=number, nominated_at=NOW, level=0.01, commit="e" * 40, approach=approach, trials=[], best_trials=[], review="placeholder", challenger_runs=[], best_runs=[], verdict=verdict)  # fmt: skip
+    record = Candidate(id=candidate, problem="P-001", number=number, nominated_at=NOW, level=0.01, commit=commit, approach=approach, trials=[], best_trials=[], review="placeholder", challenger_runs=[], best_runs=[], verdict=verdict)  # fmt: skip
     path = lab.tools.candidate_dir / "P-001" / f"{candidate}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(record.model_dump_json())
-    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=candidate, value={"verdict": verdict, "rounded_full_score": 0.1})  # fmt: skip
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=candidate, value={"verdict": verdict, "rounded_full_score": score})  # fmt: skip
 
 
 def note(lab, agent, code=None, **change):
@@ -353,3 +356,71 @@ def test_needs_you_shows_the_newest_memo_until_a_digest_is_read_after_it(tmp_pat
         lab.decisions, kind="digest_read", by="professor", target="D-2026-12-14"
     )
     assert "MEMO-0001" not in rig.get("/needs").text
+
+
+def test_needs_you_fills_the_placeholders_of_a_memo(tmp_path):
+    from test_console import Rig
+
+    lab = lab3(tmp_path)  # CANDIDATE is released with rounded full score 0.1
+    write_record(lab.notebook, Memo(id="MEMO-0001", originator="postdoc", created_at=NOW, period={"start": NOW, "end": NOW}, refinements_underway=[{"approach": "A-001", "reason": "best so far {{C-P-001-01:full}}"}]))  # fmt: skip
+    rig = Rig(tmp_path / "console", lab=lab)
+    assert rig.login().status_code == 303
+    page = rig.get("/needs").text
+    assert "{{C-P-001-01:full}}" not in page and "best so far 0.1" in page
+
+
+def test_the_ablation_cap_is_per_ablated_approach_even_when_an_ablation_is_refiled(
+    tmp_path,
+):
+    lab = lab3(tmp_path)
+    first, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, first.model_copy(update={"id": "A-007", "branch": "idea/7", "student": "student3-g1", "ablates": "A-001", "status": "agreed"}), body)  # fmt: skip
+    assert "has an ablation already: A-007" in note(
+        lab, PEER, "invalid", ablates="A-001"
+    )
+    write_record(
+        lab.notebook,
+        lab.sub.find(Approach, "A-007")[0].model_copy(update={"status": "abandoned"}),
+        body,
+    )  # an abandoned one may be refiled
+    assert note(lab, PEER, ablates="A-001")["ok"]
+    git = git_lab3(
+        tmp_path / "git", ablation={"max_rounds": 2}, refines=None, ablates="A-002"
+    )
+    write_record(git.notebook, git.sub.find(Approach, "A-001")[0].model_copy(update={"id": "A-003", "branch": "idea/3", "ablates": "A-002", "status": "abandoned"}))  # fmt: skip
+    release(git, CANDIDATE, "A-002", "accepted", commit=git.commits.ok)
+    trial_call(git, comparison=True)
+    trial_call(git, comparison=True)
+    write_record(git.notebook, git.sub.find(Approach, "A-001")[0].model_copy(update={"ablates": "A-002", "id": "A-004", "branch": "idea/4", "status": "agreed"}))  # fmt: skip
+    assert (
+        refused_code(git, comparison=True, approach="A-004") == "budget_refinement"
+    )  # A-001's two rounds count for A-004
+
+
+def test_an_ablation_compares_against_the_ablated_approachs_newest_accepted_commit_not_the_current_best(
+    tmp_path,
+):
+    lab = git_lab3(tmp_path, refines=None, ablates="A-002")
+    c = lab.commits
+    release(lab, "C-P-001-01", "A-002", "accepted", commit=c.ok, score=0.5)
+    release(
+        lab, "C-P-001-02", "A-003", "accepted", commit=c.side, score=0.1
+    )  # now the best
+    runs = [lab.sub.runs[t["id"]] for t in trial_call(lab, comparison=True)["trials"]]
+    assert {(r.commit, r.branch) for r in runs if r.comparison.arm == "reference"} == {
+        (c.ok, "lab/ablation/A-002")
+    }
+    assert {r.commit for r in runs if r.comparison.arm == "chosen"} == {c.head}
+
+
+def test_the_memo_lists_every_live_refinement_whatever_the_postdoc_names(tmp_path):
+    lab = git_lab3(tmp_path)  # A-001 refines CANDIDATE and is agreed
+    trial_call(lab, comparison=True)
+    got = lab.call(
+        POSTDOC, "write_memo", refinements_underway=[], direction_changes_waiting=[]
+    )
+    [written] = list_records(lab.notebook, Memo)
+    assert got["ok"] and [x.approach for x in written.refinements_underway] == ["A-001"]
+    assert written.refinements_spent == {
+        "A-001": lab.sub.spent(kinds={"agent"}, approach="A-001")[0]
+    }

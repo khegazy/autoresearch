@@ -1521,6 +1521,10 @@ class FlowTools:
                 target, _ = sub.find(Approach, a.ablates)
                 if target.problem != problem.id or not any(c.approach == target.id and c.verdict == "accepted" for c in self.trials.released_candidates()):  # fmt: skip
                     raise Refusal("invalid", f"{target.id} is not an accepted approach of {problem.id}, so it has nothing to ablate")  # fmt: skip
+                if live := next((o.id for o in approaches if o.ablates == target.id and o.status != "abandoned" and o not in replaced), None):  # one ablation per approach, as one refinement per candidate: the round cap is per ablated approach  # fmt: skip
+                    raise Refusal(
+                        "invalid", f"{target.id} has an ablation already: {live}"
+                    )
                 if (
                     target.student == agent.lab_id
                 ):  # Plan L301: a fresh agent runs the ablation
@@ -3112,7 +3116,7 @@ class FlowTools:
     def write_memo(self, agent: Agent, a: WriteMemo) -> dict[str, Any]:
         """Write the refinement memo (Plan L273; spec Sec. 3.3 ``memo``): the postdoc names the refinements underway and the direction changes waiting, the lab fills the rest.
 
-        ``refinements_spent`` is each listed refinement's charge in milli-node-hours, counted from the run records of its own ``agent`` trials
+        The lab adds every live refinement (a refinement approach that is agreed and has not ended) that the postdoc left out, so none is missing. ``refinements_spent`` is each such refinement's charge in milli-node-hours, counted from the run records of its own ``agent`` trials
         (:meth:`~autoresearch.submission.Submission.spent`, the counter gate 8a reads). ``waiting_approvals`` maps each waiting item to the open
         ``direction_change`` approval request on it. The period starts where the previous memo's ended; the first starts with the oldest refinement.
         Text is checked for typed digits as in :meth:`write_digest_commentary`.
@@ -3128,6 +3132,14 @@ class FlowTools:
         for item in a.refinements_underway:
             if getattr(approaches.get(item.approach), "refines", None) is None:
                 raise Refusal("invalid", f"{item.approach} is not a refinement")
+        decisions = read_decisions(sub.decisions.path)
+        reports = [
+            (r, current_mark(decisions, r.id))
+            for r in list_records(sub.notebook, Report)
+        ]
+        live = [o.id for o in approaches.values() if o.refines is not None and o.status in ("agreed", "student_choice_stands") and not any(r.approach == o.id and m and approach_ended(r, m) for r, m in reports)]  # fmt: skip
+        listed = {x.approach for x in a.refinements_underway}
+        underway = [*(x.model_dump() for x in a.refinements_underway), *({"approach": x, "reason": "listed by the lab: the postdoc did not list this refinement"} for x in live if x not in listed)]  # fmt: skip
         texts = [
             *(x.reason for x in a.refinements_underway),
             *(x.recommendation for x in a.direction_changes_waiting),
@@ -3148,8 +3160,8 @@ class FlowTools:
         earlier = list_records(sub.notebook, Memo)
         start = max((m.period.end for m in earlier), default=min((r.created_at for r in approaches.values() if r.refines is not None), default=now))  # fmt: skip
         record = self.make(
-            Memo, id=next_id(sub.notebook, Memo), originator=agent.lab_id, created_at=now, **a.model_dump(), period={"start": start, "end": now},
-            refinements_spent={x.approach: sub.spent(kinds={"agent"}, approach=x.approach)[0] for x in a.refinements_underway},
+            Memo, id=next_id(sub.notebook, Memo), originator=agent.lab_id, created_at=now, **{**a.model_dump(), "refinements_underway": underway}, period={"start": start, "end": now},
+            refinements_spent={x: sub.spent(kinds={"agent"}, approach=x)[0] for x in sorted(listed | set(live))},
             waiting_approvals={x.item: open_requests[x.item] for x in a.direction_changes_waiting},
         )  # fmt: skip
         write_record(sub.notebook, record)
