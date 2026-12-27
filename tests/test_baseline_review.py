@@ -129,7 +129,12 @@ def test_an_approach_without_refines_keeps_the_hash_it_had_before_package_l(tmp_
     author = {
         n
         for n, f in Approach.model_fields.items()
-        if "A" in f.json_schema_extra["owner"] and n != "refines"
+        if "A" in f.json_schema_extra["owner"]
+        and n
+        not in (
+            "refines",
+            "ablates",
+        )  # both late fields, left out of the hash while unset (D-232)
     }
     before = canonical_sha256(
         {"author": approach.model_dump(mode="json", include=author), "body": body}
