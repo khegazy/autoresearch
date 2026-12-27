@@ -1468,6 +1468,18 @@ class Submission:
         except FileNotFoundError:
             raise Refusal("not_found", f"no {kind.KIND} {ident_}") from None
 
+    def refuse_if_leaving(self, agent: Agent) -> None:
+        """Refuse (``invalid``) a new intent, approach note, amendment or trial from a student that is leaving; its successor takes the next step.
+
+        A student is leaving once it wrote its handoff note (the marker of ``write_handoff``, D-084) or once its record is
+        ``replaced``, which the replace sets before the student's wind-down turn (D-219): an intent posted then is hidden
+        from every pre-flight (the ``active`` lists leave out a replaced owner's work), its share has gone to the successor,
+        and a trial in flight would put off its replacement (``LabView.finished_students``). The check and the replace's write
+        of the record are not one step: a call that starts in the same instant as the replace may still pass.
+        """
+        if (self.state_dir / "agents" / agent.lab_id / "handoff").exists() or self.agent_state(agent.lab_id) == "replaced":  # fmt: skip
+            raise Refusal("invalid", "you are being replaced: a fresh student takes the next step (a new intent, approach note, amendment or trial). If your approach has ended and you have not written your handoff note, write it; if the lab asked you to wind down, call wound_down; then stop")  # fmt: skip
+
     def check_call(
         self, agent: Agent, arguments: SubmitTrial
     ) -> tuple[Approach, Template, dict[str, Any]]:
@@ -1477,7 +1489,7 @@ class Submission:
         question of the student to the finding's author lifts it for that finding until the author answers. Gate 6 (:meth:`require_summary`) is the
         settled-batch rule and is unchanged (Q-TRUST-3 (a)).
 
-        An agent whose folders are over the limits (``folder_over``) is refused first, so that no
+        After a leaving student (:meth:`refuse_if_leaving`), an agent whose folders are over the limits (``folder_over``) is refused, so that no
         bundle is made of a clone that is too large: it must delete files before it submits.
 
         Returns
@@ -1490,6 +1502,7 @@ class Submission:
         Refusal
             ``folder_over``, ``not_found``, ``approach_not_agreed``, ``gate_key_finding`` or ``invalid``.
         """
+        self.refuse_if_leaving(agent)
         if reason := self.folder_over(agent.lab_id):
             raise Refusal("folder_over", reason)
         # Gate 1.

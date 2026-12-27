@@ -2009,12 +2009,12 @@ def test_a_closing_report_waits_for_every_trial_of_the_approach_but_other_report
 def test_a_student_with_a_trial_in_flight_is_not_finished_even_with_its_handoff_note(tmp_path):  # fmt: skip
     lab = lab_with(tmp_path)
     ended(lab)
-    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["ok"]
-    assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
     trial = one_trial(
         lab
-    )  # a new trial of the student: the report that ended the approach does not matter
+    )  # submitted before the handoff: after it, a trial is refused (D-219); the report that ended the approach does not matter
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["ok"]
     assert lab.view.finished_students() == {}
+    assert lab.call(lab.agent, "submit_trial", template="poisson", seeds=[1], approach="A-001")["code"] == "invalid"  # fmt: skip
     lab.sub.move([trial], "cancelled")
     assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
 
