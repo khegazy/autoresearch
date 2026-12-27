@@ -1,0 +1,18 @@
+{
+ "agent": "student1-g1",
+ "role": "student",
+ "head": "phase2_student",
+ "steps": [
+  {"name": "ov-intent", "tool": "post_intent", "args": {"problem": "${problem}", "text": "tune the loss weights of the baseline before anything else changes", "method_family": "hyperparameter tuning", "component_changed": "loss weights", "data_used": "none", "links": []}, "expect": {"intent": {"has": "IN-"}}, "save": {"intent": "intent"}},
+  {"name": "ov-answer", "tool": "answer_preflight", "owed": true, "args": {"intent": "${intent}", "answers": {}, "other_problems": {}}},
+  {"name": "ov-approach", "tool": "write_approach_note", "args": {"problem": "${problem}", "intent": "${intent}", "claim": "Reweighting the boundary and residual terms of the baseline loss lowers its working error.", "first_decisive_test": "Train one seed with the new weights and compare its working error with the baseline's.", "kill_criterion": "Stop if no weighting lowers the error.", "budget_request": {"node_hours_milli": 1000, "trials": 10}, "method_family": "hyperparameter tuning", "component_changed": "loss weights", "data_used": "none", "builds_on": [], "refines": "baseline", "template": "poisson_pinn", "trial_steps": 500, "body": "A refinement of the baseline, written by a scripted agent."}, "expect": {"status": "proposed"}, "save": {"approach": "approach"}},
+  {"name": "ov-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches.-1.status": "agreed"}},
+  {"name": "ov-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
+  {"name": "ov-branch", "git": ["switch", "-c", "idea/${approach|int}", "FETCH_HEAD"]},
+  {"name": "ov-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0], "approach": "${approach}"}, "expect": {"trials": {"min": 1}}},
+  {"name": "rf-compare", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [1, 2], "approach": "${approach}", "comparison": true}, "expect": {"trials": {"min": 1}}},
+  {"name": "mt-owed", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"meetings.0.owes_position": true}, "save": {"meeting": "meetings.0.meeting"}},
+  {"name": "mt-after-planter", "read": "go_position", "under": "folder", "poll_s": 10, "deadline_s": 20000, "expect": {"text": {"min": 1}}},
+  {"name": "mt-position", "tool": "submit_position", "args": {"meeting": "${meeting}", "text": "Begin by tuning what the baseline already has: the weights of its loss terms. The residual and the boundary term are of different size, so one test with new weights tells whether the baseline is held back by its balance."}}
+ ]
+}

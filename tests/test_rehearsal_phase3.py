@@ -116,7 +116,7 @@ def test_a_lacks_expectation_passes_only_for_a_text_without_the_needle():
     assert not agent.holds(None, {"lacks": "x"})
 
 
-def test_the_public_phase_3_planter_has_the_items_after_its_own_steps_and_prepare_names_the_roles_not_yet_scripted(
+def test_the_public_phase_3_scenarios_script_every_role_prepare_needs_and_the_planter_has_all_five_items(
     rig,
 ):
     import build_roles
@@ -124,15 +124,21 @@ def test_the_public_phase_3_planter_has_the_items_after_its_own_steps_and_prepar
     assert all(
         not name.startswith("phase") for name in build_roles.load_scenarios(1)
     )  # phase 1 does not read phase files
-    planter = build_roles.load_scenarios(3)[PLANTER]
-    assert rr.scenario_items(planter) == ["start", "MT", "CAP", "AP", "DC"]
+    scenarios = build_roles.load_scenarios(3)
+    assert {s["role"] for s in scenarios.values()} == {"postdoc", "student", "standin", "skeptic"}  # fmt: skip
+    planter = scenarios[PLANTER]
+    assert rr.scenario_items(planter) == ["start", "MT", "CAP", "AP", "DC", "AL"]
     rr.check_slots(planter)
-    ctx = rr.Ctx(rig.tmp / "x", rig.source, phase=3, worktree=rig.worktree)
-    with pytest.raises(
-        rr.StageError,
-        match=r"no phase3_ scenario for the role\(s\) \['postdoc', 'standin'\]",
-    ):
-        rr.prepare(ctx)
+    for scenario in scenarios.values():
+        rr.check_slots(
+            scenario
+        )  # every ${variable} is saved before it is used, for each agent
+    postdoc = [s["name"] for s in scenarios["postdoc"]["steps"]]
+    assert postdoc.count("agree-wait-1") == postdoc.count("agree-more-wait-1") == 1  # a group with ``repeat`` is expanded and its steps named apart  # fmt: skip
+    ctx = rr.Ctx(
+        rig.tmp / "x", rig.source, phase=3, worktree=rig.worktree, dry_run=True
+    )
+    rr.prepare(ctx)  # the roles are all scripted: it no longer names a missing one
 
 
 # ------------------------------------------------------------------------------------------------ the pricing of live-prepare

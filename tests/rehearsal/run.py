@@ -141,6 +141,8 @@ from agent import Context as AgentContext
 from agent import console as stand_in_page
 
 INSTANCE = "rehearsal"
+ORIGIN = "origin"  # phase 3: the folder of ``--root`` that holds the lab's own copy of the project's repository (``prepare``, :func:`land_on_main`)
+BUG_FILE = "REHEARSAL_PLANTED_BUG.py"  # phase 3, AL: the file that :func:`land_on_main` adds to ``main`` (and removes) in the rehearsal
 JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> (submission.write_lab_files)
 CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
 BASELINE_KEYS = {
@@ -893,7 +895,7 @@ def prepare(ctx: Ctx) -> None:
         gap := {"postdoc", "student", "standin"}
         - {x["role"] for x in load_scenarios(ctx.phase).values()}
     ):
-        raise StageError(f"tests/rehearsal/scenarios has no phase3_ scenario for the role(s) {sorted(gap)}: the scripted Phase 3 rehearsal has only the planter's items so far (Z3 item 4); the live acceptance (live-prepare, live-check) needs none")  # fmt: skip
+        raise StageError(f"tests/rehearsal/scenarios has no phase3_ scenario for the role(s) {sorted(gap)}: the scripted Phase 3 rehearsal needs one for each (the live acceptance, live-prepare and live-check, needs none)")  # fmt: skip
     slots: list[
         str
     ] = []  # the slots that run a private role file: checked, in a folder of their own, before anything is written
@@ -948,6 +950,22 @@ def prepare(ctx: Ctx) -> None:
             str(ctx.private),
         ],
     )
+    if (
+        ctx.phase >= 3
+    ):  # rehearsal only: the lab's origin is a copy of the project's repository, so that AL's bug and fix (:func:`land_on_main`) touch no real repository
+        run(
+            ctx,
+            [
+                "git",
+                "clone",
+                "-q",
+                "--no-hardlinks",
+                "--",
+                str(settings["project"]["repo"]),
+                str(ctx.root / ORIGIN),
+            ],
+        )
+        settings["project"]["repo"] = str(ctx.root / ORIGIN)
     # The derived site file: the real one without ``mail`` (nothing is sent) and ``qos.shared`` (S5 is not part of the rehearsal).
     site = yaml.safe_load(site_source.read_text())
     site.pop("mail", None)
@@ -1718,6 +1736,8 @@ def done_steps(ctx: Ctx, who: str) -> set[str]:
 
 def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
     """May ``go_<items[n]>`` be written? The previous item's ``<item>-done`` step is in the planter's journal; for the first item both students (:data:`STUDENTS`) have submitted a trial: in the live lab each slot has a trial of its own among the runs after the baseline (the students are real, with no scripted journal), in the rehearsal each journal shows ``ov-submit``."""
+    if ctx.phase >= 3 and not ctx.live:
+        release_positions(ctx)
     if n:
         return f"{items[n - 1]}-done" in done_steps(ctx, ctx.planter)
     if ctx.live:  # by slot: a replaced student is student1-g2
@@ -2077,6 +2097,55 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     ]
 
 
+# ------------------------------------------------------------------------------------ the scripted Phase 3 rehearsal only (Z3b)
+# The live acceptance has real agents and the lead's own hands for these three; the rehearsal does them here. None runs with ``--live``.
+
+
+def release_positions(ctx: Ctx) -> None:
+    """Rehearsal only: once the planter's position is in (its ``MT-position`` step), tell the postdoc and both students to give theirs (a ``go_position`` file).
+
+    Without it the scripted postdoc and students would give their positions at once, as ``roles/*.md`` tell them, before the planter is released, and the MT row
+    (the planter's position is the first) could not pass. In the live run the lead must see to the order himself. Idempotent: :func:`tell` keeps a file written once.
+    """
+    if not ctx.dry_run and "MT-position" in done_steps(ctx, ctx.planter):
+        for who in ("postdoc", *STUDENTS):
+            tell(ctx, who, "go_position", "go\n", replace=False)
+
+
+def land_on_main(ctx: Ctx, fix: bool) -> None:
+    """Rehearsal only: what the lead does to the protected ``main`` of GitHub in the live run (phase3.md Sec. 6.2, AL) is done to the rehearsal's own origin (``prepare``, :data:`ORIGIN`): a commit that adds :data:`BUG_FILE`, or, with ``fix``, one that removes it.
+
+    The rehearsal's lab has no ``github`` settings, so it adopts a newer ``main`` of its origin only at the start of ``serve`` (``follow_main``, D-178, which writes ``main.moved``): :func:`restart_serve` follows. Once per ``fix`` (a marker), so a rerun goes on from the restart.
+    """
+    origin, name = ctx.root / ORIGIN, "al-fix" if fix else "al-bug"
+    if marker(ctx, name):
+        if not ctx.dry_run and fix:
+            (origin / BUG_FILE).unlink()
+        elif not ctx.dry_run:
+            (origin / BUG_FILE).write_text("# REHEARSAL ONLY: stands for the bug that the lead lands on main in the live run.\nPOINTS_LOW, POINTS_HIGH = 0.0, 0.5  # the sampler's interval: should end at 1.0\n")  # fmt: skip
+        git(ctx, origin, "add", "-A")
+        git(ctx, origin, "commit", "-q", "-m", f"Rehearsal only: {'remove' if fix else 'add'} the planted bug of item AL")
+    restart_serve(ctx, name)
+
+
+def restart_serve(ctx: Ctx, name: str) -> None:
+    """Rehearsal only: stop the agents, end ``serve``, start it and resume the agents (the steps of case 4 in :func:`restore`), so that its start adopts the origin's newer ``main``; ``name`` keys the markers, and a finished restart is not done again."""
+    if marked(ctx, f"{name}-restarted"):
+        return
+    if marker(ctx, f"{name}-stop", moved=len(events(ctx, "main.moved"))):
+        lab_cli(ctx, "stop")
+    expect(ctx, "the agents stopped", lambda: all(r["state"] in ("stopped", "replaced") for r in agents(ctx).values()), 4)
+    if record := serve_record(ctx, required=False):
+        run(ctx, ["kill", "-TERM", str(record["pid"])])
+    expect(ctx, "serve ended and released the lock", lambda: lock_status(ctx.state)[0] == "free", 3)
+    lab_cli(ctx, "start")
+    expect(ctx, "serve runs again", lambda: serve_record(ctx, required=False), 2)
+    lab_cli(ctx, "resume")  # a cold start does not start stopped agents
+    expect(ctx, "every agent runs", lambda: all(r["state"] in ("running", "replaced") for r in agents(ctx).values()), 6)
+    expect(ctx, "serve's start adopted the origin's main (main.moved)", lambda: len(events(ctx, "main.moved")) > (marked(ctx, f"{name}-stop") or {"moved": 0})["moved"], 2)
+    marker(ctx, f"{name}-restarted")
+
+
 def phase2(ctx: Ctx) -> None:
     """Wait for the rows of :func:`acceptance_rows` (:func:`phase2_rows` at ``lab.phase: 2``; stage ``phase3``, the same function, :func:`phase3_rows` at 3) as the records that must exist before a fault could count.
 
@@ -2103,6 +2172,11 @@ def phase2(ctx: Ctx) -> None:
             expect(ctx, f"go_{item} may be written: " + (f"{items[n - 1]} is done" if n else "both students submitted a trial"), lambda n=n: go_ready(ctx, items, n), MAX_WAIT_MIN[ctx.phase])  # fmt: skip
             if not ctx.dry_run:
                 tell(ctx, ctx.planter, f"go_{item}", "go\n", replace=False)
+    if ctx.phase >= 3 and not ctx.live and "AL" in items:  # the lead's part of AL, rehearsal only (:func:`land_on_main`): the bug once the planter's AL approach is agreed, the fix once its trial at the bug is held
+        expect(ctx, "the planter's AL approach is agreed", lambda: "AL-agreed" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
+        land_on_main(ctx, fix=False)
+        expect(ctx, "the alert is raised and the planter's trial at the bug is held", lambda: events(ctx, "alert.raised") and "AL-held" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
+        land_on_main(ctx, fix=True)
     stop("memory headroom")  # read once, here
     for what, ready in acceptance_rows(ctx, items):
         if ready:

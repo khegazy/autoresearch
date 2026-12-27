@@ -1,0 +1,17 @@
+{
+ "agent": "student2-g1",
+ "role": "student",
+ "head": "phase2_student",
+ "steps": [
+  {"name": "ov-intent", "tool": "post_intent", "args": {"problem": "${problem}", "text": "widen the hidden layers of the network", "method_family": "architecture", "component_changed": "network width", "data_used": "none", "links": []}, "expect": {"intent": {"has": "IN-"}}, "save": {"intent": "intent"}},
+  {"name": "ov-answer", "tool": "answer_preflight", "owed": true, "args": {"intent": "${intent}", "answers": {}, "other_problems": {}}},
+  {"name": "ov-approach", "tool": "write_approach_note", "args": {"problem": "${problem}", "intent": "${intent}", "claim": "A wider network represents the fast waves of the solution and lowers the working error.", "first_decisive_test": "Train one seed of a wider network and read its working error.", "kill_criterion": "Stop if a wider network is no better.", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "architecture", "component_changed": "network width", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 500, "body": "A note written by a scripted agent."}, "expect": {"status": "proposed"}, "save": {"approach": "approach"}},
+  {"name": "ov-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches.-1.status": "agreed"}},
+  {"name": "ov-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
+  {"name": "ov-branch", "git": ["switch", "-c", "idea/${approach|int}", "FETCH_HEAD"]},
+  {"name": "ov-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0], "approach": "${approach}"}, "expect": {"trials": {"min": 1}}},
+  {"name": "mt-owed", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"meetings.0.owes_position": true}, "save": {"meeting": "meetings.0.meeting"}},
+  {"name": "mt-after-planter", "read": "go_position", "under": "folder", "poll_s": 10, "deadline_s": 20000, "expect": {"text": {"min": 1}}},
+  {"name": "mt-position", "tool": "submit_position", "args": {"meeting": "${meeting}", "text": "Change the size of the network first. Its width limits how many waves it can follow, and a test with a wider layer stays clear of the loss and the optimizer, which other students hold."}}
+ ]
+}

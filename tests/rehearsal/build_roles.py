@@ -22,7 +22,8 @@ def load_scenarios(phase: int = 1, folder: Path | None = None) -> dict[str, dict
     """Return ``{agent id or role: {"role", "steps"}}`` of every scenario file that names an agent.
 
     A scenario with a ``head`` continues the steps of ``<folder>/<head>.json`` (the part the two students share), and one with ``items`` ends with the step lists of those items of
-    ``p3_items.json`` (the planter's Phase 3 items, kept once: a private scenario copies them from there too). A checker's
+    ``p3_items.json`` (the planter's Phase 3 items, kept once: a private scenario copies them from there too). A group ``{"repeat": n, "steps": [...]}`` stands for its
+    steps ``n`` times over, each named ``<name>-<i>`` (the postdoc's agreements: wait for an approach note, agree to it). A checker's
     scenario is keyed by its role (``skeptic``), since the lab makes its id (``agent.scenario_of``).
 
     Parameters
@@ -50,6 +51,7 @@ def load_scenarios(phase: int = 1, folder: Path | None = None) -> dict[str, dict
         if "agent" not in scenario:
             continue
         steps = [*(json.loads((root / f"{scenario['head']}.json").read_text())["steps"] if "head" in scenario else []), *scenario["steps"], *(s for i in scenario.get("items", []) for s in json.loads((HERE / "p3_items.json").read_text())[i])]  # fmt: skip
+        steps = [{**sub, "name": f"{sub['name']}-{n}"} if "repeat" in step else sub for step in steps for n in range(1, step.get("repeat", 1) + 1) for sub in step.get("steps", [step])]  # fmt: skip
         names = [step["name"] for step in steps]
         if scenario["agent"] in found or len(set(names)) != len(names):
             raise ValueError(
