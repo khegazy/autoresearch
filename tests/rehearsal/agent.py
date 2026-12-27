@@ -595,8 +595,8 @@ def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
     """Run one step: skip it if its ``when`` fails, do it (once, or repeated until ``expect`` holds), save its variables, journal it.
 
     ``begun`` maps each step an earlier run left unfinished to its journal lines (``begun`` or ``refused``). A state-changing step that began is
-    not repeated (D-209 excepted): the agent fails. A tool step that expects a refusal (``expect`` has ``ok`` false) writes ``begun`` before every
-    call and ``refused`` after every refused answer (an accepted answer fails the step at once), and is repeated when its last line is ``refused``:
+    not repeated (D-209 excepted): the agent fails. A tool step that expects a refusal (``expect`` has ``ok`` false), or accepts either answer (``ok`` a list with false, D-220), writes ``begun`` before every
+    call and ``refused`` after every refused answer (an accepted answer fails the first kind at once and ends the second), and is repeated when its last line is ``refused``:
     repeating a refused call is idempotent, because it starts at most the one pending review (``Checkers.review_of``, ``Pulls.open_pull_request``)
     and an owed gate (``gate_summary_ack``, ``gate_key_finding``) answered once is not owed again. A kill inside a call leaves ``begun`` last, and
     that call may have been accepted: it fails as before. Such a call is also tried again when the connection was refused or its socket is missing
@@ -612,7 +612,9 @@ def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
     changes = ("tool" in step and step["tool"] not in READS) or any(
         k in step for k in ("git", "write", "relay", "stop", "post")
     )
-    refusal = changes and "tool" in step and step.get("expect", {}).get("ok") is False  # fmt: skip
+    ok = step.get("expect", {}).get("ok")
+    # a step that expects a refusal, or accepts either answer (``ok`` a list with false: T1's and T2's nominations, D-220), may repeat a refused call
+    refusal = changes and "tool" in step and (ok is False or (isinstance(ok, list) and False in ok))  # fmt: skip
     if (
         changes
         and step["name"] in begun
@@ -647,7 +649,7 @@ def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
             answer = act(ctx, one, (ConnectionRefusedError, FileNotFoundError) if refusal else ())  # fmt: skip
             problem = mismatch(answer, expect)
             if (
-                refusal and answer.get("ok") is not False
+                ok is False and refusal and answer.get("ok") is not False
             ):  # accepted: the lab changed, which is what the step checks for
                 fail(
                     ctx,
@@ -655,7 +657,7 @@ def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
                     "the lab accepted a call that the step expects it to refuse",
                     answer,
                 )
-            if refusal:
+            if refusal and answer.get("ok") is False:
                 journal(ctx, step["name"], "refused")
             if (
                 "stop" not in one
