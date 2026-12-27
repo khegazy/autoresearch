@@ -232,7 +232,7 @@ def test_the_pricing_holds_the_ap_batch_only_and_names_the_item_that_would_wait(
         priced(live, single * 1.5, scenario)  # a CAP batch of two seeds is above it
 
 
-def test_the_pricing_counts_both_arms_of_the_comparison_and_wants_acceptance_seeds_of_them(
+def test_the_comparison_refused_by_the_cap_does_not_bound_per_batch_but_wants_acceptance_seeds(
     live,
 ):
     scenario = with_items(["CAP", "AP"])
@@ -259,9 +259,9 @@ def test_the_pricing_counts_both_arms_of_the_comparison_and_wants_acceptance_see
         for p in (round(single + k / 1000, 3) for k in range(1, 3000))
         if passes(p, plain)
     )  # the least per_batch that lets a variant of two seeds through
-    assert not passes(
+    assert passes(
         fits, scenario
-    )  # a comparison runs two arms of two seeds: four trials, above it
+    )  # the comparison (four trials, above it) is refused by gate 8a before gate 9: it does not bound per_batch
     with pytest.raises(
         rr.StageError,
         match=r"the CAP-compare step asks for 2 seeds, but a comparison takes exactly acceptance.seeds \(3\)",
