@@ -374,7 +374,7 @@ def test_the_podman_command_has_exactly_the_expected_flags_and_mounts(lab):
     assert srun[0].endswith("srun") and podman[0].endswith("podman-hpc")
     assert srun[1:] == [
         "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--mem={MEMORY_MIB}M",
-        f"--export=PATH=/usr/bin:/bin,HOME={lab['scratch']},SCRATCH={lab['scratch']},USER={USER},UMOUNT_WAIT_RETRIES=4320,UMOUNT_WAIT_DELAY=600",
+        f"--export=PATH=/usr/bin:/bin,HOME={lab['scratch']},SCRATCH={lab['scratch']},USER={USER},PODMANHPC_MOUNT_PROGRAM={launcher.with_name('squash_mount.sh')}",
     ]  # fmt: skip
     assert podman[1:] == [
         "run", "--rm", "--name", "name-1", "--network=none", "--gpu", *trial.TRIAL_LIMITS,
@@ -516,9 +516,79 @@ def test_a_batch_runs_end_to_end_with_a_cleaned_environment(lab, monkeypatch):
             "HOME",
             "SCRATCH",
             "USER",
-            "UMOUNT_WAIT_RETRIES",
-            "UMOUNT_WAIT_DELAY",
+            "PODMANHPC_MOUNT_PROGRAM",
         }  # LC_CTYPE: Python's own
+
+
+FAKE_TOOL = """#!/bin/bash
+echo "$(basename "$0") $*" >> "{log}"
+{body}
+"""
+
+
+@pytest.mark.parametrize(
+    ("mounted", "squash", "overlay_exit", "calls", "exit_code"),
+    [
+        ("1", True, 0, ["mountpoint -q {lower}", "umount {lower}", "squashfuse_ll {lower}.squash {lower}", "fuse-overlayfs {args}"], 0),
+        ("0", True, 0, ["mountpoint -q {lower}", "fuse-overlayfs {args}"], 0),  # mounted already: reused, nothing stacked
+        ("0", False, 0, ["fuse-overlayfs {args}"], 0),  # no squashed layer: fuse-overlayfs alone
+        ("0", True, 3, ["mountpoint -q {lower}", "fuse-overlayfs {args}"], 3),  # fuse-overlayfs's own failure is the exit code
+    ],
+)  # fmt: skip
+def test_the_mount_program_mounts_a_squashed_layer_once_and_runs_fuse_overlayfs(
+    tmp_path, mounted, squash, overlay_exit, calls, exit_code
+):
+    """D-218: ``squash_mount.sh`` mounts the image's squashed layer only when the layer folder is no mount point, then runs
+    fuse-overlayfs with podman's arguments unchanged and makes the mount folder readable, as the site's wrapper does."""
+    bin_dir, log, lower, merged = (
+        tmp_path / "bin",
+        tmp_path / "calls.log",
+        tmp_path / "l" / "ABC",
+        tmp_path / "merged",
+    )
+    for folder in (bin_dir, lower, merged):
+        folder.mkdir(parents=True)
+    if squash:
+        lower.with_name("ABC.squash").write_text("")
+    merged.chmod(0o700)
+    for name, body in (
+        ("mountpoint", f"exit {mounted}"),
+        ("umount", "exit 1"),
+        ("squashfuse_ll", "exit 0"),
+        ("fuse-overlayfs", f"exit {overlay_exit}"),
+    ):
+        (bin_dir / name).write_text(FAKE_TOOL.format(log=log, body=body))
+        (bin_dir / name).chmod(0o755)
+    args = f"-o lowerdir={tmp_path}/l/XYZ:{lower},upperdir={tmp_path}/u,workdir={tmp_path}/w {merged}"
+    program = Path(trial.__file__).resolve().with_name("squash_mount.sh")
+    done = subprocess.run([str(program), *args.split()], env={"PATH": f"{bin_dir}:{trial.HOST_PATH}"}, capture_output=True, text=True, timeout=30)  # fmt: skip
+    assert done.returncode == exit_code, done.stderr
+    assert log.read_text().splitlines() == [
+        c.format(lower=lower, args=args) for c in calls
+    ]
+    assert merged.stat().st_mode & 0o555 == 0o555
+
+
+def test_the_mount_program_fails_when_the_squashed_layer_cannot_be_mounted(tmp_path):
+    """A layer that cannot be mounted would give the container an empty image: the program fails, and runs no fuse-overlayfs."""
+    bin_dir, lower = tmp_path / "bin", tmp_path / "l" / "ABC"
+    for folder in (bin_dir, lower, tmp_path / "merged"):
+        folder.mkdir(parents=True)
+    lower.with_name("ABC.squash").write_text("")
+    for name, code in (
+        ("mountpoint", 1),
+        ("umount", 1),
+        ("squashfuse_ll", 1),
+        ("fuse-overlayfs", 0),
+    ):
+        (bin_dir / name).write_text(
+            f"#!/bin/bash\n{'touch ' + str(tmp_path / 'overlay_ran') if name == 'fuse-overlayfs' else ''}\nexit {code}\n"
+        )
+        (bin_dir / name).chmod(0o755)
+    program = Path(trial.__file__).resolve().with_name("squash_mount.sh")
+    done = subprocess.run([str(program), "-o", f"lowerdir={lower},upperdir={tmp_path}/u,workdir={tmp_path}/w", str(tmp_path / "merged")], env={"PATH": f"{bin_dir}:{trial.HOST_PATH}"}, capture_output=True, text=True, timeout=30)  # fmt: skip
+    assert done.returncode == 1 and "could not mount" in done.stderr
+    assert not (tmp_path / "overlay_ran").exists()
 
 
 def test_the_memory_cap_is_an_srun_option_and_podman_gets_no_memory_flag(lab):

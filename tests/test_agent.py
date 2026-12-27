@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from autoresearch import trial
 from autoresearch.agent import (
     LAB_ACT_TOOLS,
     LAB_READ_RECORD_TOOLS,
@@ -408,7 +409,7 @@ def test_podman_env_is_minimal(tmp_path):
     assert podman_env(tmp_path) == {
         "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SCRATCH": str(tmp_path),
         "USER": pwd.getpwuid(os.getuid()).pw_name,
-        "UMOUNT_WAIT_RETRIES": "4320", "UMOUNT_WAIT_DELAY": "600",
+        "PODMANHPC_MOUNT_PROGRAM": str(Path(trial.__file__).resolve().with_name("squash_mount.sh")),
     }  # fmt: skip
 
 

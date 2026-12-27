@@ -46,6 +46,11 @@ container tool on Perlmutter that hides the shared filesystems; Shifter does not
   leaves the mount and its process for good; 752 of them made every file read on that login node slow. To check:
   `podman-hpc unshare grep -c squashfuse /proc/self/mounts` (0 with no container running); to clear them with no
   container running, `umount` each inside `podman-hpc unshare`.
+- *Measured* (27 Dec 2026, D-215 to D-218): the site's mount program (`/usr/bin/fuse-overlayfs-wrap`) stacks one
+  `squashfuse_ll` mount per container on the image's layer folder, and the unmount step it leaves removes only the top
+  one, which is busy while any container started later runs. On a node where containers overlap all day the mounts of
+  ended containers stay. The lab sets `PODMANHPC_MOUNT_PROGRAM` to its own `squash_mount.sh`, which mounts a layer once
+  and reuses it.
 
 ## 3. The agent container
 

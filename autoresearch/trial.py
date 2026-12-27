@@ -493,13 +493,10 @@ def podman_env(podman_scratch: Path) -> dict[str, str]:
     Pass the result as ``env=`` to ``subprocess``; never extend it. It lives here, not in
     ``agent``, because this file also runs alone on compute nodes (standard library only).
 
-    ``UMOUNT_WAIT_*`` tell podman-hpc's mount program (``/usr/bin/fuse-overlayfs-wrap``) how
-    long to keep trying to unmount the ``squashfuse_ll`` mount a container started on its
-    image layer once the container ends. Every container stacks a mount on the same folder and
-    the unmount always reaches the top one, which is busy while a newer container runs; the
-    wrapper's default (5 tries, 1 s apart) then gives up and the mount and its process stay
-    for good. Tried every 10 minutes for 30 days, each ended container removes one mount once
-    every container started after it has ended, and a busy mount is never unmounted (D-215).
+    ``PODMANHPC_MOUNT_PROGRAM`` replaces the site's mount program (``/usr/bin/fuse-overlayfs-wrap``)
+    with ``squash_mount.sh``, next to this file: it mounts an image's squashed layer once and reuses
+    it, where the site's stacks a mount per container that is not removed while a container started
+    after it runs, which on the lab host is always (D-215, D-216, D-218).
 
     Parameters
     ----------
@@ -509,12 +506,12 @@ def podman_env(podman_scratch: Path) -> dict[str, str]:
     Returns
     -------
     dict[str, str]
-        ``PATH``, ``HOME``, ``SCRATCH``, ``USER``, ``UMOUNT_WAIT_RETRIES`` and ``UMOUNT_WAIT_DELAY`` only.
+        ``PATH``, ``HOME``, ``SCRATCH``, ``USER`` and ``PODMANHPC_MOUNT_PROGRAM`` only.
     """
     return {
         "PATH": HOST_PATH, "HOME": str(podman_scratch), "SCRATCH": str(podman_scratch),
         "USER": pwd.getpwuid(os.getuid()).pw_name,
-        "UMOUNT_WAIT_RETRIES": "4320", "UMOUNT_WAIT_DELAY": "600",  # 30 days, every 10 minutes (D-215)
+        "PODMANHPC_MOUNT_PROGRAM": str(Path(__file__).resolve().with_name("squash_mount.sh")),  # D-218
     }  # fmt: skip
 
 
