@@ -936,6 +936,34 @@ def test_a_dry_run_of_prepare_at_phase_2_loads_the_derived_settings_through_the_
     assert sorted(settings["lab_manager"]["scripted"]) == ["skeptic", "student3"] and all(e["command"] == rr.AGENT_COMMAND for e in settings["lab_manager"]["scripted"].values())  # fmt: skip
 
 
+def test_prepare_with_the_public_planter_drops_the_source_labs_own_scripted_slot(
+    rig, monkeypatch, capsys
+):
+    """The live lab's ``lab_manager.scripted`` names its private planter's role file: a rehearsal with the public planter (no ``--private-scenarios``)
+    must not run it (found by the Phase 3 site rehearsal, 27 Dec 2026)."""
+    subprocess.run(
+        ["chmod", "-R", "u+w", str(rig.source)], check=True
+    )  # the rig keeps its source read-only (``a-w``); restored below
+    settings = yaml.safe_load((rig.source / "lab.yaml").read_text())
+    settings["lab_manager"]["scripted"] = {"student3": {"command": rr.AGENT_COMMAND, "role_file": str(rig.tmp / "live_planter" / "role.md")}}  # fmt: skip
+    (rig.source / "lab.yaml").write_text(yaml.safe_dump(settings))
+    git(rig.source, "commit", "-qam", "the live lab's scripted planter")
+    subprocess.run(["chmod", "-R", "a-w", str(rig.source)], check=True)
+    seen = {}
+    real = rr.load_config
+
+    def spy(folder):
+        seen["settings"] = rr.raw(folder)
+        return real(folder)
+
+    monkeypatch.setattr(rr, "load_config", spy)
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **k: pytest.fail("a dry run ran a command")
+    )
+    rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
+    assert seen["settings"]["lab_manager"]["scripted"] == {}
+
+
 def test_prepare_at_phase_2_refuses_an_approval_limit_the_planters_batch_would_not_pass(
     rig, monkeypatch
 ):

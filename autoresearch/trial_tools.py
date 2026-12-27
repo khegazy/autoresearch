@@ -182,7 +182,7 @@ class TrialTools:
         return sum(means) / len(means) if means else None
 
     def get_trial(self, agent: Agent, arguments: GetTrial) -> dict[str, Any]:
-        """Return a trial of the visible server: state, run record, result, working scores, the last line of its training log and the tail of its error output.
+        """Return a trial of the visible server: state, run record, result, whether its charge is final (``Submission.charge_is_final``), working scores, the last line of its training log and the tail of its error output.
 
         Any other id, every ``H-`` and ``L-`` id included, is ``not_found`` with the sentence of an
         unknown id (spec Sec. 5.2). The two log reads go through R-READ (a bounded read of a file
@@ -213,7 +213,7 @@ class TrialTools:
         return {
             "trial": run.trial, "state": self.sub.state(run.trial), "waiting_for": self.sub.last[run.trial]["waiting_for"],
             "failure": self.sub.last[run.trial].get("failure"), "run": run.model_dump(mode="json"),
-            "result": result.model_dump(mode="json") if result else None, "score": self.score(run.trial), **tail,
+            "result": result.model_dump(mode="json") if result else None, "charge_final": self.sub.charge_is_final(run.trial), "score": self.score(run.trial), **tail,
         }  # fmt: skip
 
     def candidates(self, problem: str | None = None) -> list[Candidate]:

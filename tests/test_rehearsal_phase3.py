@@ -25,7 +25,7 @@ from autoresearch.sealed import Entry, Sealed, write_sealed
 
 import agent
 from helpers import *  # noqa: F403
-from test_rehearsal import ACTIONS, KEYS
+from test_rehearsal import ACTIONS, KEYS, QUIET, Killed, fake_context
 from test_rehearsal_driver import (  # noqa: F401
     ITEMS,
     Notebook,
@@ -106,7 +106,7 @@ def test_cap_asks_until_the_lab_refuses_ap_waits_for_an_approval_and_no_item_com
     ap = next(s for s in P3_ITEMS["AP"] if s["name"] == "AP-submit")
     assert (
         ap["expect"]["trials.0.waiting_for"] == {"has": "approval"}
-        and len(ap["args"]["seeds"]) == 16
+        and len(ap["args"]["seeds"]) == 10
     )
     assert not [
         s["name"]
@@ -116,12 +116,60 @@ def test_cap_asks_until_the_lab_refuses_ap_waits_for_an_approval_and_no_item_com
     ]
 
 
+def test_the_scripted_postdoc_gives_p_cap_the_pool_cap_needs():
+    """P-cap's pool and the planter's allocation on it are :data:`run.CAP_POOL`; the rehearsal of 27 Dec 2026 never reached the share of 1 node-hour."""
+    steps = {s["name"]: s for s in rr.load_scenarios(3)["postdoc"]["steps"]}
+    assert steps["cap-problem"]["args"]["pool"]["node_hours_milli"] == round(
+        rr.CAP_POOL * 1000
+    )
+    assert steps["cap-allocate"]["args"]["node_hours"] == rr.CAP_POOL
+
+
+@pytest.mark.parametrize(
+    "got",
+    [
+        {
+            "state": "failed",
+            "failure": "submit_error",
+            "result": None,
+        },  # sbatch refused: no job, no result.json
+        {
+            "state": "failed",
+            "failure": "submit_lost",
+            "result": {"charge_source": "reserved"},
+        },
+        {
+            "state": "cancelled",
+            "failure": None,
+            "result": None,
+        },  # cancelled before an experiment was made
+        {"state": "rejected", "failure": None, "result": None},
+        {"state": "scored", "failure": None, "result": {"charge_source": "sacct"}},
+    ],
+    ids=[
+        "submit_error",
+        "submit_lost",
+        "cancelled_before_start",
+        "rejected",
+        "measured",
+    ],
+)
+def test_a_cap_wait_ends_once_the_charge_is_final_with_or_without_sacct(got):
+    """Review of a15126e: a trial that never ran is final without a Slurm charge; the wait reads ``get_trial``'s ``charge_final``."""
+    wait = next(s for s in P3_ITEMS["CAP"] if s["name"] == "CAP-wait-1")
+    assert agent.mismatch({**got, "charge_final": True}, wait["expect"]) is None
+    assert agent.mismatch({**got, "charge_final": False}, wait["expect"]) is not None
+
+
 def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_the_wait_of_a_refused_one():
     names = [s["name"] for s in P3_ITEMS["CAP"]]
-    for n in range(1, 11):
+    for n in range(1, 13):
         at = names.index(f"CAP-variant-{n}")
         wait = P3_ITEMS["CAP"][at + 1]
         assert wait["name"] == f"CAP-wait-{n}" and wait["each"] == f"cap_ids_{n}" and wait["when"] == {f"cap_ids_{n}": {"any": True}}  # fmt: skip
+        assert (
+            wait["expect"]["charge_final"] is True
+        )  # gate 8a counts a batch at its reserved size until then (rehearsal of 27 Dec 2026)
         assert P3_ITEMS["CAP"][at]["save"] == {f"cap_ids_{n}": "trials.*.id"}
     compare = next(s for s in P3_ITEMS["CAP"] if s["name"] == "CAP-compare")
     assert (
@@ -130,11 +178,15 @@ def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_t
 
 
 def test_the_items_take_their_problems_from_the_go_files_and_never_from_a_position_in_lab_state():
-    """The lead writes the id into ``go_CAP`` and ``go_DC`` (``live-check --problem``); AP uses CAP's. ``lab_state``'s ``problems`` lists every problem the planter has a share of or an approach on, in id order: a position in it can be any of them."""
+    """The lead writes the id into ``go_CAP`` and ``go_DC`` (``live-check --problem``); AP, like AL, uses the planter's main problem. ``lab_state``'s ``problems`` lists every problem the planter has a share of or an approach on, in id order: a position in it can be any of them."""
     steps = {s["name"]: s for item in P3_ITEMS.values() for s in item}
     assert steps["go-CAP"]["save"] == {"cap_problem": "text|strip"} and steps["go-DC"]["save"] == {"dc_problem": "text|strip"}  # fmt: skip
     assert not [s["name"] for s in steps.values() if any(k.startswith("problems.") for k in s.get("expect", {})) or any(v.startswith("problems.") for v in s.get("save", {}).values())]  # fmt: skip
-    assert steps["AP-intent"]["args"]["problem"] == "${cap_problem}"
+    assert (
+        steps["AP-intent"]["args"]["problem"]
+        == steps["AP-approach"]["args"]["problem"]
+        == "${problem}"
+    )
     for item, var in (("CAP", "cap_problem"), ("DC", "dc_problem")):
         assert steps[f"{item}-share"]["expect"] == {
             "problems": {"has": {"problem": f"${{{var}}}"}}
@@ -216,13 +268,13 @@ def ap_window(live, scenario, monkeypatch):
     )  # below one trial: the message names both sizes
     with pytest.raises(
         rr.StageError,
-        match=r"must lie between one trial of 2000 steps \((?P<single>[\d.]+)\) and the AP batch of 16 seeds \((?P<batch>[\d.]+)\)",
+        match=r"must lie between one trial of 2000 steps \((?P<single>[\d.]+)\) and the AP batch of 10 seeds \((?P<batch>[\d.]+)\)",
     ) as refused:
         priced(live, 2.0, scenario)
     single, batch = (
         float(x)
         for x in re.search(
-            r"\(([\d.]+)\) and the AP batch of 16 seeds \(([\d.]+)\)",
+            r"\(([\d.]+)\) and the AP batch of 10 seeds \(([\d.]+)\)",
             str(refused.value),
         ).groups()
     )
@@ -1009,7 +1061,7 @@ def test_live_prepare_says_how_many_trials_p_cap_must_hold(live, capsys):
     ):  # the pricing of the made-up lab need not fit: the lead's part is printed first
         live.main("live-prepare")
     out = capsys.readouterr().out
-    assert "at least 1 node-hour and 36 trials" in out
+    assert re.search(r"equals its pool: [0-9.]+ node-hours, the opening runs' reservation \([0-9.]+\) rounded up to 0\.1, no more, so that CAP reaches its share, and [0-9]+ trials", out)  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------ the problem of CAP and DC
@@ -1273,6 +1325,27 @@ def test_set_per_batch_commits_the_value_while_serve_is_down(tmp_path, monkeypat
     assert commits(ctx.private) == "2"
 
 
+def test_cap_and_dc_wait_in_the_rehearsal_until_the_notebook_has_their_problem_and_the_scripted_postdoc_saved_it(
+    tmp_path, monkeypatch
+):
+    ctx = rr.Ctx(
+        tmp_path / "root", tmp_path / "src", phase=3, problems={"CAP": "P-003"}
+    )
+    items, in_notebook, saved = ["MT", "CAP", "AP"], [], {}
+    monkeypatch.setattr(rr, "done_steps", lambda ctx, who: {"MT-done", "CAP-done"})
+    monkeypatch.setattr(rr, "scope", lambda ctx, who: saved)
+    monkeypatch.setattr(rr, "list_records", lambda *a: in_notebook)
+    assert not rr.go_ready(ctx, items, 1) and rr.go_ready(ctx, items, 2)
+    saved["cap_problem"] = (
+        "P-003"  # the journal is ahead of the notebook (CI, 27 Dec 2026): go_text would raise "no such problem"
+    )
+    assert not rr.go_ready(ctx, items, 1)
+    in_notebook.append(types.SimpleNamespace(id="P-003"))
+    assert rr.go_ready(ctx, items, 1)
+    saved.clear()  # the notebook is ahead of the journal: go_text would raise "opened None for it"
+    assert not rr.go_ready(ctx, items, 1)
+
+
 def test_the_go_file_takes_the_problem_the_scripted_postdoc_opened_and_refuses_another(
     tmp_path, monkeypatch
 ):
@@ -1290,3 +1363,131 @@ def test_the_go_file_takes_the_problem_the_scripted_postdoc_opened_and_refuses_a
         rr.go_text(ctx, "DC")
     ctx.problems["DC"] = "P-002"
     assert rr.go_text(ctx, "DC") == "P-002\n"
+
+
+def test_no_scripted_phase_3_step_waits_long_while_it_changes_state():
+    """``restart_serve`` (the AP window and AL in the rehearsal) ends every session in the middle of a step, and a state-changing step that began
+    is never repeated unless it is a tool step in D-209/D-220's refusal mode (``ok`` false or a list with false), which repeats a refused call.
+    So a step that changes state never waits first (``delay_s``) and polls only in that mode; a post instead waits for its page in a read-only
+    step before it and polls at most an hour (found by the Phase 3 site rehearsal and its review, 27 Dec 2026: the stand-in's AP approval, the
+    planter's wait for main, the postdoc's ``dc-allocate``)."""
+    bad = []
+    for who, scenario in rr.load_scenarios(3).items():
+        steps = scenario["steps"]
+        for n, step in enumerate(steps):
+            if not agent.changes_state(step):
+                continue
+            ok = step.get("expect", {}).get("ok")
+            refusal = "tool" in step and (
+                ok is False or (isinstance(ok, list) and False in ok)
+            )
+            if "delay_s" in step:
+                bad.append((who, step["name"], "delay_s"))
+            elif "post" in step and "poll_s" in step:
+                if (
+                    n == 0
+                    or step["deadline_s"] > 3600
+                    or agent.changes_state(steps[n - 1])
+                ):
+                    bad.append((who, step["name"], "post"))
+            elif "poll_s" in step and not refusal:
+                bad.append((who, step["name"], "poll"))
+    assert bad == []
+
+
+def test_a_restart_waits_only_for_the_agents_that_ran_at_the_stop(
+    tmp_path, monkeypatch
+):
+    """A skeptic the lab ended after its critique (``stop_reason`` ``submitted``) is not resumed, so ``restart_serve`` must not wait for it (site rehearsal, 27 Dec 2026)."""
+    ctx = rr.Ctx(tmp_path / "root", tmp_path / "src", phase=3)
+    states = {
+        "postdoc": "running",
+        "student3-g1": "running",
+        "skeptic-M-0001-r1": "stopped",
+    }
+    serve = [{"pid": 1}]
+
+    def lab_cli(ctx, command, *args, check=True):
+        if command == "stop":
+            states.update({a: "stopped" for a in states})
+        elif command == "start":
+            serve[0] = {"pid": 2}
+        elif (
+            command == "resume"
+        ):  # the lab resumes what the owner stopped, not an agent it had ended
+            states.update({a: "running" for a in ("postdoc", "student3-g1")})
+        return ""
+
+    def kill(ctx, argv, **kwargs):
+        serve[0] = None
+        return ""
+
+    monkeypatch.setattr(rr, "lab_cli", lab_cli)
+    monkeypatch.setattr(rr, "run", kill)
+    monkeypatch.setattr(
+        rr, "agents", lambda ctx: {a: {"state": s} for a, s in states.items()}
+    )
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: serve[0])
+    monkeypatch.setattr(
+        rr, "lock_status", lambda state: ("free" if serve[0] is None else "alive", None)
+    )
+    monkeypatch.setattr(
+        rr,
+        "expect",
+        lambda ctx, what, condition, minutes=0, *a, **k: condition()
+        or pytest.fail(what),
+    )
+    rr.restart_serve(ctx, "ap-lower")
+    assert (
+        rr.marked(ctx, "ap-lower-stop")["running"] == ["postdoc", "student3-g1"]
+        and states["skeptic-M-0001-r1"] == "stopped"
+    )
+
+
+def test_a_console_read_that_times_out_polls_again_and_a_post_still_fails(monkeypatch):
+    """Site rehearsal try 7 (27 Dec 2026): the stand-in's ``AP-seen`` (a read of ``/needs``) ended on one 30 s socket timeout."""
+    monkeypatch.setattr(
+        agent,
+        "console",
+        lambda ctx, step: (_ for _ in ()).throw(TimeoutError("timed out")),
+    )
+    read = {
+        "name": "AP-seen",
+        "console": "/needs",
+        "poll_s": 30,
+        "expect": {"status": 200},
+    }
+    assert agent.act(None, read)["status"] == 0
+    with pytest.raises(TimeoutError):
+        agent.act(None, {**read, "post": [{"action": "approve"}]})
+
+
+def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_path):
+    """The postdoc's ``dc-allocate`` (b9dfc5d) is refused until the opening runs end, for up to an hour: a restart then repeats it (review of PR #135)."""
+    step = next(
+        s
+        for s in rr.load_scenarios(3)["postdoc"]["steps"]
+        if s["name"] == "dc-allocate"
+    )
+    step = agent.fill(step, {"dc_problem": "P-002"})
+    refused = {
+        "ok": False,
+        "code": "opening_runs",
+        "reason": "the opening runs of P-002 have not finished",
+    }
+    ctx, _ = fake_context(tmp_path, {**QUIET, "allocate_budget": refused})
+    with pytest.raises(Killed):
+        agent.main(ctx, [step])  # refused, then killed in the sleep (a restart)
+    ctx, _ = fake_context(tmp_path, {**QUIET, "allocate_budget": {"ok": True, "allocation": {"trials": 20}}}, kill_on_sleep=False)  # fmt: skip
+    ctx.sleep = lambda _s: (_ for _ in ()).throw(Killed)  # parked after the last step
+    with pytest.raises(Killed):
+        agent.main(ctx, [step])
+    assert not (tmp_path / "home" / "FAILED").exists(), (
+        tmp_path / "home" / "FAILED"
+    ).read_text()
+    assert (
+        json.loads((tmp_path / "home" / agent.STEPS).read_text().splitlines()[-1])[
+            "state"
+        ]
+        == "done"
+    )

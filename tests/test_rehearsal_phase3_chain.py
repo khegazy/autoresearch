@@ -224,6 +224,11 @@ def test_every_row_of_phase_3_that_needs_only_the_records_holds_in_one_run_of_th
     text = (
         json.dumps(scenario)
         .replace('"perlmutter"', '"test"')
+        .replace(
+            f'"node_hours_milli": {round(rr.CAP_POOL * 1000)}',
+            '"node_hours_milli": 1000',
+        )  # P-cap: the test site's prices are not the site's
+        .replace(f'"node_hours": {rr.CAP_POOL:g}', '"node_hours": 1')
         .replace("/lab/mirror.git", str(lab.root / "mirror.git"))
     )
     scenario = json.loads(text)

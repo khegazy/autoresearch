@@ -147,7 +147,10 @@ REHEARSAL_PROBLEMS = {
     "CAP": "P-003",
 }  # phase 3: the ids the scripted postdoc's two ``write_problem_statement`` steps get (``phase3_postdoc.json``: P-001 is the test problem); the stage ``phase3`` uses them when no ``--problem`` is given
 PER_BATCH = 2.0  # phase 3, node-hours: ``budget.approval.per_batch`` as ``prepare`` sets it and as the live lead keeps it; no step but AP's batch is held by it
-AP_PER_BATCH = 0.2  # phase 3, node-hours: ``per_batch`` during the window of AP (the lead lowers it just before ``go_AP`` and restores :data:`PER_BATCH` after the stand-in decides the batch): above one trial (0.09), below AP's batch of 16 seeds (four jobs, 0.35)
+AP_PER_BATCH = 0.2  # phase 3, node-hours: ``per_batch`` during the window of AP (the lead lowers it just before ``go_AP`` and restores :data:`PER_BATCH` after the stand-in decides the batch): above one trial (0.09), below AP's batch of 10 seeds
+CAP_POOL = 0.4  # phase 3, node-hours: the rehearsal's P-cap pool and the planter's allocation on it (``phase3_postdoc.json``). A 2-seed variant of
+# 2000 steps was charged ~0.01 at the site (rehearsal of 27 Dec 2026), so CAP's 12 variants pass ``refinement.budget_share`` (0.2) of it with
+# room; 1 node-hour was never reached. AP runs on the planter's main problem. The live pool is printed by ``live-prepare`` (the noise quote).
 BUG_FILE = "REHEARSAL_PLANTED_BUG.py"  # phase 3, AL: the file that :func:`land_on_main` adds to ``main`` (and removes) in the rehearsal
 JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> (submission.write_lab_files)
 CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
@@ -192,8 +195,8 @@ LEASE_POLL_S = 60.0  # the lease looks at its deadline and at the lab this often
 MAX_WAIT_MIN = {
     1: 20,
     2: 60,
-    3: 60,
-}  # by phase (3: Phase 2's, not measured): no wait is longer, in minutes (plan Section 6.4): rerun the stage to wait on. Phase 2: the early reviews run one after another, each with a review-test job of its own, and a debug job can queue about 18 minutes when the owner has other debug jobs (J6b, 24 Dec 2026)
+    3: 150,
+}  # by phase (3: the CAP item's variants wait for each batch to end, about 9 minutes each in the debug queue, up to 10 of them: CAP outlasted 60 minutes in the site rehearsal of 27 Dec 2026; below LEASE_HOURS): no wait is longer, in minutes (plan Section 6.4): rerun the stage to wait on. Phase 2: the early reviews run one after another, each with a review-test job of its own, and a debug job can queue about 18 minutes when the owner has other debug jobs (J6b, 24 Dec 2026)
 MAX_JOBS = {
     1: 9,
     2: 24,
@@ -1062,8 +1065,9 @@ def prepare(ctx: Ctx) -> None:
             "noise_seeds": 2 * SEEDS_PER_ARM,
         }
         settings["evaluation"]["noise_run"] = {"template": next(iter(settings["templates"])), **settings["evaluation"].get("noise_run", {}), "steps": NOISE_STEPS}  # fmt: skip
-    if slots:  # one role file for each slot, holding only that slot's scenarios: each container mounts its own
-        settings["lab_manager"]["scripted"] = {slot: {"command": AGENT_COMMAND, "role_file": str(ctx.root / "scripted" / f"{slot}.md")} for slot in slots}  # fmt: skip
+    # one role file for each private slot, holding only that slot's scenarios: each container mounts its own. Always replaced: the live lab's own entry
+    # names its private planter's role file, which a rehearsal with the public planter must never run (found by the Phase 3 site rehearsal, 27 Dec 2026)
+    settings["lab_manager"]["scripted"] = {slot: {"command": AGENT_COMMAND, "role_file": str(ctx.root / "scripted" / f"{slot}.md")} for slot in slots}  # fmt: skip
     settings["digest"] = {"time": due(ctx.digest_minutes), "timezone": zone}
     settings["backup"] = {"time": due(ctx.backup_minutes), "timezone": zone}
     if ctx.dry_run:  # the lab's own models read the derived files in a temporary folder named like the instance
@@ -1439,6 +1443,7 @@ def validate_instance(ctx: Ctx) -> None:
     if site.mail is not None or shared is not None:
         problems.append("the site file has mail or qos.shared")
     problems += [f"paths.{k} is outside {root}" for k in ("scratch", "notebook", "library", "backup_dir", "role_dir", "site_file") if root not in getattr(lab.paths, k).resolve().parents]  # fmt: skip
+    problems += [f"lab_manager.scripted[{slot}].role_file is outside {root}" for slot, entry in lab.lab_manager.scripted.items() if root not in Path(entry.role_file).resolve().parents]  # fmt: skip
     problems += [
         f"role file {role}.md is missing"
         for role in {
@@ -1640,10 +1645,11 @@ def restart_serve(ctx: Ctx, name: str, between: Callable[[], None] | None = None
     """Stop the agents, end ``serve``, run ``between`` (while it is down), start it and resume the agents; once per ``name`` (the markers ``<name>-stop`` and ``<name>-down``), so a rerun goes on from where the last stopped.
 
     The one sequence of :func:`restore` (case 4: ``between`` damages and restores a file, ``stopped`` is its exact check of the stopped agents) and of :func:`land_on_main` (phase 3, rehearsal only: ``serve``'s start adopts the origin's newer ``main``).
-    ``stopped`` defaults to every agent stopped or replaced.
+    ``stopped`` defaults to every agent stopped or replaced. The agents that ran at the stop (kept in the ``<name>-stop`` marker) must run again; one the lab
+    had already ended (a skeptic after its critique, ``stop_reason`` ``submitted``: the site rehearsal of 27 Dec 2026) is not resumed.
     """
     if not marked(ctx, f"{name}-down"):
-        if marker(ctx, f"{name}-stop"):
+        if marker(ctx, f"{name}-stop", running=sorted(a for a, r in agents(ctx).items() if r["state"] == "running")):
             lab_cli(ctx, "stop")
         expect(ctx, f"{name}: the agents stopped", stopped or (lambda: all(r["state"] in ("stopped", "replaced") for r in agents(ctx).values())), 4)  # fmt: skip
         if record := serve_record(ctx, required=False):
@@ -1656,7 +1662,8 @@ def restart_serve(ctx: Ctx, name: str, between: Callable[[], None] | None = None
         lab_cli(ctx, "start")
     expect(ctx, "serve runs again", lambda: serve_record(ctx, required=False), 2)
     lab_cli(ctx, "resume")  # a cold start does not start stopped agents
-    expect(ctx, f"{name}: every agent runs", lambda: all(r["state"] in ("running", "replaced") for r in agents(ctx).values()), 6)
+    ran = (marked(ctx, f"{name}-stop") or {}).get("running")  # None: a dry run, or a marker of an older driver: every agent
+    expect(ctx, f"{name}: every agent that ran at the stop runs", lambda: all(r["state"] in ("running", "replaced") for a, r in agents(ctx).items() if ran is None or a in ran), 6)  # fmt: skip
 
 
 def restore(ctx: Ctx) -> None:
@@ -1779,7 +1786,7 @@ def done_steps(ctx: Ctx, who: str) -> set[str]:
     return {e["step"] for e in journal(ctx, who) if e["state"] == "done"}
 
 
-PROBLEM_ITEMS = ("CAP", "DC")  # the items whose go file holds the id of their problem, which the lead names (AP uses CAP's): the planter never picks a problem by its position in ``lab_state``
+PROBLEM_ITEMS = ("CAP", "DC")  # the items whose go file holds the id of their problem, which the lead names (AP uses the planter's main problem): the planter never picks a problem by its position in ``lab_state``
 
 
 def go_text(ctx: Ctx, item: str) -> str | None:
@@ -1802,9 +1809,13 @@ def go_text(ctx: Ctx, item: str) -> str | None:
 
 
 def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
-    """May ``go_<items[n]>`` be written? The previous item's ``<item>-done`` step is in the planter's journal; for the first item both students (:data:`STUDENTS`) have submitted a trial: in the live lab each slot has a trial of its own among the runs after the baseline (the students are real, with no scripted journal), in the rehearsal each journal shows ``ov-submit``."""
+    """May ``go_<items[n]>`` be written? The previous item's ``<item>-done`` step is in the planter's journal; for the first item both students (:data:`STUDENTS`) have submitted a trial: in the live lab each slot has a trial of its own among the runs after the baseline (the students are real, with no scripted journal), in the rehearsal each journal shows ``ov-submit``.
+    In the rehearsal CAP and DC (:data:`PROBLEM_ITEMS`) also wait until the scripted postdoc has opened their problem: the notebook holds the id of :attr:`Ctx.problems` and the postdoc's journal has saved it
+    (the two checks of :func:`go_text`, which otherwise ends the stage; the planter's MT may end without a meeting, ``MT-invited`` being soft, and the notebook and the journal are two files that are not
+    written at one instant; found by CI on a slow runner, 27 Dec 2026)."""
     if n:
-        return f"{items[n - 1]}-done" in done_steps(ctx, ctx.planter)
+        opened = ctx.live or items[n] not in PROBLEM_ITEMS or (problem := ctx.problems.get(items[n])) is None or (problem in {p.id for p in list_records(ctx.notebook, Problem)} and f"{items[n].lower()}_problem" in scope(ctx, "postdoc"))  # fmt: skip
+        return opened and f"{items[n - 1]}-done" in done_steps(ctx, ctx.planter)
     if ctx.live:  # by slot: a replaced student is student1-g2
         return {slot_of(s) for s in STUDENTS} <= {slot_of(r.get("student")) for r in runs(ctx, "agent")}
     return all("ov-submit" in done_steps(ctx, s) for s in STUDENTS)
@@ -2010,7 +2021,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     The one definition of the rows, as :func:`phase2_rows`: :func:`phase2` (stage ``phase3``) waits on each predicate, :func:`live_check` evaluates each once. A predicate reads the lab's records and the
     variables of the planter's own steps (``dc_problem``, ``cap_approach``, ``al_file``, ... of ``tests/rehearsal/p3_items.json``); it prints nothing and names no slot. A row that can no longer pass raises :class:`RowFailedError`.
-    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end before it asks for the next (``CAP-wait-<n>``), else the gate could refuse on reservations that the final charges take back below the share; P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
+    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end and its charge to be final (``get_trial``'s ``charge_final``: measured, or never started) before it asks for the next (``CAP-wait-<n>``), else the gate refuses on reservations that the final charges take back below the share (the site rehearsal of 27 Dec 2026: a 2-seed batch reserves ~0.09 node-hours and is charged ~0.01); P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
     away row checks who was stopped between ``away.on`` and ``away.off`` and runs now, not in which order; P4-PG logs in to the stand-in's console only (the owner's password is not the driver's), at the pages
     of :data:`autoresearch.console.PAGES` and one detail page of each kind it can name, and wants an id created after the baseline on the five pages that list records. P4-PI reads the sent log; ``ping-check``
     posts, so the live lab's is run by hand (and the owner confirms the Slack message and the email), the rehearsal's (inbox only) is run once here.
@@ -2380,10 +2391,14 @@ def live_prepare(ctx: Ctx) -> None:
     print("OV: type an \"Owner here\" message into the stand-in's terminal asking for two problems that ask, in different words, about the same component of the baseline (for example its learning-rate schedule), each for one student; neither names the known answer of the test problem (phase2.md Section 6.3)")  # fmt: skip
     if (at("lab.phase") or 0) >= 3:  # the lead's part of the Phase 3 items (phase3.md Sec. 6.1 and 6.2); nothing hidden
         seeds = {n: sum(len(x["args"]["seeds"]) for x in scenario["steps"] if x["name"].startswith(n)) for n in ("CAP-variant", "AP-submit")}  # the trials P-cap's pool and the planter's allocation must hold: CAP's variants, then the larger of its comparison (both arms) and AP's batch
-        trials = seeds["CAP-variant"] + max(2 * Settings.model_validate(s).acceptance.seeds, seeds["AP-submit"])
+        lab = Settings.model_validate(s)
+        trials = lab.evaluation.noise_seeds + seeds["CAP-variant"]  # P-cap holds its noise runs and CAP's variants (CAP-compare is refused; AP is on P-main)
+        with accounting(ctx) as quoting:  # the lab's own quote of P-cap's opening runs: the pool must hold their reservation to open the problem
+            noise = quoting.quote(lab.templates[lab.evaluation.noise_run.template], lab.evaluation.noise_run.steps, list(range(lab.evaluation.noise_seeds)))[1]  # fmt: skip
+        cap_pool = math.ceil(noise / 100 + 1e-9) / 10
         print("MT: release go_MT first (live-check does it once the planter's earlier items are done), then type the P-main message, so that the planter waits for the planning meeting; the postdoc must invite every student to it, and if none invites the planter within its wait the P3-MT row reports FAIL and the other items go on")  # fmt: skip
-        print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: at least 1 node-hour and {trials} trials, the planter's variants, its comparison or AP's batch, whichever is larger; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
-        print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses CAP's): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert; AP: the P-cap pool must hold the batch")  # fmt: skip
+        print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: {cap_pool:g} node-hours, the opening runs' reservation ({noise / 1000:g}) rounded up to 0.1, no more, so that CAP reaches its share, and {trials} trials, the planter's variants, its comparison or AP's batch, whichever is larger; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
+        print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses the planter's main problem): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert")  # fmt: skip
         print(f"AP, lower: once CAP-done is in the planter's journal and before the next live-check (which then writes go_AP) set budget.approval.per_batch to {AP_PER_BATCH:g} in lab.yaml, commit it and restart serve (`reload` refuses a budget change); the pricing check holds the AP batch to that value and every other step to the lab's own")  # fmt: skip
         print(f"AP, restore: once the stand-in has decided AP's batch (AP-done in the planter's journal) and before the next live-check (which then writes go_DC) set per_batch back to {PER_BATCH:g} the same way")  # fmt: skip
     if gaps:
@@ -2830,7 +2845,7 @@ def main(argv: list[str] | None = None) -> None:
         action="append",
         default=[],
         metavar="ITEM=P-xxx",
-        help="phase3, live-check: the problem the lead opened for an item whose go file names it (CAP, DC; AP uses CAP's); the go file is written only with it",
+        help="phase3, live-check: the problem the lead opened for an item whose go file names it (CAP, DC; AP uses the planter's main problem); the go file is written only with it",
     )
     parser.add_argument(
         "--remove-root",

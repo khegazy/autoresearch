@@ -81,6 +81,9 @@ FOLDER, STEPS, FAILED, USAGE_REQUEST, GO, LOG = (
 )  # in the agent's home; the driver reads and writes them by these names
 GIT_IDENTITY = ["-c", "user.name=Rehearsal Agent", "-c", "user.email=agent@lab.invalid"]
 READS = frozenset({"lab_state", "get_trial", "leaderboard", "read_rules", "wound_down"})
+GIT_READS = frozenset(
+    {"ls-remote", "rev-parse", "diff", "log", "show", "status", "fetch", "grep"}
+)  # change no state a repeat could double (``fetch`` only moves FETCH_HEAD and remote refs): a restart repeats them
 HIDDEN_ID = re.compile(
     r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}"
 )  # as autoresearch.pings.HIDDEN_ID
@@ -320,6 +323,17 @@ def fill(value: object, scope: dict) -> object:
     if isinstance(value, dict):
         return {fill(k, scope): fill(v, scope) for k, v in value.items()}
     return value
+
+
+def changes_state(step: dict) -> bool:
+    """Whether ``step`` changes state, so that a restart inside it may not repeat it (it journals ``begun``): a tool call other than :data:`READS`,
+    a git command other than :data:`GIT_READS`, or a write, relay, stop or post. A step that waits for long must not change state while it waits:
+    the lab's restarts (``run.restart_serve``) end every session in the middle of a step."""
+    return (
+        ("tool" in step and step["tool"] not in READS)
+        or ("git" in step and step["git"][0] not in GIT_READS)
+        or any(k in step for k in ("write", "relay", "stop", "post"))
+    )
 
 
 def holds(got: object, want: object) -> bool:
@@ -590,7 +604,19 @@ def act(ctx: Context, step: dict, retry_on: tuple[type[OSError], ...] = ()) -> d
         )
         return {"status": status, **json.loads(text)}
     if "console" in step:
-        return console(ctx, step)
+        try:
+            return console(ctx, step)
+        except (
+            TimeoutError,
+            ConnectionError,
+        ) as error:  # a page slower than the 30 s socket timeout (site rehearsal, 27 Dec 2026): a read polls again
+            if changes_state(step):
+                raise
+            return {
+                "status": 0,
+                "n": 0,
+                "text": f"{type(error).__name__} reading the console",
+            }
     return ctx.scope
 
 
@@ -612,9 +638,7 @@ def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
         journal(ctx, step["name"], "done")
         while True:  # no call of any kind: the lab's nudge must find this agent idle (its Stop hook has run)
             ctx.sleep(TICK_S)
-    changes = ("tool" in step and step["tool"] not in READS) or any(
-        k in step for k in ("git", "write", "relay", "stop", "post")
-    )
+    changes = changes_state(step)
     ok = step.get("expect", {}).get("ok")
     # a step that expects a refusal, or accepts either answer (``ok`` a list with false: T1's and T2's nominations, D-220), may repeat a refused call
     refusal = changes and "tool" in step and (ok is False or (isinstance(ok, list) and False in ok))  # fmt: skip
