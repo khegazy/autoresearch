@@ -1646,6 +1646,10 @@ relative to that stored value is not applied; it files a `direction_change` requ
       professor (Section 10).
 9. **Large compute.** Reserved size above `per_trial`, the batch above `per_batch`, or the
    student's allocation above `per_student` creates an `AR` and the trial stays `pending`.
+   The batch is the sum over the jobs the call ends up in, the trials of earlier calls they hold included: a call
+   whose joining would take a part-filled job above `per_batch` is not packed into it but sized as jobs of its own,
+   which need an `AR` only if they alone are above the limit. A join that would cost more than the call's own jobs
+   (a shared job grown to a full node) is not made either (D-214).
 10. **Job slot and holds.** More than `students.max_jobs` own jobs, the instance at
     `jobs.total_max`, a site QOS limit (`qos.short.max_running`, `max_queued`), an open alert whose scope
     matches the commit's files or data (`waiting_for: alert`, Section 3.2; Plan L323), or a
