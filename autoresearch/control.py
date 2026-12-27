@@ -116,7 +116,7 @@ HELD = ("security", "usage_dispute", "crash_loop")
 COMMANDS = {  # command -> the argument names it accepts
     "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
     "replace": {"agent"}, "reload": {"by"}, "away": {"state"}, "status": set(),
-    "void-review": {"review", "reason"},
+    "void-review": {"review", "reason"}, "boundary-test": {"problem", "target", "per_call"},
 }  # fmt: skip
 _stuck_reader: rread.Child | None = None  # a killed usage reader that has not ended yet
 WIND_DOWN_TEXT = (
@@ -615,11 +615,13 @@ class Control:
         over_limit: Callable[[str], str | None] = lambda agent: None,
         checking: Callable[[str], bool] = lambda agent: True,
         void_review: Callable[[str, str], str] | None = None,
+        boundary_test: Callable[[str, int, int | None], str] | None = None,
     ) -> None:
-        self.over_limit, self.checking, self.void_review = (
+        self.over_limit, self.checking, self.void_review, self.boundary_test = (
             over_limit,
             checking,
             void_review,
+            boundary_test,
         )
         self._ending: set[str] = set()  # checkers :meth:`end_checkers` is stopping now
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
@@ -749,6 +751,23 @@ class Control:
                 return {
                     "ok": True,
                     "reason": self.void_review(args["review"], args["reason"]),
+                }
+            if name == "boundary-test":
+                if self.boundary_test is None:
+                    raise ValueError("this lab has no trial tools")
+                if not (
+                    isinstance(args.get("problem"), str)
+                    and type(args.get("target")) is int
+                    and type(args.get("per_call", 1)) is int
+                ):
+                    raise ValueError(
+                        "boundary-test needs a problem id (text) and a target (whole number)"
+                    )
+                return {
+                    "ok": True,
+                    "reason": self.boundary_test(
+                        args["problem"], args["target"], args.get("per_call")
+                    ),
                 }
             if name == "away":
                 raise ValueError("away mode is Phase 3 and is not built")

@@ -84,6 +84,12 @@ from autoresearch.git_fetch import (
     lab_git,
     record_student_commits,
 )
+from autoresearch.graduation import (
+    boundary_runs,
+    boundary_summary,
+    boundary_text,
+    graduation_report,
+)
 from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
@@ -132,6 +138,7 @@ COMMAND_NAMES = (
     "reload",
     "status",
     "void-review",
+    "boundary-test",
 )  # the owner's commands (spec Section 7)
 PUBLIC_REPO = Path(__file__).resolve().parents[1]
 _SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
@@ -1135,6 +1142,7 @@ async def serve(
             **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating, "over_limit": parts.flow.view.checkers.over_limit, "checking": lambda agent: parts.flow.view.checkers.assignment(agent) is not None and parts.flow.view.checkers.written(agent) is None} if parts.flow is not None else {}),
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
             **({"void_review": lambda review, reason: call_locked(loop, lock, partial(parts.flow.view.checkers.void_review, review, reason), RELOAD_WAIT_S)} if parts.flow is not None and parts.flow.view.checkers is not None else {}),
+            **({"boundary_test": lambda problem, target, per_call: call_locked(loop, lock, partial(boundary_runs, parts.flow.view.trials, problem, target, per_call), RELOAD_WAIT_S)} if parts.flow is not None else {}),
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
         await sockets_up(control_socket, [sockets / "control.sock"])
@@ -1813,6 +1821,13 @@ def main(argv: list[str] | None = None) -> None:
                 action="store_true",
                 help="also keep trials from being submitted",
             )
+    boundary = commands.add_parser("boundary-test", help="ask the lab for baseline runs of a problem up to a target, then compute the boundary rate and the power (graduation check G3); call it again until it prints the summary")  # fmt: skip
+    boundary.add_argument("private", type=Path, help="the lab's private repository, <pa>/private/<lab>")  # fmt: skip
+    boundary.add_argument("--problem", required=True, help="a problem id, e.g. P-001")
+    boundary.add_argument("--target", type=int, default=200, help="baseline runs wanted in all, noise runs included (default 200, C-34)")  # fmt: skip
+    boundary.add_argument("--per-call", type=int, help="most runs asked for by one call (default two jobs)")  # fmt: skip
+    gradreport = commands.add_parser("graduation-report", help="write state/graduation/report.md from the lab's records (owner only; needs no running lab)")  # fmt: skip
+    gradreport.add_argument("private", type=Path, help="the lab's private repository, <pa>/private/<lab>")  # fmt: skip
     void = commands.add_parser("void-review", help="void a failed review that the lab failed, not the code (it stays in the notebook, marked; it blocks nothing and counts for nothing)")  # fmt: skip
     void.add_argument("private", type=Path, help="the lab's private repository, <pa>/private/<lab>")  # fmt: skip
     void.add_argument("review", help="a submitted, failed review, e.g. RV-0003")
@@ -1864,12 +1879,23 @@ def main(argv: list[str] | None = None) -> None:
                 f"autoresearch attach: no lab of this host is recorded ({status}), or tmux is not on PATH"
             )
         sys.exit(subprocess.run([tmux, "-S", f"{record['sockets']}/tmux.sock", "attach", "-t", f"={lab_name(private.name, args.agent)}"], check=False).returncode)  # noqa: S603  # fmt: skip
+    elif args.command == "graduation-report":
+        lab, _ = load_config(private)
+        print(graduation_report(lab.paths.notebook, private / "state", lab.paths.scratch / "standin" / "home" / "experience_reports", private.name))  # fmt: skip
     elif args.command in COMMAND_NAMES:
         try:
-            answer = send_command(private, args.command, {k: v for k, v in (("agent", getattr(args, "agent", None)), ("hold_queue", getattr(args, "hold_queue", None) or None), ("review", getattr(args, "review", None)), ("reason", getattr(args, "reason", None))) if v is not None})  # fmt: skip
+            answer = send_command(private, args.command, {k: v for k, v in (("agent", getattr(args, "agent", None)), ("hold_queue", getattr(args, "hold_queue", None) or None), ("review", getattr(args, "review", None)), ("reason", getattr(args, "reason", None)), ("problem", getattr(args, "problem", None)), ("target", getattr(args, "target", None)), ("per_call", getattr(args, "per_call", None))) if v is not None})  # fmt: skip
         except (LockHeld, httpx.HTTPError) as error:
             sys.exit(f"autoresearch {args.command}: {error}")
         print(answer["reason"])
+        if (
+            args.command == "boundary-test"
+            and answer["ok"]
+            and (
+                grid := private / "state" / "graduation" / f"noise_{args.problem}.json"
+            ).is_file()
+        ):  # the grid exists only when every run has ended
+            print(boundary_text(boundary_summary(grid)))
         sys.exit(0 if answer["ok"] else 1)
     elif args.command == "start":
         try:
