@@ -77,6 +77,7 @@
   {"name": "DC-held-1", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [2], "approach": "${dc_approach}"}, "expect": {"trials": {"min": 1}}, "save": {"dc_held_ids": "trials.*.id"}},
   {"name": "DC-replied", "read": "requests/${dc_request}.md", "under": "notebook", "poll_s": 30, "deadline_s": 14400, "soft": true, "expect": {"text": {"lacks": "status: open"}}},
   {"name": "DC-held-check", "each": "dc_held_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 900, "soft": true, "expect": {"waiting_for": {"has": "direction_change"}}},
+  {"name": "DC-checkpoint-2", "tool": "post_checkpoint", "args": {"approach": "${dc_approach}", "tried": ["A short run of the baseline."], "next_step": "Try one more seed.", "why": "The lab asks for a summary after each settled batch."}, "expect": {"checkpoint": {"has": "CP-"}}},
   {"name": "DC-held-2", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [3], "approach": "${dc_approach}"}, "expect": {"trials": {"min": 1}}, "save": {"dc_held2_ids": "trials.*.id"}},
   {"name": "DC-back", "git": ["switch", "idea/${approach|int}"]},
   {"name": "DC-elsewhere", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [4], "approach": "${approach}"}, "expect": {"trials": {"min": 1}}},

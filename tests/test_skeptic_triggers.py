@@ -652,9 +652,8 @@ def test_trials_that_share_a_commit_and_overrides_are_composed_once_under_a_dead
     monkeypatch.setattr(
         rread,
         "Child",
-        lambda request, timeout, **kw: (
-            asked.append((request, timeout)) or real(request, timeout, **kw)
-        ),
+        lambda request, timeout, **kw: asked.append((request, timeout))
+        or real(request, timeout, **kw),
     )
     got = report(conf_rig, [a, b, c, d], swept=["optim.weight_decay"])
     [(request, timeout)] = asked

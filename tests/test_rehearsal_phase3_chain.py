@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import yaml
 from autoresearch.lab_manager import follow_main
-from autoresearch.records import Alert, Approach, Meeting, Memo, Problem, list_records
+from autoresearch.records import Alert, Meeting, Memo, Problem, list_records
 
 import agent
 from test_console import fake_tmux  # noqa: F401
@@ -73,8 +73,23 @@ class Chain3(Chain2):
             ).symlink_to(self.tmp / who)
         (scratch / "standin" / "inbox").symlink_to(self.inbox)
         (tmp_path / "settings").mkdir()
+        (tmp_path / "settings" / "site.yaml").write_text(
+            yaml.safe_dump(lab.sub.site.model_dump(mode="json"))
+        )
         (tmp_path / "settings" / "lab.yaml").write_text(
-            yaml.safe_dump(lab.sub.lab.model_dump(mode="json"))
+            yaml.safe_dump(
+                (
+                    lambda raw: {
+                        **raw,
+                        "digest": {**raw["digest"], "time": raw["digest"]["time"][:5]},
+                        "paths": {
+                            "site_file": str(tmp_path / "settings" / "site.yaml")
+                        },
+                    }
+                )(
+                    lab.sub.lab.model_dump(mode="json")
+                )  # the settings file holds "07:00", the dump "07:00:00"; the dump has no paths
+            )
         )
         self.ctx = ChainCtx(
             root, tmp_path / "settings", phase=3, problems=rr.REHEARSAL_PROBLEMS
@@ -138,7 +153,18 @@ def chain3(
         CONFIG["templates"],
         "poisson_pinn",
         {**CONFIG["templates"]["poisson_pinn"], "seconds_per_step": 0.04},
-    )  # a batch of two, one trial and the refiner's comparison stay under per_batch of 0.12 (a batch of 16 does not)
+    )  # a batch of two, one trial and the refiner's comparison stay under per_batch (a batch of 16 does not)
+    monkeypatch.setitem(
+        CONFIG,
+        "budget",
+        {
+            **CONFIG["budget"],
+            "approval": {
+                **CONFIG["budget"]["approval"],
+                "per_batch": rr.PER_BATCH_PHASE3,
+            },
+        },
+    )  # as prepare sets it at phase 3
     monkeypatch.setitem(
         CONFIG, "refinement", {"budget_share": 0.1}
     )  # the fake Slurm charges 60 s a job, 0.017 node-hours: the planter's ten variants reach this share of the pool of one node-hour, not the site's 0.2
@@ -214,53 +240,13 @@ def test_every_row_of_phase_3_that_needs_only_the_records_holds_in_one_run_of_th
         try:
             chain3.run(lambda: "AL-done" in journal_of(chain3, PLANTER) and "al-clear" in journal_of(chain3, "postdoc") and "AL-cleared" in journal_of(chain3, "standin"), scenario, 1500)  # fmt: skip
         finally:
-            Path("/tmp/claude-102585/s/583386328831/scratchpad/dbg2.json").write_text(
-                json.dumps(
-                    {
-                        "approvals": [
-                            [
-                                r.id,
-                                r.subject.model_dump(mode="json"),
-                                d and d.model_dump(mode="json"),
-                            ]
-                            for r, d in lab.sub.approvals()
-                        ],
-                        "approaches": [
-                            [a.id, a.student, a.status, a.problem]
-                            for a in list_records(lab.notebook, Approach)
-                        ],
-                        "postdoc": {
-                            k: v
-                            for k, v in journal_of(chain3, "postdoc").items()
-                            if "agree" in k
-                        },
-                        "last": {
-                            t: [x["state"], x["waiting_for"]]
-                            for t, x in lab.sub.last.items()
-                        },
-                    },
-                    indent=1,
-                    default=str,
-                )
-            )  # DEBUG
             chain3.stop()
+    chain3.play()  # the lab's pass after the last decision: it applies the stand-in's approval of the change
     ended = {
         w: [a.end, (chain3.tmp / w / ".rehearsal" / "FAILED").read_text()[:600]]
         for w, a in chain3.actors.items()
         if a.end
     }
-    Path("/tmp/claude-102585/s/583386328831/scratchpad/dbg.json").write_text(
-        json.dumps(
-            {
-                "ended": ended,
-                "journals": {w: list(journal_of(chain3, w)) for w in chain3.actors},
-                "postdoc_files": [
-                    p.name for p in (chain3.tmp / "postdoc" / ".rehearsal").iterdir()
-                ],
-            },
-            indent=1,
-        )
-    )  # DEBUG
     assert not ended, ended
     assert {m.type for m in list_records(lab.notebook, Meeting)} == {"planning"} and list_records(lab.notebook, Alert) and list_records(lab.notebook, Memo)  # fmt: skip
     failed = {}

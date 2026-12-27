@@ -555,8 +555,8 @@ def test_a_restarted_polling_refusal_step_keeps_the_deadline_of_its_first_attemp
     with pytest.raises(Killed):
         agent.main(ctx, POLL)
     ctx, _ = fake_context(tmp_path, {**QUIET, "open_pull_request": REFUSED})
-    ctx.now = lambda: (
-        1_800_000_000.0 + 3600
+    ctx.now = (
+        lambda: 1_800_000_000.0 + 3600
     )  # the default deadline, 1800 s, passed since the first call
     with pytest.raises(SystemExit):
         agent.main(ctx, POLL)

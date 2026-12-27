@@ -146,6 +146,7 @@ REHEARSAL_PROBLEMS = {
     "DC": "P-002",
     "CAP": "P-003",
 }  # phase 3: the ids the scripted postdoc's two ``write_problem_statement`` steps get (``phase3_postdoc.json``: P-001 is the test problem); the stage ``phase3`` uses them when no ``--problem`` is given
+PER_BATCH_PHASE3 = 0.25  # phase 3, node-hours: above a refiner's comparison (two jobs of at least 5 minutes' start-up each: 0.17), below AP's batch of 16 seeds (four jobs of 0.09 or more); a step that is not held must stay under it (:func:`check_approval_split`)
 BUG_FILE = "REHEARSAL_PLANTED_BUG.py"  # phase 3, AL: the file that :func:`land_on_main` adds to ``main`` (and removes) in the rehearsal
 JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> (submission.write_lab_files)
 CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
@@ -1048,7 +1049,9 @@ def prepare(ctx: Ctx) -> None:
                 "position_deadline_hours": 1,
             }
         settings["budget"]["approval"]["per_batch"] = (
-            APPROVAL_PER_BATCH  # the planter's F3 batch must be held for an approval (the test lab's own value is far above it at 2000 steps)
+            PER_BATCH_PHASE3
+            if ctx.phase >= 3
+            else APPROVAL_PER_BATCH  # the planter's F3 batch must be held for an approval (the test lab's own value is far above it at 2000 steps)
         )
         settings["students"] = {**settings.get("students", {}), "count": 3}
         settings["evaluation"] = {
@@ -1779,7 +1782,7 @@ def go_text(ctx: Ctx, item: str) -> str | None:
 
 def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
     """May ``go_<items[n]>`` be written? The previous item's ``<item>-done`` step is in the planter's journal; for the first item both students (:data:`STUDENTS`) have submitted a trial: in the live lab each slot has a trial of its own among the runs after the baseline (the students are real, with no scripted journal), in the rehearsal each journal shows ``ov-submit``."""
-    if ctx.phase >= 3 and not ctx.live:
+    if not ctx.live and ctx.phase >= 3:
         release_positions(ctx)
     if n:
         return f"{items[n - 1]}-done" in done_steps(ctx, ctx.planter)
