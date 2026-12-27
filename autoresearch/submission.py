@@ -92,6 +92,7 @@ from autoresearch.records import (
     Assignment,
     Commit,
     Finding,
+    Meeting,
     PoolExtension,
     Problem,
     Record,
@@ -367,13 +368,23 @@ class Communication(Keys):
     key_finding_response_hours: float = Field(
         24, gt=0, allow_inf_nan=False
     )  # from phase 2: the seal deadline of the responses to a key finding
+    position_deadline_hours: float = Field(
+        12, gt=0, allow_inf_nan=False
+    )  # from phase 3: the seal deadline of a meeting round's positions (D-226)
 
 
 class Allowances(Keys):
-    """``allowances`` (Sec. 2.3), the two of phase 2: per student and problem, the key findings the postdoc may judge unwarranted before a new one is posted as ordinary (C-17); per student and key finding, the questions it may ask."""
+    """``allowances`` (Sec. 2.3): per student and problem, the key findings the postdoc may judge unwarranted before a new one is posted as ordinary (C-17); per student and key finding, the questions it may ask; from phase 3, the meetings a student may call on one problem (C-63)."""
 
     unwarranted_key_findings: int = Field(3, ge=0)
     questions_per_finding: int = Field(2, ge=1)
+    meetings_per_student: int = Field(2, ge=0)
+
+
+class Rounds(Keys):
+    """``rounds`` (Sec. 2.3), from phase 3: ``meeting_max`` is the most rounds of one meeting, counting the first (C-45)."""
+
+    meeting_max: int = Field(3, ge=1)
 
 
 class PrimaryScore(Keys):
@@ -536,6 +547,7 @@ class Settings(Keys):
     project: ProjectKeys
     communication: Communication = Communication()
     allowances: Allowances = Allowances()
+    rounds: Rounds = Rounds()
     checkers: CheckersConfig = CheckersConfig()
     acceptance: Acceptance
     ranking: Ranking = Ranking()
@@ -2357,6 +2369,21 @@ class Submission:
             if sealed and student in sealed.expected and student not in sealed.entries and student not in f.responses and not any(q.by == student and not q.answered and f.status != "retracted" and now < sealed.deadline for q in f.questions):  # fmt: skip
                 owed.append(f)
         return owed
+
+    def owed_positions(self, agent: str) -> list[str]:
+        """Return the meetings whose position ``agent`` owes now: the Stop gate of spec Sec. 5.4 and Sec. 10, item 11 (D-226), the one place that says so.
+
+        Owed: the sealed file of a meeting (:mod:`autoresearch.sealed`) is still sealed, expects ``agent`` and has no entry from it, and its deadline has not passed
+        (after it the lab unseals without the position, so it holds the gate no longer). A replaced agent owes nothing.
+        """
+        if self.agent_state(agent) == "replaced":
+            return []
+        now = utc_now(self.clock().timestamp())
+        sealed = (
+            read_sealed(self.state_dir, m.id)
+            for m in list_records(self.notebook, Meeting)
+        )
+        return [s.target for s in sealed if s and s.unsealed_at is None and agent in s.expected and agent not in s.entries and now < s.deadline]  # fmt: skip
 
     def require_summary(self, agent: Agent, approach: str) -> None:
         """Refuse with ``gate_checkpoint`` while ``agent`` owes a summary of ``approach``; the text names only a ``B-`` batch of its own trials.

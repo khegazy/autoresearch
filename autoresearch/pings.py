@@ -143,6 +143,9 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "trial.minor": ("journal", False, "research"),  # a batch was flagged ``minor`` or changed only configuration files, so it ran without an early review (``Checkers.hold``): news for the postdoc and, in ``lab_state``, for the reviewer of a range that holds the commit
     "investigation.submitted": ("journal", False, "research"),
     "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receivers, one event with ``data.agent`` a list for each notice text (``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2, D-196)
+    "meeting.opened": ("journal", False, "research"),  # a meeting round takes positions: news for every expected agent (``data.agent``; ``lab_view.ADDRESSED``), which wakes an idle one (``Meetings.call_meeting``, ``write_synthesis``; phase 3, D-226)
+    "meeting.unsealed": ("journal", False, "research"),  # a round's positions were unsealed (all in, or the deadline passed): they are in the meeting's thread, the skeptic's critique follows (``Meetings.step``; ``lab_view.ADDRESSED``)
+    "meeting.critiqued": ("journal", False, "research"),  # the critique of a round is in (the skeptic's, or the lab's "not finished"): news for the postdoc and the convener, who write the synthesis (``Meetings.write_critique``)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip
 # Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle

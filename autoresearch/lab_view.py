@@ -53,6 +53,7 @@ from autoresearch.records import (
     Finding,
     IdeaNote,
     Intent,
+    Meeting,
     Problem,
     Question,
     Report,
@@ -62,6 +63,7 @@ from autoresearch.records import (
     list_records,
     read_decisions,
 )
+from autoresearch.sealed import read_sealed
 from autoresearch.sessions import CHECKER_ROLES, Sessions, role_of
 from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, POOLED, REVIEW_KINDS, Submission
@@ -114,6 +116,9 @@ ADDRESSED = frozenset(
         "finding.answered",
         "pr.conflict",
         "capability.rejected",
+        "meeting.opened",
+        "meeting.unsealed",
+        "meeting.critiqued",
     }
 )  # with ``data.agent`` (an id, or a list of ids: ``addressed_to``); ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
@@ -406,6 +411,8 @@ class LabView:
         )  # a turn ends here unless the answer is "block" (below)
         if agent.role == "postdoc":
             emit(sub.events, "postdoc.turn", me, "the postdoc's Stop hook fired")
+        if sub.lab.lab.phase >= 3 and (owed := sub.owed_positions(me)):  # spec Sec. 10, item 11 (D-226): never while a meeting's position is owed and its deadline has not passed  # fmt: skip
+            return self.gate(me, False, f"Meeting {', '.join(owed)} awaits your position: call submit_position (lab_state lists it).")  # fmt: skip
         if (
             self.checkers and agent.role in CHECKER_ROLES and sub.lab.lab.phase >= 2
         ):  # spec Sec. 5.4, rule table
@@ -508,6 +515,8 @@ class LabView:
             "alerts": [{"alert": a.id, "scope": a.scope.model_dump(), "reason": show(a.reason, "text")} for a in list_records(sub.notebook, Alert) if a.id not in cleared],
         }  # fmt: skip
         requests = list_records(sub.notebook, Request)
+        if sub.lab.lab.phase >= 3 and agent.role in ("student", "postdoc"):  # spec Sec. 10, item 11: who has submitted, never what  # fmt: skip
+            out["meetings"] = [{"meeting": m.id, "round": m.round, "status": m.status, "deadline": m.position_deadline, "owes_position": m.id in sub.owed_positions(me), "positions_in": sorted(s.entries) if (s := read_sealed(sub.state_dir, m.id)) and s.unsealed_at is None else None} for m in list_records(sub.notebook, Meeting) if m.status != "closed" and me in m.invitees]  # fmt: skip
         if agent.role == "student":
             out |= self.student_view(me)
         elif agent.role == "postdoc":

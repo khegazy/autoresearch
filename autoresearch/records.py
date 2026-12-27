@@ -60,12 +60,13 @@ WIDTH = {
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
 # id names its audit target (``AUDIT_TARGET_RE``, the audit's ``target``, Sec. 3.4): a report, a finding or,
-# from Phase 2, a gap-flagged candidate (``C-P-001-01``, or ``C-P-001-R1`` for a refinement's candidate).
+# from Phase 2, a gap-flagged candidate (``C-P-001-01``, or ``C-P-001-R1`` for a refinement's candidate); from Phase 3
+# a meeting's critique, ``skeptic-<M id>-r<round>`` (``skeptic-M-0001-r1``; D-226).
 # ``SESSION_AGENT_RE`` is the agents the lab manager starts in containers; the stand-in
 # professor is not one of them (no proxy socket, other mounts; Sec. 1.3).
 AUDIT_TARGET_RE = r"RP-[0-9]{3,}|F-[0-9]{4,}|C-P-[0-9]{3,}-(?:[0-9]{2,}|R[0-9]+)"
 SESSION_AGENT_RE = (
-    rf"postdoc|student[1-8]-g[0-9]+|skeptic-(?:{AUDIT_TARGET_RE})"
+    rf"postdoc|student[1-8]-g[0-9]+|skeptic-(?:{AUDIT_TARGET_RE}|M-[0-9]{{4,}}-r[0-9]+)"
     r"|reviewer-RV-[0-9]{3,}|investigator-IV-[0-9]{3,}"
 )
 AGENT_RE = f"{SESSION_AGENT_RE}|standin"

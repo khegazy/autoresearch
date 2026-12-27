@@ -688,6 +688,7 @@ class FakeLabApi:
         self.posts: list[
             tuple[str, str, dict]
         ] = []  # messages and threads the lab tools posted: (path, X-Agent-Id, body)
+        self.boards: dict[str, dict] = {}  # thread id -> {version, entries}
         self.fail_next: int | None = None
         self.client = httpx.Client(
             transport=httpx.MockTransport(self._route), base_url="http://thelab"
@@ -731,6 +732,30 @@ class FakeLabApi:
                 if path.endswith("threads")
                 else {"id": len(self.posts)},
             )
+        if (
+            path.startswith("/api/v1/threads/") and path.endswith("/state")
+        ):  # a thread's board (the_lab.api ``thread_state``): versioned, 409 on a stale write
+            board = self.boards.setdefault(
+                path.split("/")[4], {"version": 0, "entries": []}
+            )
+            if method == "GET":
+                return httpx.Response(200, json=board)
+            if body["expected_version"] != board["version"]:
+                return httpx.Response(
+                    409, json={"detail": {"message": "changed", "state": board}}
+                )
+            assert len(body["text"]) <= 1000, (
+                "the_lab.api refuses a board entry over 1000 characters"
+            )
+            board["entries"].append(
+                {
+                    "id": f"e{board['version']}",
+                    "status": "open",
+                    **{k: v for k, v in body.items() if k != "expected_version"},
+                }
+            )
+            board["version"] += 1
+            return httpx.Response(200, json=board)
         if method == "POST" and path == "/api/v1/ideas/new":
             self.ideas.append(body)
             return httpx.Response(200, json={"id": len(self.ideas)})
