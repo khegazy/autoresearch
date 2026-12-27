@@ -822,6 +822,9 @@ class Console:
             if (
                 path == "/library_add" and self.library
             ):  # the lookup is slow, so it is made before the lab's lock, as the tools' ``prepare`` step is (``Library.prepare``)
+                await run_locked(
+                    self.lock, self.refuse_hidden_numbers, form
+                )  # before any identifier leaves the node
                 add = LibraryAdd(
                     identifier=form.get("identifier", "").strip(),
                     bibtex=form.get("bibtex", "").strip() or None,
@@ -1868,9 +1871,11 @@ class Console:
     def plan(self, rec: Callable[[type], list], decisions: list) -> str:
         """Return ``/plan`` (D-229): the directions, the problem statements, the memos and the decision log, each newest first.
 
-        The stand-in's log lists only the kinds of :data:`STANDIN_DECISIONS`, and no approval of a hidden request.
+        The stand-in's log lists only the kinds of :data:`STANDIN_DECISIONS`, and no approval of a hidden request or of a proposal it may not see
+        (:data:`STANDIN_HIDDEN_PROPOSALS`: its decision's reason could name the proposal).
         """
-        t, hidden = self.t, self.sub.hidden_requests() if self.standin else set()
+        t = self.t
+        hidden = self.sub.hidden_requests() | {r.id for r, _ in self.sub.approvals() if r.subject.type in STANDIN_HIDDEN_PROPOSALS} if self.standin else set()  # fmt: skip
         out = ["<h2>Directions</h2>"]
         out += [f"<article><h3>{t(d.id)}: {t(d.title)}</h3>{self.by(d.originator, d.goal)}<p class=\"by\">set at {t(d.created_at)}</p></article>" for d in sorted(rec(Direction), key=lambda d: (d.created_at, d.id), reverse=True)]  # fmt: skip
         out.append("<h2>Problems</h2>")

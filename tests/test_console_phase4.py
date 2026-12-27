@@ -24,6 +24,7 @@ from autoresearch.records import (
     IdeaCard,
     IdeaNote,
     Memo,
+    Subject,
     append_decision,
     find_record,
     write_record,
@@ -31,7 +32,7 @@ from autoresearch.records import (
 from autoresearch.sealed import read_sealed
 
 from helpers import make_phase1
-from test_console import EVIL, Rig
+from test_console import EVIL, Rig, candidate
 from test_findings import AUTHOR, NOW, READER, lab2, news, pushed, scored
 from test_library import bibtex, library_lab
 
@@ -285,3 +286,59 @@ def test_post_without_a_csrf_token_is_refused_on_every_new_action(tmp_path):
         assert (
             rig.post(path, {"finding": "F-0001", "reason": "x"}).status_code == 403
         ), path
+
+
+# ---------------------------------------------------------------------------------------- review probes (C4 review)
+
+
+def test_standin_plan_hides_the_owners_reason_on_a_ranking_change_it_may_not_see(
+    tmp_path,
+):
+    """The stand-in's Needs page hides a ranking_change proposal (STANDIN_HIDDEN_PROPOSALS); its Plan page must not show the owner's decision text on it."""
+    lab = fixture_lab(tmp_path)
+    ident = lab.sub.file_approval("postdoc", Subject(type="ranking_change", target="P-001", base="0" * 64, change={"proposal": "keys: [secret_ranking_key]"}), "n")  # fmt: skip
+    append_decision(lab.decisions, kind="approval", by="professor", target=ident, value="approve", reason="SECRET-WEIGHT: rank by the case c7 error first", request_sha256=next(r for r, _ in lab.sub.approvals() if r.id == ident).sha256)  # fmt: skip
+    plan = rig_of(tmp_path, "stand_in", lab).get("/plan").text
+    assert "SECRET-WEIGHT" not in plan
+
+
+def test_retracting_a_plain_finding_from_the_console_tells_its_author_and_the_postdoc(
+    tmp_path,
+):
+    """A finding with route 'none' retracted by the professor: set_finding_status emits nothing and drops the reason."""
+    lab = lab2(tmp_path)
+    write_record(lab.notebook, Finding(id="F-0009", originator="student1-g1", created_at=NOW, problems=["P-001"], claim="plain claim", category="other", evidence_trial_ids=[scored(lab)]), "")  # fmt: skip
+    rig = rig_of(tmp_path, "professor", lab)
+    assert rig.act("/retract", finding="F-0009", reason="WRONG-PLAIN: seeds leaked", button="mark as wrong").status_code == 200  # fmt: skip
+    assert rig.events("finding.retracted"), (
+        "no event: neither the author nor the postdoc learns the professor retracted it"
+    )
+    assert any("WRONG-PLAIN" in str(e) for e in rig.events("finding.retracted"))
+
+
+def test_library_add_checks_the_owners_text_before_any_lookup_leaves_the_node(tmp_path):
+    """refuse_hidden_numbers runs in act, after Library.prepare has already sent the identifier to Crossref."""
+    lab = library_lab(tmp_path)
+    rig = rig_of(tmp_path, "professor", lab)
+    got = rig.act("/library_add", identifier="10.1000/H-000123")
+    assert got.status_code == 400 and lab.net.requests == []
+
+
+def test_standin_new_pages_hold_no_ranking_key_no_unrounded_score_and_no_hidden_id(
+    tmp_path,
+):
+    """Should pass: the existing stand-in leak scenario of test_console, over the new pages."""
+    lab = fixture_lab(tmp_path)
+    candidate(lab, 1, "accepted")
+    lab.sub.file_approval("postdoc", Subject(type="ranking_change", target="P-001", base="0" * 64, change={"proposal": "keys: [secret_ranking_key]"}), "see H-000999")  # fmt: skip
+    rig = rig_of(tmp_path, "stand_in", lab)
+    seen = "".join(
+        rig.get(p).text
+        for p in (*PAGES, "/findings?q=hidden", "/digest?q=%22%3E%3Cscript%3E")
+    )
+    assert not re.search(r"(?<![A-Z])(?:[HL]|HB|HW)-[0-9]{6,}", seen)
+    assert (
+        "secret_ranking_key" not in seen
+        and "0.123456789" not in seen
+        and "<script" not in seen
+    )

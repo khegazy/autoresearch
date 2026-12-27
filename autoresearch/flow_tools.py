@@ -2085,7 +2085,7 @@ class FlowTools:
     def set_finding_status(
         self, agent: Agent | None, a: SetFindingStatus
     ) -> dict[str, Any]:
-        """Set a finding's status as the postdoc, or as the professor from the console (``agent.lab_id`` names who, in the news of a retraction; the lab passes ``None`` to retract its own finding when the skeptic's audit of its candidate fails, R5). ``retracted`` is final: it opens the responses that relied on the finding again and tells everyone (``finding.retracted``).
+        """Set a finding's status as the postdoc, or as the professor from the console (``agent.lab_id`` names who, in the news of a retraction; the lab passes ``None`` to retract its own finding when the skeptic's audit of its candidate fails, R5). ``retracted`` is final: it opens the responses that relied on the finding again and tells everyone (``finding.retracted``, whatever the finding's route; the reason is kept in the event).
 
         A response relied on the finding if it is ``use``, ``test`` or ``stop`` (not ``no_effect`` or ``disagree``). Each such response is removed (from the
         record, or from the sealed file if it is still sealed) and its student owes a new one: the sealed file is opened again with ``round`` one higher and a
@@ -2141,7 +2141,6 @@ class FlowTools:
             updated["responses"] = {
                 k: v for k, v in f.responses.items() if k not in relied
             }
-            emit(sub.events, "finding.retracted", f.id, f"key finding {f.id} of {f.originator} was retracted by {f'the {agent.lab_id}'.replace('_', '-') if agent else 'the lab'}; if you answered use, test or stop, you owe a new response before your next trial", data={"text": HIDDEN_ID.sub("<hidden>", a.reason)})  # fmt: skip
         if (
             a.status == "retracted"
         ):  # a held claim is deleted with the finding, and its open questions are closed: nothing may release it or keep a gate open
@@ -2149,6 +2148,7 @@ class FlowTools:
                 (sub.state_dir / "held_findings" / f"{f.id}.{held}").unlink(
                     missing_ok=True
                 )
+            emit(sub.events, "finding.retracted", f.id, f"key finding {f.id} of {f.originator} was retracted by {f'the {agent.lab_id}'.replace('_', '-') if agent else 'the lab'}" + ("; if you answered use, test or stop, you owe a new response before your next trial" if f.route != "none" else ""), data={"text": HIDDEN_ID.sub("<hidden>", a.reason)})  # fmt: skip  # whatever the route: the reason is kept in the journal and the news reaches every agent
             updated["questions"] = [q if q.answered else q.model_copy(update={"answered": True, "answer": "closed by the lab: the finding was retracted"}) for q in f.questions]  # fmt: skip
         self.rewrite(self.make(Finding, **{**f.model_dump(), **updated}))
         return {"finding": f.id, "status": a.status}
