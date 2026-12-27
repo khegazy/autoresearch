@@ -3814,7 +3814,8 @@ test-lab value goes from 2 to 6.
 ## Changelog: revision 7 (Phase 3 plan S0, 27 Dec 2026)
 
 Source: `docs/notes/plans/phase3.md`, Sec. 4.2, package S0, on its recommendations while the owner has not answered
-Q-P3-1 to Q-P3-6; D-223 to D-229 bind, provisionally.
+Q-P3-1 to Q-P3-6. The owner answered Q-P3-1 to Q-P3-5 on 27 Dec with the recommendations, so D-223 to D-229 bind;
+Q-P3-6 follows the lead's ruling (away mode is tested live).
 
 | Source | Change | Sections |
 | --- | --- | --- |

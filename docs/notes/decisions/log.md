@@ -4146,7 +4146,7 @@ quiet moment instead.
 - **Reverse if:** the_lab.api's dashboard or `GET /orient` is ever shown to the professor and he needs meetings told
   apart from other discussions there; then a kind is added in the pinned copy (D-008).
 
-**D-228. "The spending cap stops an unseen refinement" is gate 8a's share of the pool, applied to every refinement (lead, 27 Dec 2026; Phase 3 plan S0; provisional on Q-P3-2).**
+**D-228. "The spending cap stops an unseen refinement" is gate 8a's share of the pool, applied to every refinement (lead, 27 Dec 2026; Phase 3 plan S0; confirmed by the owner, Q-P3-2 (a), 27 Dec).**
 - **Why.** The Phase 3 test reads "The spending cap stops an unseen refinement" (Plan L1276). The plan's cap counted
   all unseen refinements and was renewed by a digest read (Plan L291), but the owner then defined a refinement as the
   tuning of an accepted approach, capped at `refinement.budget_share` (0.2) of the pool and `refinement.max_rounds`
@@ -4169,6 +4169,6 @@ quiet moment instead.
   Dashboard; `?q=` search on Findings and Digest; direction changes and memos on "Needs you". Every action goes
   through an existing function as the professor (`set_finding_status`, `Library.add`, the message to the postdoc).
   The stand-in sees the decision log only through an allowlist of kinds (*mine*). Reordering priorities, a
-  per-approach stop, token use and the student count are deferred, as Q-P3-3 (a) recommends.
+  per-approach stop, token use and the student count are deferred, as the owner decided (Q-P3-3 (a), 27 Dec).
 - **Reverse if:** the owner answers Q-P3-3 with (b) or names one of the deferred controls; or the Phase 3 run's
   experience report shows the stand-in missing something the Plan page leaves out.
