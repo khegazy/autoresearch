@@ -4292,3 +4292,51 @@ quiet moment instead.
   the report-suppression paths, markdown injection through names, the two-job cap.
 - **Reverse if:** the boundary test needs more than two jobs at a time to finish before graduation, or the owner wants
   the boundary runs hidden from agents.
+
+**D-237. Direction changes as built: one edit tool, a hold in `promote`, approval checked by hash (lead, 27 Dec 2026; Phase 3 plan, package DC1).**
+- **Why.** D-223 and D-224 set the edit tool and the hold; the build placed the hold and the share check. Its review
+  and the automated security check found a packed batch escaping the hold, an approved allocation cut unasked, a
+  `direction` relink that needed no approval (and zeroed the stored share), a stale request dropped instead of refiled,
+  a crash leaving an applied change marked stale, and a problem's `question` left unlocked.
+- **What is decided.** `amend_item` (postdoc, phase 3) applies unlocked fields at once and files one `direction_change`
+  for locked fields of a professor's item (not disowned), `base` the hash after the unlocked fields; refusal code
+  `pending` while a change is open. A problem's `question` is locked (it is the problem's claim), and `direction` is
+  locked when the item, its old direction or its new one is the professor's. The gate 10 hold lives in
+  `Submission.promote`, the one path from pending to approved, and holds a packed batch if any trial is touched.
+  `apply_approved` checks the hash; a stale request is refiled against the current hash, keeps holding the same trials
+  and the requester is told; a change already applied after a crash closes as `applied`. Each request is closed by a lab
+  `direction_decision`. The share check compares node-hours and trials. `records.disowned_items` is the one reader of
+  disowned items. Events `direction.waiting` and `direction.decided` go to the touched students.
+- **Reverse if:** the professor finds the `question` lock or the relink approval too strict in Phase 3 runs.
+
+**D-238. Reversal, rejection tags and alert holds: tags derived from the decision log, failing closed (lead, 27 Dec 2026; Phase 3 plan, package DC2).**
+- **Why.** Plan L294 (reversal), L531 (a rejection spreads) and spec Sec. 3.2 (alert holds). The review and the
+  automated security check found a postdoc's clear lifting the professor's hold, a reversal skipping `submit_unknown`
+  trials, in-flight trials escaping a hold, a lifted tag skipping the blocking checks, and errors failing open.
+- **What is decided.** `Submission.tags()` derives `refinement_reversed`, `alert_hold`, `built_on_rejected` and, when a
+  record cannot be read, `underived` (fail closed: nothing is promoted while a tag cannot be worked out). A held
+  `counted` trial goes back to `reviewed` with `held_by` and returns only through the normal checks (coverage,
+  `Pulls.blocked`). An `alert_hold` holds every agent trial whose commit holds the suspect blob, also one in flight at
+  the decision, and lifts only on a human `alert_cleared`; a human may clear an alert the postdoc cleared. "Work built
+  on" follows `builds_on`, `refines` and `ablates`. The reversal cancels first through `Submission.cancel_now` (the body
+  of `cancel_trial`, shared), then writes `refinement_reversal` with the charge at the reversal, then abandons the
+  approach; the page shows the current charge beside it. Event `work.tagged` is addressed. Both decisions need a reason
+  and a human writer.
+- **Reverse if:** Phase 3 runs show `underived` holding trials for long; then the record that cannot be read is the
+  fault to fix, not the rule.
+
+**D-239. Professor meetings as built: a request file, one decision per meeting, idempotent filing from a verdict (lead, 27 Dec 2026; Phase 3 plan, package M2).**
+- **Why.** Plan L516-529 and spec Sec. 10 items 10-12. The review found that six or more "affects me" answers broke an
+  acceptance (field limits), a crash between filing and marking filed twice, a replaced author blocked the request, the
+  postdoc could close a request before the professor answered, and the decide button could append several decisions.
+- **What is decided.** A meeting with the professor is the postdoc's request file (`professor: requested`, status
+  `packet`), no rounds and no sealed positions; scores only as placeholders filled from the scorer's records. The open
+  count is `FlowTools.open_asks`, shared by `ask_professor`, `ask_approval` and this tool. `record_verdict` gains
+  `affects_others` (accepted results, phase 3) and files the request before the mark, idempotently through
+  `Meeting.about`; at most five students are named, with the rest counted in words, and long text is cut with a lab
+  note. Authors who are no longer students are not invited. The minutes (`write_synthesis`) are refused until the
+  professor attends; only the console's decide button writes `## Professor's decision`, once, through
+  `Meetings.record_decision`, and agent text stays quoted. Event `meeting.professor_replied` is addressed to the
+  invitees. Deferred: `figures` (Sec. 10 item 10); the tool refuses the argument.
+- **Reverse if:** the professor wants the postdoc to close an unanswered request itself, or figures are needed before
+  graduation.
