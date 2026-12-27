@@ -12,8 +12,8 @@
    {"name": "agree-wait", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches_to_agree": {"min": 1}}, "save": {"agreeing": "approaches_to_agree.0.approach"}},
    {"name": "agree", "tool": "agree_approach", "args": {"approach": "${agreeing}", "decision": "agreed"}, "expect": {"status": "agreed"}}
   ]},
-  {"name": "dc-allocate", "tool": "allocate_budget", "args": {"problem": "${dc_problem}", "student": "student3-g1", "node_hours": 1, "trials": 20}, "expect": {"allocation.trials": 20}},
-  {"name": "cap-allocate", "tool": "allocate_budget", "args": {"problem": "${cap_problem}", "student": "student3-g1", "node_hours": 1, "trials": 40}, "expect": {"allocation.trials": 40}},
+  {"name": "dc-allocate", "tool": "allocate_budget", "args": {"problem": "${dc_problem}", "student": "student3-g1", "node_hours": 1, "trials": 20}, "poll_s": 30, "deadline_s": 3600, "expect": {"ok": true, "allocation.trials": 20}},
+  {"name": "cap-allocate", "tool": "allocate_budget", "args": {"problem": "${cap_problem}", "student": "student3-g1", "node_hours": 1, "trials": 40}, "poll_s": 30, "deadline_s": 3600, "expect": {"ok": true, "allocation.trials": 40}},
   {"name": "mt-position", "tool": "submit_position", "args": {"meeting": "${meeting}", "text": "Each student should hold a different part of the baseline fixed and change one other part. The pool is split evenly until a first result shows which part matters."}},
   {"name": "mt-critiqued", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"meetings.0.status": "synthesis"}},
   {"name": "mt-synthesis", "tool": "write_synthesis", "args": {"meeting": "${meeting}", "outcome": "The students begin with different single changes of the baseline.", "decisions": ["The pool is split evenly until a first result is in."], "action_items": [{"owner": "student1-g1", "item": "Start the refinement of the baseline with new loss weights."}, {"owner": "student2-g1", "item": "Try a wider network as the first test."}], "close": true}, "expect": {"status": "closed"}},
