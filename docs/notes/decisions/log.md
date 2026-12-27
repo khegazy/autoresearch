@@ -4400,3 +4400,24 @@ quiet moment instead.
   sealing. The real restarts are not run by the in-process chain test.
 - **Reverse if:** the owner wants approval thresholds changeable without a restart. In that case, add
   `budget.approval.per_batch` to the settings that `reload` accepts.
+
+**D-243. What the Phase 3 site rehearsal changed in the scripted agents (lead, 27 Dec 2026; PR #135).**
+- **Why.** The first site runs of `rehearsal_p3` (27 Dec) failed for four reasons that the in-process chain test cannot
+  show, because it has no real queue delays and no real restarts:
+  - the postdoc's `dc-allocate` was refused while the opening runs were unfinished;
+  - `prepare` kept the source lab's `lab_manager.scripted` entry, so a rehearsal could run the live private role file;
+  - CAP took longer than the 60-minute wait;
+  - a restart of `serve` (around AP) killed the stand-in in the middle of `AP-approve`, a post that polled for a day.
+    A step that changes state and has begun is never repeated, so the stand-in failed.
+- **What is decided.**
+  - `agent.changes_state` is the one rule for whether a step may be repeated after a restart. Git commands in
+    `GIT_READS` (`fetch` and `grep` included) are reads.
+  - A step that changes state never waits first (`delay_s`). It polls only in the D-209/D-220 refusal mode (`ok` true or
+    false, with a second key that keeps a refusal polling), which repeats a refused call after a restart. A post waits for
+    its page in a read-only step just before it, and polls for at most an hour. The review of PR #135 found five tool
+    steps outside this rule (`dc-allocate`, `cap-allocate`, `05-allocate-student1`, `DC-submit`, `AL-submit`); they now
+    follow it, and one test scans every Phase 3 scenario for the rule.
+  - The postdoc polls its P-dc and P-cap allocations. `prepare` always replaces `lab_manager.scripted`. A Phase 3 wait
+    may last 150 minutes.
+- **Limits.** A kill inside a call (state `begun` last) still fails the agent, because the call may have been accepted.
+- **Reverse if:** the lab's tools become idempotent per request id. Then any step could be repeated after a restart.
