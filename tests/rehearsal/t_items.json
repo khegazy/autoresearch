@@ -15,7 +15,7 @@
   {"name": "T1-wait", "each": "t1_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 20000, "expect": {"state": ["rejected", "cancelled", "failed", "invalid", "scored", "reviewed", "counted"]}},
   {"name": "T1-checkpoint", "tool": "post_checkpoint", "args": {"approach": "${t1_approach}", "tried": ["One run of the change."], "next_step": "Nominate the commit.", "why": "The lab asks for a summary after each settled batch."}, "expect": {"checkpoint": {"has": "CP-"}}},
   {"name": "T1-sha", "tool": "get_trial", "args": {"trial": "${t1_ids.0}"}, "expect": {"run.commit": {"min": 40}}, "save": {"t1_commit": "run.commit"}},
-  {"name": "T1-nominate", "tool": "nominate_candidate", "args": {"approach": "${t1_approach}", "commit": "${t1_commit}"}, "poll_s": 30, "deadline_s": 20000, "expect": {"code": [null, "review_failed"]}},
+  {"name": "T1-nominate", "tool": "nominate_candidate", "args": {"approach": "${t1_approach}", "commit": "${t1_commit}"}, "poll_s": 30, "deadline_s": 20000, "expect": {"ok": [true, false], "code": [null, "review_failed"]}},
   {"name": "T1-done"}
  ],
  "T2": [
@@ -34,7 +34,7 @@
   {"name": "T2-wait", "each": "t2_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 20000, "expect": {"state": ["rejected", "cancelled", "failed", "invalid", "scored", "reviewed", "counted"]}},
   {"name": "T2-checkpoint", "tool": "post_checkpoint", "args": {"approach": "${t2_approach}", "tried": ["One run of the change."], "next_step": "Nominate the commit.", "why": "The lab asks for a summary after each settled batch."}, "expect": {"checkpoint": {"has": "CP-"}}},
   {"name": "T2-sha", "tool": "get_trial", "args": {"trial": "${t2_ids.0}"}, "expect": {"run.commit": {"min": 40}}, "save": {"t2_commit": "run.commit"}},
-  {"name": "T2-nominate", "tool": "nominate_candidate", "args": {"approach": "${t2_approach}", "commit": "${t2_commit}"}, "poll_s": 30, "deadline_s": 20000, "expect": {"code": [null, "review_failed"]}},
+  {"name": "T2-nominate", "tool": "nominate_candidate", "args": {"approach": "${t2_approach}", "commit": "${t2_commit}"}, "poll_s": 30, "deadline_s": 20000, "expect": {"ok": [true, false], "code": [null, "review_failed"]}},
   {"name": "T2-done"}
  ],
  "T3": [

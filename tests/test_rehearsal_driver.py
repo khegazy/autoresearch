@@ -3705,8 +3705,8 @@ def test_the_candidate_filter_hides_an_old_candidate_from_t1_until_a_new_one(
         ctx.root / "driver" / "items.json", json.dumps([*ITEMS, "T1"])
     )  # the scenario has a T1 item
     live.rig.journal(
-        rr.PLANTER, "T1-commit", t1_commit="e" * 40
-    )  # the old candidate's commit
+        rr.PLANTER, "T1-commit", t1_commit="e" * 40, t1_approach="A-001"
+    )  # the old candidate's commit and approach
     assert look(live, capsys)["T1"] == "PENDING"
     candidate(2)  # a new candidate of the same commit
     assert look(live, capsys)["T1"] == "PASS"
