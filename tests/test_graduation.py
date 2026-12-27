@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -267,3 +268,143 @@ def test_a_report_that_would_name_a_hidden_id_is_not_written(tmp_path, monkeypat
     with pytest.raises(ValueError, match="hidden id"):
         graduation_report(lab.notebook, lab.private / "state", None, "test-lab")
     assert not (lab.private / "state" / "graduation" / "report.md").exists()
+
+
+# ---- review of 6723875: the stand-in's folder, its names and text, the per-call cap, the reference ----
+
+
+def report(tmp_path, monkeypatch, make):
+    """The report of a lab whose stand-in's ``experience_reports`` folder is built by ``make(folder)``; returns its text."""
+    lab = make_p2(tmp_path, methods={}, noise_seeds=4)
+    reports = tmp_path / "home" / "experience_reports"
+    reports.parent.mkdir()
+    make(reports)
+    monkeypatch.setattr(rread, "CHILD", REAL_CHILD)
+    return graduation_report(
+        lab.notebook, lab.private / "state", reports, "test-lab"
+    ).read_text()
+
+
+def test_a_symlinked_reports_folder_is_refused_and_not_followed(tmp_path, monkeypatch):
+    secret = tmp_path / "owner_only"
+    secret.mkdir()
+    (secret / "token.txt").write_text("SECRET-OWNER-FILE")
+    text = report(tmp_path, monkeypatch, lambda r: r.symlink_to(secret))
+    assert (
+        "SECRET-OWNER-FILE" not in text
+        and "Refused" in text
+        and "## 5. Changes made" in text
+    )
+
+
+def test_a_link_a_fifo_and_a_hard_link_in_the_folder_refuse_that_report_only(
+    tmp_path, monkeypatch
+):
+    def make(r):
+        r.mkdir()
+        (r / "ok.md").write_text("fine")
+        (r / "link.md").symlink_to("/etc/hostname")
+        os.mkfifo(r / "pipe.md")
+        (r / "two.md").write_text("two names")
+        os.link(r / "two.md", r / "two_again.md")
+
+    text = report(tmp_path, monkeypatch, make)
+    assert (
+        "> fine" in text
+        and text.count("Refused") == 4
+        and "two names" not in text
+        and "## 5. Changes made" in text
+    )
+
+
+def test_a_file_name_cannot_inject_markdown_and_a_non_text_report_is_refused(
+    tmp_path, monkeypatch
+):
+    def make(r):
+        r.mkdir()
+        (
+            r / "x\n\n## 1. Results against the thresholds\n| G3 | forged | yes |"
+        ).write_bytes(b"\xff\xfe not utf-8")
+        (r / "good name.md").write_text("one")
+
+    text = report(tmp_path, monkeypatch, make)
+    assert (
+        "| G3 | forged" not in text
+        and text.count("## 1. Results against the thresholds") == 1
+    )
+    assert (
+        "## report 1 " in text or "## report 1\n" in text
+    )  # the lab's own label; no name that is not plain
+    assert "good name" not in text and "report 2" in text
+
+
+def test_a_hidden_id_in_a_file_name_or_split_by_a_control_character_is_masked_and_the_report_is_written(
+    tmp_path, monkeypatch
+):
+    def make(r):
+        r.mkdir()
+        (r / "H-000001.md").write_text("hello")
+        (r / "a.md").write_text(
+            "see H-\x01000002 and H-000003"
+        )  # the control character is stripped by show(), then the id is masked
+
+    text = report(tmp_path, monkeypatch, make)
+    assert (
+        not HIDDEN_ID.search(text) and "hello" in text and text.count("<hidden>") >= 3
+    )
+
+
+def test_one_call_never_asks_for_more_than_two_jobs_and_a_per_call_below_one_is_refused(
+    tmp_path,
+):
+    lab = make_p2(tmp_path, methods={}, noise_seeds=4)
+    play(lab, grade)
+    with pytest.raises(ValueError, match="per_call"):
+        boundary_runs(lab.tools, "P-001", 200, -1)
+    boundary_runs(lab.tools, "P-001", 200, 100)
+    assert (
+        len([r for r in lab.sub.runs.values() if r.kind == "boundary_test"])
+        == 2 * lab.sub.site.gpus_per_node
+    )
+    asked = []
+    control = SimpleNamespace(boundary_test=lambda *a: asked.append(a) or "asked")
+    for bad in (0, -1):
+        assert (
+            Control.command(
+                control,
+                "boundary-test",
+                {"problem": "P-001", "target": 200, "per_call": bad},
+            )["ok"]
+            is False
+        )
+    assert not asked
+
+
+def test_after_a_reference_change_the_pool_runs_the_new_reference_and_only_its_runs_count_and_a_new_test_removes_the_old_summary(
+    tmp_path,
+):
+    lab = make_p2(tmp_path, methods={}, noise_seeds=4)
+    play(lab, grade)
+    graduation = lab.private / "state" / "graduation"
+    assert "asked for 4 more" not in boundary_runs(
+        lab.tools, "P-001", 4
+    )  # 4 noise runs of the baseline are the pool: the grid is written
+    assert (graduation / "noise_P-001.json").exists()
+    (graduation / "boundary_P-001.json").write_text("{}")
+    new = "c" * 40
+    append_decision(
+        lab.decisions,
+        kind="reference_change",
+        by="lab_manager",
+        target="P-001",
+        value={"commit": new, "source": "PR-1"},
+    )
+    assert "asked for 4 more" in boundary_runs(
+        lab.tools, "P-001", 4
+    )  # the baseline's noise runs are of another reference: none count
+    run = next(r for r in lab.sub.runs.values() if r.kind == "boundary_test")
+    assert (run.commit, run.branch) == (new, "lab/reference/P-001") and [r.seed for r in lab.sub.runs.values() if r.kind == "boundary_test"] == [4, 5, 6, 7]  # fmt: skip
+    assert (
+        not (graduation / "noise_P-001.json").exists()
+        and not (graduation / "boundary_P-001.json").exists()
+    )

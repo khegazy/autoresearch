@@ -759,9 +759,10 @@ class Control:
                     isinstance(args.get("problem"), str)
                     and type(args.get("target")) is int
                     and type(args.get("per_call", 1)) is int
+                    and args.get("per_call", 1) >= 1
                 ):
                     raise ValueError(
-                        "boundary-test needs a problem id (text) and a target (whole number)"
+                        "boundary-test needs a problem id (text), a target (whole number) and, if given, a per_call of at least 1"
                     )
                 return {
                     "ok": True,

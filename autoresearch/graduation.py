@@ -19,6 +19,9 @@ and the spread from pool to pool reported (explainer ``research/2026-12-14_accep
 """
 
 import json
+import os
+import re
+import stat
 import statistics
 from collections import Counter
 from collections.abc import Iterable
@@ -43,7 +46,6 @@ from autoresearch.records import (
     read_decisions,
     read_state_json,
 )
-from autoresearch.scorer import list_tree
 from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, TERMINAL
 from autoresearch.trial import utc_now, write_durable
@@ -63,6 +65,7 @@ CHANGE_EVENTS = (
     "main.moved",
     "main.diverged",
 )  # code that changed during the run
+MAX_REPORTS = 50  # experience reports read
 REPORT_BYTES = (
     1 << 20
 )  # a stand-in's experience report is read up to this size (``rread.CONFIG_BYTES``)
@@ -75,7 +78,8 @@ def boundary_runs(
 
     Resumable: it counts the runs it finds, ``noise`` runs of the problem's opening included, so it can be called again after a restart
     or a failure and adds only what is missing. A run that failed and has no retry is not counted, so it is replaced with a new seed.
-    It adds at most ``per_call`` runs (default two jobs, ``2 * gpus_per_node``), and none while an earlier call's runs are still in flight, so
+    The runs are of the problem's current reference (:meth:`TrialTools.reference`: the baseline commit until a ``reference_change`` or an
+    accepted candidate replaces it); runs of an earlier reference are not counted. It adds at most ``per_call`` runs, never more than two jobs' worth (``2 * gpus_per_node``; the default), and none while an earlier call's runs are still in flight, so
     at most two jobs of this test wait at once (phase3 Sec. 4.2); the lab's own queue submits them, within ``jobs.total_max``. Call under the lab's lock.
 
     Parameters
@@ -87,7 +91,7 @@ def boundary_runs(
     target : int
         Runs wanted in all (the plan: about 200), at least twice ``acceptance.seeds``.
     per_call : int, optional
-        Most runs added by this call.
+        Most runs added by this call, at least 1; capped at two jobs' worth.
 
     Returns
     -------
@@ -97,7 +101,7 @@ def boundary_runs(
     Raises
     ------
     ValueError
-        For an unknown problem, no baseline commit, phase 1, no ``acceptance.delta``, a target below ``2 * acceptance.seeds``, or a refused budget.
+        For an unknown problem, no baseline commit, phase 1, no ``acceptance.delta``, a target below ``2 * acceptance.seeds``, ``per_call`` below 1, a problem with no reference commit, or a refused budget.
     """
     sub = trials.sub
     problem, acceptance, run = (
@@ -113,31 +117,42 @@ def boundary_runs(
         or target < 2 * acceptance.seeds
     ):
         raise ValueError(f"{problem_id} needs lab.phase 2 or later, a baseline commit, acceptance.delta and a target of at least {2 * acceptance.seeds} runs")  # fmt: skip
+    cap = 2 * sub.site.gpus_per_node  # two jobs' worth
+    if per_call is not None and per_call < 1:
+        raise ValueError(f"per_call must be at least 1, got {per_call}")
+    ref = trials.reference(
+        problem, publish=False
+    )  # the code the pool must run: the baseline, or what a reference_change or the best made of it
     own = {
         t: r
         for t, r in sub.runs.items()
         if r.kind in NOISE_KINDS and r.problem == problem_id
     }
+    pool = {
+        t: r for t, r in own.items() if r.commit == ref.commit
+    }  # runs of an earlier reference are another population
     have = len(
-        {r.seed for t, r in own.items() if sub.state(t) not in TERMINAL}
+        {r.seed for t, r in pool.items() if sub.state(t) not in TERMINAL}
     )  # a retry has its original's seed
     flying = sum(sub.state(t) in IN_FLIGHT for t in own)
     graduation = sub.state_dir / "graduation"
     if flying or have < target:
-        (graduation / f"noise_{problem_id}.json").unlink(
-            missing_ok=True
-        )  # the grid below is current only when written after the last run ended
+        for stale in (
+            f"noise_{problem_id}.json",
+            f"boundary_{problem_id}.json",
+        ):  # a new test starts: the grid is current only when written after the last run ended, and the summary only for that grid
+            (graduation / stale).unlink(missing_ok=True)
     if flying:
         return f"{flying} of the {len(own)} baseline runs of {problem_id} have not ended; {have} of {target} are recorded. Ask again later."
     if have < target:
-        seeds = [max((r.seed for r in own.values()), default=-1) + 1 + i for i in range(min(target - have, per_call or 2 * sub.site.gpus_per_node))]  # fmt: skip
+        seeds = [max((r.seed for r in own.values()), default=-1) + 1 + i for i in range(min(target - have, per_call or cap, cap))]  # fmt: skip
         sub.check_budgets("boundary_test", problem, None, sub.quote(sub.lab.templates[run.template], run.steps, seeds)[1], len(seeds))  # fmt: skip
-        sub.add_batch("boundary_test", template=run.template, overrides=[{}] * len(seeds), seeds=seeds, steps=run.steps, commit=problem.baseline_commit, branch=sub.lab.project.main_branch, problem=problem_id)  # fmt: skip
+        sub.add_batch("boundary_test", template=run.template, overrides=[{}] * len(seeds), seeds=seeds, steps=run.steps, commit=ref.commit, branch=ref.branch if ref.source != "baseline" else sub.lab.project.main_branch, problem=problem_id)  # fmt: skip
         return f"asked for {len(seeds)} more baseline runs of {problem_id} (seeds {seeds[0]} to {seeds[-1]}); {have + len(seeds)} of {target} are recorded. Ask again when they have ended."
-    cases, grid = trials.noise_grid(problem_id, sorted(own))  # the scored runs only
+    cases, grid = trials.noise_grid(problem_id, sorted(pool))  # the scored runs only
     path = graduation / f"noise_{problem_id}.json"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_durable(path, json.dumps({"problem": problem_id, "target": target, "recorded": len(own), "scored": grid.shape[1], "cases": cases, "grid": grid.tolist(), "acceptance": {"delta": acceptance.delta, "alpha": acceptance.alpha, "seeds": acceptance.seeds}, "at": utc_now()}))  # fmt: skip
+    write_durable(path, json.dumps({"problem": problem_id, "target": target, "recorded": len(pool), "scored": grid.shape[1], "cases": cases, "grid": grid.tolist(), "acceptance": {"delta": acceptance.delta, "alpha": acceptance.alpha, "seeds": acceptance.seeds}, "at": utc_now()}))  # fmt: skip
     return f"all {have} baseline runs of {problem_id} have ended and {grid.shape[1]} are scored; the grid is written for the boundary summary."
 
 
@@ -193,6 +208,75 @@ def boundary_text(result: dict) -> str:
         + "- Power (share accepted when the true improvement is m times delta): " + ", ".join(f"m = {float(m):g}: {p if p is None else format(p, '.3f')}" for m, p in r["power"].items()) + ".\n"
         + f"- Seed-to-seed spread of the baseline (standard deviation of the mean log score): {r['noise_sd']:.4g}."
     )  # fmt: skip
+
+
+def mask(text: str) -> str:
+    r"""Return agent ``text`` as plain text with every hidden id replaced by ``<hidden>``.
+
+    :func:`autoresearch.show.show` first strips control characters and format characters (a ``H-\x01000001`` becomes ``H-000001``), and only
+    then is the id pattern searched, so a split id cannot slip through; the caller quotes the result for the notebook medium.
+    """
+    return HIDDEN_ID.sub("<hidden>", show(text, "text"))
+
+
+def experience_reports(folder: Path) -> list[tuple[str, str | None]]:
+    """Read the stand-in's experience reports, never following a link and never failing as a whole (agent-written folder; R-READ).
+
+    ``folder`` is the stand-in's ``experience_reports``: it is opened with ``O_NOFOLLOW`` relative to its parent (the stand-in's home), so a
+    link in its place is refused. Each entry is judged by ``lstat``: a regular file with one link is read by an :mod:`autoresearch.rread` child
+    (killed at its deadline, text only); a link, FIFO, hard link, non-text or oversized file, or a failed read gives ``None`` for that report only.
+    At most :data:`MAX_REPORTS` entries are taken, in name order.
+
+    Returns
+    -------
+    list of (str, str or None)
+        ``(label, text)`` for each report. The label is ``report <n>``, lab-made, plus the file name only if it matches ``[A-Za-z0-9_.-]{1,100}``
+        (a name can hold anything else, a newline for example); the text is ``None`` for a refused report, and a refused folder is one entry
+        labelled ``the experience reports folder``. A missing folder gives no entry.
+    """
+    try:
+        home = os.open(folder.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        fd = os.open(
+            folder.name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=home,
+        )
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return [("the experience reports folder", None)]
+    finally:
+        os.close(home)
+    try:
+        with os.scandir(fd) as scan:
+            names = sorted(e.name for e in scan)[:MAX_REPORTS]
+        found = []
+        for n, name in enumerate(names, 1):
+            label = f"report {n}" + (
+                f" ({name})" if re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name) else ""
+            )
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+                    raise ValueError("not a regular file with one link")
+                child = rread.Child({"op": "files", "cap": REPORT_BYTES, "names": {"text": [name]}, "as": {"text": "text"}, "items": [{"trial": "r", "folder": str(folder)}]}, rread.READ_TIMEOUT_S)  # fmt: skip
+                child.wait()
+                texts = [
+                    line["found"]["text"]["text"]
+                    for line in child.lines
+                    if "text" in line["found"]
+                ]
+                found.append((label, texts[0] if texts else None))
+            except (OSError, ValueError):
+                found.append((label, None))
+        return found
+    except OSError:
+        return [("the experience reports folder", None)]
+    finally:
+        os.close(fd)
 
 
 def graduation_report(
@@ -281,25 +365,11 @@ def graduation_report(
         f"- Approval requests still open: {sum(r.id not in decided for r in requests)}. Meetings: {dict(Counter(m.status for m in list_records(notebook, Meeting))) or 'none'}; a meeting's own latency is not recorded in its record.",
         "", "## 4. Experience reports", "",
     ]  # fmt: skip
-    names = sorted(
-        n
-        for n in (
-            list_tree(standin_reports)
-            if standin_reports and standin_reports.is_dir()
-            else {}
-        )
-        if "/" not in n
-    )
-    for name in names:
-        child = rread.Child({"op": "files", "cap": REPORT_BYTES, "names": {"text": [name]}, "as": {"text": "text"}, "items": [{"trial": name, "folder": str(standin_reports)}]}, rread.READ_TIMEOUT_S)  # fmt: skip
-        child.wait()
-        found = [
-            line["found"]["text"]["text"]
-            for line in child.lines
-            if "text" in line["found"]
-        ]
-        out += [show(HIDDEN_ID.sub("<hidden>", found[0]), "notebook", heading=f"{show(name, 'text')} (written by the stand-in, not checked by the lab)") if found else f"## {show(name, 'text')}\n\nNot read: {'timed out' if child.timed_out else 'refused or unreadable'}.", ""]  # fmt: skip
-    out += (["No experience report was found."] if not names else []) + [
+    found = experience_reports(standin_reports) if standin_reports else []
+    for label, body in found:
+        label = mask(label)  # a safe name can still be a hidden id
+        out += [show(mask(body), "notebook", heading=f"{label} (written by the stand-in, not checked by the lab)") if body is not None else f"## {label}\n\nRefused: not read (a link, a special file, not text, too large or too slow).", ""]  # fmt: skip
+    out += (["No experience report was found."] if not found else []) + [
         "", "## 5. Changes made", "",
         *(f"- {d.at} {d.kind} by {d.by} on {d.target}" for d in decisions if d.kind in CHANGE_KINDS and not d.target.startswith("AR-")),
         *(f"- {e.at} {e.event} {e.subject}" for e in events if e.event in CHANGE_EVENTS and not e.data.get("hidden")),
