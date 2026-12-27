@@ -506,8 +506,29 @@ pool of P-cap must hold.
 `check_approval_split` prices every submit step of these items: the AP batch must be held (`per_batch` between one trial and
 that batch; a comparison counts both arms), all others must pass without an approval. The other rows (P3-RF, P3-AW, P3-Q, P4-PG, P4-PI) need no planter step. P4-PG
 logs in to the stand-in's console only (the owner's password is not the driver's), and P4-PI runs `ping-check` by hand on the live
-lab, because it posts. The scripted rehearsal at phase 3 has only the planter's scenario (`phase3_planter.json`); `prepare --phase 3`
-refuses until the other roles have one.
+lab, because it posts.
+
+### The scripted rehearsal at phase 3 (package Z3b)
+
+`prepare --phase 3` builds every role from scenario files (`tests/rehearsal/scenarios/phase3_*.json`, the Phase 2 format; the
+postdoc and stand-in files start with the same first steps as Phase 2's, `"head"`). With them a rehearsal needs no human and no
+Claude, and the stage `phase3` takes the three problems from the scripted postdoc (`REHEARSAL_PROBLEMS`: P-002 is P-dc,
+P-003 is P-cap), so it needs no `--problem`.
+
+- **Postdoc.** Opens P-dc and P-cap (each from the stand-in's "Owner here" message, so that the postdoc has the professor's words), agrees to the approaches as they
+  arrive, shares each pool with the planter, calls the planning meeting, gives its position and writes the synthesis, files the success-test change with
+  `amend_item`, replies to the request, writes the memo, and raises and then clears the alert. Positions are not ordered: the planter's `MT-position` accepts a refusal, and the P3-MT row is meaningful only live (the scripted positions cannot quote one another; the unit tests of M1 cover the sealing).
+- **Students.** Student 1 refines the baseline (`"refines": "baseline"`, a comparison round of two seeds per arm), student 2 works on the architecture; both give a position when asked. They run on P-main.
+- **Stand-in.** Opens the problems, approves AP's batch, decides the success-test change after 25 minutes (`delay_s`, so that the planter's held trials fall inside the window), then goes away and comes back (`/away`).
+- **Skeptic.** Started by the lab for the meeting, it reads its assignment and submits a critique.
+- **AL, rehearsal only.** `prepare` clones the project's repository into `<root>/origin` and the lab's `project.repo` is that copy, so no real repository is touched.
+  The stage commits the planted bug there when the planter's AL approach is agreed, and the fix (the commit that removes it) once the alert is raised and the planter's trial at the bug is held (`land_on_main`);
+  after each commit it restarts `serve` (`restart_serve`: `lab_cli stop`, wait, `start`, `resume`), whose start adopts the newer `main` (D-178). The live run uses the lead's own pushes to the protected `main`.
+- **Pricing.** `budget.approval.per_batch` is `PER_BATCH` (2 node-hours) at phase 3, in `prepare` as live, so only AP's batch is held, and only in the window of AP: the stage lowers it to `AP_PER_BATCH` (0.2) before it writes `go_AP` and restores `PER_BATCH` once the planter's `AP-done` shows that the stand-in decided the batch (`set_per_batch`). `reload` refuses a `budget` change, so each is a commit of `lab.yaml` while `serve` is down and a restart (`restart_serve`, which `restore` also uses). `check_approval_split` holds AP's batch to `AP_PER_BATCH` and every other step to the lab's own value; live, the lead does the same two changes by hand (`live-prepare` prints them).
+
+The in-process test `tests/test_rehearsal_phase3_chain.py` runs these scenarios against the real lab with fake tmux, podman, Slurm and
+`the_lab.api`, evaluates every row of `phase3_rows` except P3-AW, P4-PG and P4-PI (they need the console's `/agents` page, a browser login or a live ping), and checks that each step names a tool of its role. The full rehearsal needs
+`run preflight`, `prepare --phase 3`, `start`, `phase3` and `cleanup` on a GPU node with podman-hpc and the Slurm debug QOS.
 
 ## 10. What a phase 2 test lab needs for a problem's opening (package L, D-131; planted runs on one case, D-145)
 

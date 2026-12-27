@@ -225,7 +225,9 @@ class Chain2(Chain):
         token.parent.mkdir(mode=0o700, exist_ok=True)
         token.write_text("fake-token\n")
         token.chmod(0o600)
-        lab.parts = _lab_tools(sessions, lab.sub, lock, 2, standin=True)
+        lab.parts = _lab_tools(
+            sessions, lab.sub, lock, lab.sub.lab.lab.phase, standin=True
+        )
         self.github: list[
             tuple[str, str]
         ] = []  # every call the lab made to GitHub: (method, path)

@@ -4376,3 +4376,27 @@ quiet moment instead.
 - **Limits.** P4-PG logs in to the stand-in's console only. The `ping-check` half of P4-PI is run by hand, because it
   posts. The bug and its fix are the lead's two pushes to the test repository's `main` (Q-P3-5 (a)).
 - **Reverse if:** a live run shows a row failing on a correct lab, or the planter's items need a slot-specific step.
+
+**D-242. The scripted Phase 3 rehearsal, and the approval threshold for the AP item (lead, 27 Dec 2026; Phase 3 plan, package Z3b).**
+- **Why.** Plan Sec. 4.2 (Z3, item 4) and Sec. 6. The review of the first version found two problems. The planter's
+  "agreed" checks read the last approach in path order, which is the approach on the highest-numbered problem, and
+  they missed `student_choice_stands`. Without `post_checkpoint` steps, `require_summary` would refuse the planter's
+  second batch. A rule that the planter's meeting position must come first existed only in the rehearsal, and it could
+  block every later item. One fixed `per_batch` cannot hold the AP batch (0.352 node-hours) and also let a real
+  refinement's comparison round (0.44 node-hours or more) pass without an approval (D-220).
+- **What is decided.**
+  - Every Phase 3 role can be scripted (`tests/rehearsal/scenarios/phase3_*.json`).
+  - In the rehearsal, the bug and its fix are committed to the rehearsal's own copy of the project repository
+    (`<root>/origin`), followed by a restart of `serve`. The live run uses the lead's two pushes (Q-P3-5 (a)).
+  - The step format's `has` takes a list as "one of".
+  - The planter's items carry a checkpoint after each settled batch.
+  - `MT-position` and `DC-elsewhere` may be refused without ending the scenario.
+  - `per_batch` is 2 node-hours (`PER_BATCH`) except during the AP item, when it is `AP_PER_BATCH` (0.2).
+    `check_approval_split` checks the AP batch against `AP_PER_BATCH` and every other step against the lab's own value.
+  - `reload` refuses a budget change, so each change is a restart: stop, commit `lab.yaml`, start, resume
+    (`restart_serve`, the one sequence that `restore` also uses). The `phase3` stage does this around AP, and the lead
+    does it live.
+- **Limits.** P3-MT is meaningful only live: scripted positions cannot quote one another. M1's unit tests cover the
+  sealing. The real restarts are not run by the in-process chain test.
+- **Reverse if:** the owner wants approval thresholds changeable without a restart. In that case, add
+  `budget.approval.per_batch` to the settings that `reload` accepts.

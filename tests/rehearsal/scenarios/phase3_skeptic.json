@@ -1,0 +1,8 @@
+{
+ "agent": "skeptic",
+ "role": "skeptic",
+ "steps": [
+  {"name": "sk-state", "tool": "lab_state", "expect": {"assignment.kind": "meeting"}, "save": {"meeting": "assignment.inputs.0.id"}},
+  {"name": "sk-critique", "tool": "submit_critique", "args": {"meeting": "${meeting}", "text": "The positions rest on no trial of the lab yet, so each is a guess. They agree that the first test should change one thing, and differ on which. The pool split is left out. No position changes a success test or goes against an entry of the professor."}, "expect": {"ok": true}}
+ ]
+}

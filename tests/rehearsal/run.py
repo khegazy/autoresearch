@@ -141,6 +141,14 @@ from agent import Context as AgentContext
 from agent import console as stand_in_page
 
 INSTANCE = "rehearsal"
+ORIGIN = "origin"  # phase 3: the folder of ``--root`` that holds the lab's own copy of the project's repository (``prepare``, :func:`land_on_main`)
+REHEARSAL_PROBLEMS = {
+    "DC": "P-002",
+    "CAP": "P-003",
+}  # phase 3: the ids the scripted postdoc's two ``write_problem_statement`` steps get (``phase3_postdoc.json``: P-001 is the test problem); the stage ``phase3`` uses them when no ``--problem`` is given
+PER_BATCH = 2.0  # phase 3, node-hours: ``budget.approval.per_batch`` as ``prepare`` sets it and as the live lead keeps it; no step but AP's batch is held by it
+AP_PER_BATCH = 0.2  # phase 3, node-hours: ``per_batch`` during the window of AP (the lead lowers it just before ``go_AP`` and restores :data:`PER_BATCH` after the stand-in decides the batch): above one trial (0.09), below AP's batch of 16 seeds (four jobs, 0.35)
+BUG_FILE = "REHEARSAL_PLANTED_BUG.py"  # phase 3, AL: the file that :func:`land_on_main` adds to ``main`` (and removes) in the rehearsal
 JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> (submission.write_lab_files)
 CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
 BASELINE_KEYS = {
@@ -210,7 +218,7 @@ STAGE_PHASE = {
     "phase3": 3,
 }  # stages of one phase only; the others run in all
 ALLOWED = [  # the whole list of what the driver may run, as regular expressions over "<program> <arguments...>"
-    r"git (-C \S+ )?(-c \S+ )*(status --porcelain|init -q -b main|add \S+|commit -q -m .+|clone -q --no-hardlinks -- \S+ \S+)",
+    r"git (-C \S+ )?(-c \S+ )*(status --porcelain|init -q -b main|add \S+|commit -q -m .+|clone -q --no-hardlinks (--branch main )?-- \S+ \S+)",
     r"squeue --me -h -o %i %j( %T)?",
     r"sacct -j [1-9][\d,]* -X -n -P -o [\w,]+",
     r"scancel [1-9]\d*",
@@ -897,7 +905,7 @@ def prepare(ctx: Ctx) -> None:
         gap := {"postdoc", "student", "standin"}
         - {x["role"] for x in load_scenarios(ctx.phase).values()}
     ):
-        raise StageError(f"tests/rehearsal/scenarios has no phase3_ scenario for the role(s) {sorted(gap)}: the scripted Phase 3 rehearsal has only the planter's items so far (Z3 item 4); the live acceptance (live-prepare, live-check) needs none")  # fmt: skip
+        raise StageError(f"tests/rehearsal/scenarios has no phase3_ scenario for the role(s) {sorted(gap)}: the scripted Phase 3 rehearsal needs one for each (the live acceptance, live-prepare and live-check, needs none)")  # fmt: skip
     slots: list[
         str
     ] = []  # the slots that run a private role file: checked, in a folder of their own, before anything is written
@@ -952,6 +960,24 @@ def prepare(ctx: Ctx) -> None:
             str(ctx.private),
         ],
     )
+    if (
+        ctx.phase >= 3
+    ):  # rehearsal only: the lab's origin is a copy of the project's repository, so that AL's bug and fix (:func:`land_on_main`) touch no real repository
+        run(
+            ctx,
+            [
+                "git",
+                "clone",
+                "-q",
+                "--no-hardlinks",
+                "--branch",
+                "main",
+                "--",
+                str(settings["project"]["repo"]),
+                str(ctx.root / ORIGIN),
+            ],
+        )
+        settings["project"]["repo"] = str(ctx.root / ORIGIN)
     # The derived site file: the real one without ``mail`` (nothing is sent) and ``qos.shared`` (S5 is not part of the rehearsal).
     site = yaml.safe_load(site_source.read_text())
     site.pop("mail", None)
@@ -1026,7 +1052,9 @@ def prepare(ctx: Ctx) -> None:
                 "position_deadline_hours": 1,
             }
         settings["budget"]["approval"]["per_batch"] = (
-            APPROVAL_PER_BATCH  # the planter's F3 batch must be held for an approval (the test lab's own value is far above it at 2000 steps)
+            PER_BATCH
+            if ctx.phase >= 3
+            else APPROVAL_PER_BATCH  # the planter's F3 batch must be held for an approval (the test lab's own value is far above it at 2000 steps)
         )
         settings["students"] = {**settings.get("students", {}), "count": 3}
         settings["evaluation"] = {
@@ -1156,7 +1184,7 @@ def check_approval_split(
     strict: bool = False,
     done: set[str] | frozenset[str] = frozenset(),
 ) -> None:
-    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through (neither above ``per_trial`` nor ``per_batch``); the trials of each of its ``F3b-submit`` (D-210), ``T1-submit``, ``T2-submit`` and ``T3-submit`` steps and, from Phase 3, its ``DC-``, ``CAP-`` and ``AL-`` steps (:data:`PRICED`), if it has them, must not be held either. The ``AP-submit`` batch of Phase 3 is held like F3's (:data:`HELD`: the same range of ``per_batch``). ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
+    """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through (neither above ``per_trial`` nor ``per_batch``); the trials of each of its ``F3b-submit`` (D-210), ``T1-submit``, ``T2-submit`` and ``T3-submit`` steps and, from Phase 3, its ``DC-``, ``CAP-`` and ``AL-`` steps (:data:`PRICED`), if it has them, must not be held either. The ``AP-submit`` batch of Phase 3 is held like F3's (:data:`HELD`), but against :data:`AP_PER_BATCH`, the value the lead sets for the window of AP (the lab's own ``per_batch`` is :data:`PER_BATCH` otherwise, and bounds every other step). ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
 
     ``Submission.submit_trial`` runs every trial of an approach at the approach's ``trial_steps``, not at the template's ``max_steps``, so both sizes are priced at the ``trial_steps`` of the
     last ``write_approach_note`` step before ``F3-submit`` that saves the variable that step's ``approach`` names (``${approach}``; the lab refuses a note without ``trial_steps``), with the lab's own
@@ -1241,8 +1269,11 @@ def check_approval_split(
                 single > approval.per_trial
             ):  # gate 9 holds a trial above per_trial as well
                 raise StageError(f"budget.approval.per_trial of {approval.per_trial / 1000:g} node-hours holds one trial of {trial_steps} steps ({single / 1000:g})")  # fmt: skip
-            if not single < approval.per_batch < batch:
-                raise StageError(f"budget.approval.per_batch of {approval.per_batch / 1000:g} must lie between one trial of {trial_steps} steps ({single / 1000:g}) and the {item} batch of {len(seeds)} seeds ({batch / 1000:g}) node-hours")  # fmt: skip
+            limit = (
+                AP_PER_BATCH * 1000 if submit == "AP-submit" else approval.per_batch
+            )  # AP's batch is held in the window of AP_PER_BATCH that the lead opens; F3's by the lab's own value
+            if not single < limit < batch:
+                raise StageError(f"budget.approval.per_batch of {limit / 1000:g} must lie between one trial of {trial_steps} steps ({single / 1000:g}) and the {item} batch of {len(seeds)} seeds ({batch / 1000:g}) node-hours")  # fmt: skip
 
 
 def check_slots(scenario: dict) -> None:
@@ -1605,19 +1636,36 @@ def digest(ctx: Ctx) -> None:
     expect(ctx, "step 18: the stand-in marked the digest read", lambda: decided(ctx, "digest_read", "stand_in"), 10)
 
 
+def restart_serve(ctx: Ctx, name: str, between: Callable[[], None] | None = None, stopped: Callable[[], bool] | None = None) -> None:
+    """Stop the agents, end ``serve``, run ``between`` (while it is down), start it and resume the agents; once per ``name`` (the markers ``<name>-stop`` and ``<name>-down``), so a rerun goes on from where the last stopped.
+
+    The one sequence of :func:`restore` (case 4: ``between`` damages and restores a file, ``stopped`` is its exact check of the stopped agents) and of :func:`land_on_main` (phase 3, rehearsal only: ``serve``'s start adopts the origin's newer ``main``).
+    ``stopped`` defaults to every agent stopped or replaced.
+    """
+    if not marked(ctx, f"{name}-down"):
+        if marker(ctx, f"{name}-stop"):
+            lab_cli(ctx, "stop")
+        expect(ctx, f"{name}: the agents stopped", stopped or (lambda: all(r["state"] in ("stopped", "replaced") for r in agents(ctx).values())), 4)  # fmt: skip
+        if record := serve_record(ctx, required=False):
+            run(ctx, ["kill", "-TERM", str(record["pid"])])
+        expect(ctx, "serve ended and released the lock", lambda: lock_status(ctx.state)[0] == "free", 3)
+        if between:
+            between()
+        marker(ctx, f"{name}-down")
+    if not serve_record(ctx, required=False):
+        lab_cli(ctx, "start")
+    expect(ctx, "serve runs again", lambda: serve_record(ctx, required=False), 2)
+    lab_cli(ctx, "resume")  # a cold start does not start stopped agents
+    expect(ctx, f"{name}: every agent runs", lambda: all(r["state"] in ("running", "replaced") for r in agents(ctx).values()), 6)
+
+
 def restore(ctx: Ctx) -> None:
     """Case 4 (a damaged message file restored from the backup) and step 21; plan Section 5.6."""
     backups = Path(raw(ctx.private)["paths"]["backup_dir"])
     date = expect(ctx, "the nightly backup exists (if this times out before backup.time of lab.yaml, run the stage again)", lambda: (list_backups(backups) or [None])[-1], 20) or "0000-00-00"
-    if not marked(ctx, "case-4"):  # asserted once: a rerun after the restart finds the agents running and goes on to step 21
-        if marker(ctx, "stop"):
-            lab_cli(ctx, "stop")
-        expect(ctx, "case 4: the agents stopped as owner_stop; only the stand-in, never asked to wind down, stopped mid-turn",
-               lambda: all(r["state"] == "stopped" and r["stop_reason"] == "owner_stop" and r["stopped_mid_turn"] == (a == "standin") for a, r in agents(ctx).items() if r["state"] != "replaced"), 4)
-        if record := serve_record(ctx, required=False):
-            run(ctx, ["kill", "-TERM", str(record["pid"])])
-        expect(ctx, "serve ended and released the lock", lambda: lock_status(ctx.state)[0] == "free", 3)
-        file = backup_roots(ctx.private, ctx.lab)["visible"] / "messages.json"
+    file = backup_roots(ctx.private, ctx.lab)["visible"] / "messages.json"
+
+    def damage_and_restore() -> None:
         if marker(ctx, "damage", size=file.stat().st_size if file.exists() else 0):  # the marker first: a rerun never damages the restored file
             print(f"{'would damage' if ctx.dry_run else 'damaging'} {file}: copied aside, then cut to half")
             if not ctx.dry_run:
@@ -1630,12 +1678,8 @@ def restore(ctx: Ctx) -> None:
             if not lost or not json.loads(lost[-1].read_text())["completed"] or file.read_bytes() != (backups / date / "visible" / "messages.json").read_bytes():
                 raise StageError(f"case 4: the restore record is missing or incomplete ({lost[-1:]}), or messages.json differs from the backup's copy")
             print(f"case 4: restored {date}; the file held {marked(ctx, 'damage')['size']} bytes before the damage; messages written since the backup are lost, as designed")
-        marker(ctx, "case-4")
-    if not serve_record(ctx, required=False):
-        lab_cli(ctx, "start")
-    expect(ctx, "serve runs again", lambda: serve_record(ctx, required=False), 2)
-    lab_cli(ctx, "resume")  # a cold start does not start stopped agents
-    expect(ctx, "case 4: every agent runs", lambda: all(r["state"] in ("running", "replaced") for r in agents(ctx).values()), 6)
+
+    restart_serve(ctx, "case 4", damage_and_restore, lambda: all(r["state"] == "stopped" and r["stop_reason"] == "owner_stop" and r["stopped_mid_turn"] == (a == "standin") for a, r in agents(ctx).items() if r["state"] != "replaced"))  # fmt: skip
     expect(ctx, "step 21: the stand-in wrote an experience report", lambda: any((ctx.lab / "standin" / "home" / "experience_reports").glob("*")), 10)
 # fmt: on
 
@@ -1744,7 +1788,7 @@ def go_text(ctx: Ctx, item: str) -> str | None:
     Raises
     ------
     StageError
-        If the lead's id is not a problem of the notebook.
+        If the lead's id is not a problem of the notebook, or (in the rehearsal) not the one the scripted postdoc opened for the item.
     """
     if item not in PROBLEM_ITEMS:
         return "go\n"
@@ -1752,6 +1796,8 @@ def go_text(ctx: Ctx, item: str) -> str | None:
         return None
     if problem not in {p.id for p in list_records(ctx.notebook, Problem)}:
         raise StageError(f"--problem {item}={problem}: the notebook has no such problem")
+    if not ctx.live and (opened := scope(ctx, "postdoc").get(f"{item.lower()}_problem")) != problem:  # the rehearsal's default (:data:`REHEARSAL_PROBLEMS`) is the order of the scripted postdoc's steps
+        raise StageError(f"--problem {item}={problem}: the scripted postdoc opened {opened} for it")
     return f"{problem}\n"
 
 
@@ -2063,6 +2109,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         return bool(seq) and any(json.loads(p.read_text()).get("event") == "alert.raised" for p in inbox.glob("*.json")) and not any(f"(seq {seq})" in line for line in undelivered(ctx))
 
     def meeting_held() -> bool:  # a planning meeting: all positions in or the deadline, the planter's quoted by nobody, a critique, a synthesis on the board
+        """P3-MT. Meaningful only live: the scripted positions are fixed texts that cannot quote one another, so in the rehearsal the "quotes no other" part holds trivially; the sealing itself is covered by the unit tests of M1 (``tests/test_meetings*.py``)."""
         for m in (m for m in notebook_records(ctx, Meeting) if m.type == "planning" and m.status == "closed" and m.board):
             sealed = read_sealed(ctx.state, m.id)
             planter = next((e for who, e in (sealed.entries if sealed else {}).items() if slot_of(who) == PLANTER_SLOT), None)
@@ -2148,6 +2195,46 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     ]
 
 
+# ------------------------------------------------------------------------------------ the scripted Phase 3 rehearsal only (Z3b)
+# The live acceptance has real agents and the lead's own hands for these three; the rehearsal does them here. None runs with ``--live``.
+
+
+def land_on_main(ctx: Ctx, fix: bool) -> None:
+    """Rehearsal only: what the lead does to the protected ``main`` of GitHub in the live run (phase3.md Sec. 6.2, AL) is done to the rehearsal's own origin (``prepare``, :data:`ORIGIN`): a commit that adds :data:`BUG_FILE`, or, with ``fix``, one that removes it.
+
+    The rehearsal's lab has no ``github`` settings, so it adopts a newer ``main`` of its origin only at the start of ``serve`` (``follow_main``, D-178, which writes ``main.moved``): :func:`restart_serve` follows. Once per ``fix`` (a marker), so a rerun goes on from the restart.
+    """
+    origin, name = ctx.root / ORIGIN, "al-fix" if fix else "al-bug"
+    if not marked(ctx, name):
+        if not ctx.dry_run and fix:
+            (origin / BUG_FILE).unlink()
+        elif not ctx.dry_run:
+            (origin / BUG_FILE).write_text("# REHEARSAL ONLY: stands for the bug that the lead lands on main in the live run.\nPOINTS_LOW, POINTS_HIGH = 0.0, 0.5  # the sampler's interval: should end at 1.0\n")  # fmt: skip
+        git(ctx, origin, "add", "-A")
+        git(ctx, origin, "commit", "-q", "-m", f"Rehearsal only: {'remove' if fix else 'add'} the planted bug of item AL")
+        marker(ctx, name)  # after the commit: a rerun that died before it commits again
+    marker(ctx, f"{name}-moved", n=len(events(ctx, "main.moved")))
+    restart_serve(ctx, name)
+    expect(ctx, "serve's start adopted the origin's main (main.moved)", lambda: len(events(ctx, "main.moved")) > (marked(ctx, f"{name}-moved") or {"n": 0})["n"], 2)
+
+
+def set_per_batch(ctx: Ctx, name: str, value: float) -> None:
+    """Rehearsal only: what the lead does at the live lab around AP (phase3.md Sec. 6.2): set ``budget.approval.per_batch`` to ``value`` node-hours in ``lab.yaml``, commit it and restart ``serve``.
+
+    ``reload`` refuses a ``budget`` change (``reload_config``: only the agents, ``lab_manager``, ``usage`` and the test settings may change while the lab runs), so the route is a restart (:func:`restart_serve`) with the commit made while ``serve`` is down; ``serve``'s start checks that ``lab.yaml`` is committed.
+    """
+
+    def commit() -> None:
+        settings = raw(ctx.private)
+        settings["budget"]["approval"]["per_batch"] = value
+        if not ctx.dry_run:
+            (ctx.private / "lab.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
+        git(ctx, ctx.private, "add", "lab.yaml")
+        git(ctx, ctx.private, "commit", "-q", "-m", f"per_batch {value:g} node-hours (rehearsal, around AP)")
+
+    restart_serve(ctx, name, commit)
+
+
 def phase2(ctx: Ctx) -> None:
     """Wait for the rows of :func:`acceptance_rows` (:func:`phase2_rows` at ``lab.phase: 2``; stage ``phase3``, the same function, :func:`phase3_rows` at 3) as the records that must exist before a fault could count.
 
@@ -2174,9 +2261,16 @@ def phase2(ctx: Ctx) -> None:
         if ctx.dry_run or not (folder / f"go_{item}").exists():
             expect(ctx, f"go_{item} may be written: " + (f"{items[n - 1]} is done" if n else "both students submitted a trial"), lambda n=n: go_ready(ctx, items, n), MAX_WAIT_MIN[ctx.phase])  # fmt: skip
             if not ctx.dry_run:
+                if ctx.phase >= 3 and not ctx.live and (item == "AP" or (n and items[n - 1] == "AP")):  # the lead's window of AP (:func:`set_per_batch`): lowered before go_AP, restored once the stand-in decided its batch (AP-done)
+                    set_per_batch(ctx, "ap-lower" if item == "AP" else "ap-restore", AP_PER_BATCH if item == "AP" else PER_BATCH)
                 if (text := go_text(ctx, item)) is None:
                     raise StageError(f"go_{item} names its problem: run the stage again with --problem {item}=P-xxx")
                 tell(ctx, ctx.planter, f"go_{item}", text, replace=False)
+    if ctx.phase >= 3 and not ctx.live and "AL" in items:  # the lead's part of AL, rehearsal only (:func:`land_on_main`): the bug once the planter's AL approach is agreed, the fix once its trial at the bug is held
+        expect(ctx, "the planter's AL approach is agreed", lambda: "AL-agreed" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
+        land_on_main(ctx, fix=False)
+        expect(ctx, "the alert is raised and the planter's trial at the bug is held", lambda: events(ctx, "alert.raised") and "AL-held" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
+        land_on_main(ctx, fix=True)
     stop("memory headroom")  # read once, here
     for what, ready in acceptance_rows(ctx, items):
         if ready:
@@ -2289,7 +2383,9 @@ def live_prepare(ctx: Ctx) -> None:
         trials = seeds["CAP-variant"] + max(2 * Settings.model_validate(s).acceptance.seeds, seeds["AP-submit"])
         print("MT: release go_MT first (live-check does it once the planter's earlier items are done), then type the P-main message, so that the planter waits for the planning meeting; the postdoc must invite every student to it, and if none invites the planter within its wait the P3-MT row reports FAIL and the other items go on")  # fmt: skip
         print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: at least 1 node-hour and {trials} trials, the planter's variants, its comparison or AP's batch, whichever is larger; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
-        print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses CAP's): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert; AP: per_batch must lie in the range the pricing message names (above one CAP batch and the comparison's two arms, below the AP batch) and the P-cap pool must hold the batch")  # fmt: skip
+        print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses CAP's): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert; AP: the P-cap pool must hold the batch")  # fmt: skip
+        print(f"AP, lower: once CAP-done is in the planter's journal and before the next live-check (which then writes go_AP) set budget.approval.per_batch to {AP_PER_BATCH:g} in lab.yaml, commit it and restart serve (`reload` refuses a budget change); the pricing check holds the AP batch to that value and every other step to the lab's own")  # fmt: skip
+        print(f"AP, restore: once the stand-in has decided AP's batch (AP-done in the planter's journal) and before the next live-check (which then writes go_DC) set per_batch back to {PER_BATCH:g} the same way")  # fmt: skip
     if gaps:
         raise StageError(f"{len(gaps)} gap(s) above; fix them and run live-prepare again")
     write_durable(ctx.root / "driver" / "baseline.json", json.dumps({**take_baseline(ctx), "planter": planter}) + "\n", 0o600)
@@ -2763,6 +2859,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(
             f"--problem takes {' or '.join(PROBLEM_ITEMS)}=P-xxx, once each, and only for `phase3` and `live-check`"
         )
+    problems = problems or (REHEARSAL_PROBLEMS if args.stage == "phase3" else {})
     if args.force and args.stage != "live-prepare":
         parser.error("--force belongs to `live-prepare`")
     if args.private_scenarios and (args.stage != "prepare" or args.phase < 2):

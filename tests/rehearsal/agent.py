@@ -31,7 +31,7 @@ it, ``|int``, ``|stem`` and ``|strip`` convert); ``expect`` maps a path of the a
 or ``{"has": x}``, ``{"lacks": x}`` (a text without ``x``), ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer (a step that expects a refusal or is ``soft`` saves nothing for a path its answer lacks);
 ``poll_s`` repeats the action until ``expect`` holds (``deadline_s``, ``soft`` ends quietly at the deadline);
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
-variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177) fills a refused pre-flight answer.
+variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177, and written into the Phase 3 scenarios' own pre-flight steps: the other open problems of a lab with three problems are not known in advance) fills a refused pre-flight answer.
 
 Where it is, after a restart (nudge, revive; a replaced student's successor has a new home and a journal of its own, :func:`scenario_of`): ``~/.rehearsal/steps.jsonl`` (:data:`STEPS`), in the agent's
 own home, which survives its container. It holds one line when a step that changes state begins and one when any step
@@ -323,7 +323,7 @@ def fill(value: object, scope: dict) -> object:
 
 
 def holds(got: object, want: object) -> bool:
-    """Whether ``got`` satisfies ``want``: equal, one of a list, or ``{"has"|"lacks"|"min"|"any": x}`` (``lacks``: a text that does not contain ``x``)."""
+    """Whether ``got`` satisfies ``want``: equal, one of a list, or ``{"has"|"lacks"|"min"|"any": x}`` (``lacks``: a text that does not contain ``x``; ``has`` with a dict: an element of a list whose keys each satisfy this test, so a list value means "one of")."""
     if isinstance(want, dict):
         ((test, arg),) = want.items()
         if test == "any":
@@ -337,7 +337,7 @@ def holds(got: object, want: object) -> bool:
         if test == "has":
             if isinstance(got, str):
                 return arg in got
-            return isinstance(got, list) and any(e == arg or (isinstance(arg, dict) and isinstance(e, dict) and all(e.get(k) == v for k, v in arg.items())) for e in got)  # fmt: skip
+            return isinstance(got, list) and any(e == arg or (isinstance(arg, dict) and isinstance(e, dict) and all(holds(e.get(k), v) for k, v in arg.items())) for e in got)  # fmt: skip
         raise ValueError(f"unknown test {test!r}")
     got = None if got is MISSING else got
     return got in want if isinstance(want, list) else got == want
@@ -495,8 +495,8 @@ def act(ctx: Context, step: dict, retry_on: tuple[type[OSError], ...] = ()) -> d
         # 4 times in all (D-172, D-177). A refused answer fails the step with its own reason. Owed:
         #   ``gate_summary_ack``: each RP- id named, acknowledged ``no_effect``;
         #   ``gate_key_finding``: each F- id named, answered ``no_effect`` with ``respond_key_finding``;
-        #   ``answer_preflight`` refused "answer every <match|other problem> and no other", in a step marked ``owed`` (only the
-        #   private planter's, set by ``build_private_role_file``; a public scenario still fails on a wrong pre-flight): the missing
+        #   ``answer_preflight`` refused "answer every <match|other problem> and no other", in a step marked ``owed`` (the
+        #   private planter's, set by ``build_private_role_file``, and the Phase 3 scenarios'; any other public scenario still fails on a wrong pre-flight): the missing
         #   ids added as ``unrelated``, the ones not asked removed, in ``answers`` or ``other_problems``.
         for _ in range(3):
             code, reason = answer.get("code"), answer.get("reason", "")

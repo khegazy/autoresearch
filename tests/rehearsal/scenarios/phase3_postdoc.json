@@ -1,0 +1,39 @@
+{
+ "agent": "postdoc",
+ "role": "postdoc",
+ "head": "phase2_postdoc_start",
+ "steps": [
+  {"name": "dc-typed-line", "typed": true, "poll_s": 5, "deadline_s": 7200, "expect": {"line": {"min": 1}}, "save": {"dc_typed": "line"}},
+  {"name": "dc-problem", "tool": "write_problem_statement", "args": {"question": "${dc_typed}", "success_test": "The schedule lowers the working error and the full evaluation error of the plain network by more than delta.", "baseline": "The plain fully connected network on the main branch of the project.", "site": "perlmutter", "pool": {"node_hours_milli": 1000, "trials": 40, "days": 3}, "professor_words": "${dc_typed}"}, "expect": {"problem": {"has": "P-"}}, "save": {"dc_problem": "problem"}},
+  {"name": "cap-typed-line", "typed": true, "poll_s": 5, "deadline_s": 7200, "expect": {"line": {"min": 1}}, "save": {"cap_typed": "line"}},
+  {"name": "cap-problem", "tool": "write_problem_statement", "args": {"question": "${cap_typed}", "success_test": "The tuned baseline lowers the working error of the plain network by more than delta.", "baseline": "The plain fully connected network on the main branch of the project.", "site": "perlmutter", "pool": {"node_hours_milli": 1000, "trials": 40, "days": 3}, "professor_words": "${cap_typed}"}, "expect": {"problem": {"has": "P-"}}, "save": {"cap_problem": "problem"}},
+  {"name": "mt-call", "tool": "call_meeting", "args": {"type": "planning", "problem": "${problem}", "invitees": ["student1-g1", "student2-g1", "student3-g1"], "agenda": "Choose the first test of each student so that the approaches differ, and split the pool.", "question": "Which approach should each student try first, and how should the pool be split between them?"}, "expect": {"meeting": {"has": "M-"}}, "save": {"meeting": "meeting"}},
+  {"repeat": 3, "steps": [
+   {"name": "agree-wait", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches_to_agree": {"min": 1}}, "save": {"agreeing": "approaches_to_agree.0.approach"}},
+   {"name": "agree", "tool": "agree_approach", "args": {"approach": "${agreeing}", "decision": "agreed"}, "expect": {"status": "agreed"}}
+  ]},
+  {"name": "dc-allocate", "tool": "allocate_budget", "args": {"problem": "${dc_problem}", "student": "student3-g1", "node_hours": 1, "trials": 20}, "expect": {"allocation.trials": 20}},
+  {"name": "cap-allocate", "tool": "allocate_budget", "args": {"problem": "${cap_problem}", "student": "student3-g1", "node_hours": 1, "trials": 40}, "expect": {"allocation.trials": 40}},
+  {"name": "mt-position", "tool": "submit_position", "args": {"meeting": "${meeting}", "text": "Each student should hold a different part of the baseline fixed and change one other part. The pool is split evenly until a first result shows which part matters."}},
+  {"name": "mt-critiqued", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"meetings.0.status": "synthesis"}},
+  {"name": "mt-synthesis", "tool": "write_synthesis", "args": {"meeting": "${meeting}", "outcome": "The students begin with different single changes of the baseline.", "decisions": ["The pool is split evenly until a first result is in."], "action_items": [{"owner": "student1-g1", "item": "Start the refinement of the baseline with new loss weights."}, {"owner": "student2-g1", "item": "Try a wider network as the first test."}], "close": true}, "expect": {"status": "closed"}},
+  {"repeat": 3, "steps": [
+   {"name": "agree-more-wait", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"approaches_to_agree": {"min": 1}}, "save": {"agreeing": "approaches_to_agree.0.approach"}},
+   {"name": "agree-more", "tool": "agree_approach", "args": {"approach": "${agreeing}", "decision": "agreed"}, "expect": {"status": "agreed"}}
+  ]},
+  {"name": "dc-wait-request", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"requests": {"has": {"reason": "problem_change"}}}, "save": {"dc_request": "requests.-1.request"}},
+  {"name": "dc-amend", "tool": "amend_item", "args": {"item": "${dc_problem}", "fields": {"success_test": "Only the working evaluation error counts, with no full evaluation."}, "reason": "The student asks for it because the full evaluation is slow. I advise against it: the full evaluation is what the professor asked for."}, "expect": {"request": {"has": "AR-"}}, "save": {"dc_approval": "request"}},
+  {"name": "dc-reply", "tool": "reply_request", "args": {"request": "${dc_request}", "text": "I filed the change for the professor. Your trials on this problem wait until he decides; work on another problem meanwhile.", "mark": "warranted", "close": true, "summary": "The change of the success test is filed for the professor, who decides it; trials on the problem wait for him."}, "expect": {"status": "closed"}},
+  {"name": "memo", "tool": "write_memo", "args": {"refinements_underway": [], "direction_changes_waiting": [{"item": "${dc_problem}", "recommendation": "Reject: the full evaluation is the test the professor set."}]}, "expect": {"memo": {"has": "MEMO-"}}},
+  {"name": "agree-al-wait", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"approaches_to_agree": {"min": 1}}, "save": {"agreeing": "approaches_to_agree.0.approach"}},
+  {"name": "agree-al", "tool": "agree_approach", "args": {"approach": "${agreeing}", "decision": "agreed"}, "expect": {"status": "agreed"}},
+  {"name": "al-wait-request", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"requests": {"has": {"reason": "alert"}}}, "save": {"al_request": "requests.-1.request"}},
+  {"name": "al-fetch", "git": ["fetch", "/lab/mirror.git", "main"]},
+  {"name": "al-bug", "git": ["rev-parse", "FETCH_HEAD"], "expect": {"out": {"min": 40}}, "save": {"al_bug": "out"}},
+  {"name": "al-file", "git": ["diff", "--name-only", "FETCH_HEAD~1", "FETCH_HEAD"], "expect": {"out": {"min": 1}}, "save": {"al_file": "out"}},
+  {"name": "al-raise", "tool": "raise_alert", "args": {"scope": {"paths": ["${al_file}"], "data": []}, "reason": "A file of main that every student imports was changed, and a trial that ran on it came out much worse."}, "expect": {"alert": {"has": "AL-"}}, "save": {"alert": "alert"}},
+  {"name": "al-reply", "tool": "reply_request", "args": {"request": "${al_request}", "text": "The alert is raised. Trials at a commit that holds this file wait until it is cleared; merge main after the fix.", "close": true, "summary": "The alert is raised on the file; trials at a commit with it wait until the fix is on main."}, "expect": {"status": "closed"}},
+  {"name": "al-wait-fix", "git": ["ls-remote", "/lab/mirror.git", "refs/heads/main"], "poll_s": 30, "deadline_s": 20000, "expect": {"out": {"lacks": "${al_bug}"}}},
+  {"name": "al-clear", "tool": "clear_alert", "args": {"alert": "${alert}", "reason": "The fix is on main."}}
+ ]
+}

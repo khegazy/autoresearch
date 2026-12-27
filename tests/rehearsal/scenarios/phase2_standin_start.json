@@ -1,0 +1,11 @@
+{
+ "head": "the steps of the stand-in that open the first problem: set the lab's rule, then state the problem to the postdoc (Phases 2 and 3)",
+ "steps": [
+  {"name": "02-settings", "console": "/settings", "post": "/settings", "button": "set", "form": {"acceptance.delta": "0.05", "acceptance.alpha": "0.05", "acceptance.seeds": "2", "evaluation.overfit_gap": "1.0", "ranking.keys": "full_rounded", "rule_text": "A challenger is accepted only if it beats the current best by more than delta, with the confidence the rule sets."}, "expect": {"status": 200, "n": 1, "text": {"has": "evaluation.overfit_gap (now 1.0)"}}},
+  {"name": "02-check", "read": "decisions.jsonl", "under": "notebook", "poll_s": 10, "deadline_s": 120, "expect": {"records": {"has": {"kind": "config_reload", "by": "stand_in"}}}},
+  {"name": "03-relay", "relay": "The question is whether a physics-informed network solves the one-dimensional Poisson problem with fast and slow waves well. The success test is that it beats the plain network on the hidden cases by more than delta. The baseline is the plain fully connected network on the main branch.", "expect": {"status": 200, "ok": true}},
+  {"name": "03-wait-problem", "read": "problems/P-001/problem.md", "under": "notebook", "poll_s": 15, "deadline_s": 300, "soft": true, "expect": {"text": {"min": 1}}, "save": {"problem_text": "text"}},
+  {"name": "03-relay-again", "when": {"problem_text": null}, "relay": "The question is whether a physics-informed network solves the one-dimensional Poisson problem with fast and slow waves well. The success test is that it beats the plain network on the hidden cases by more than delta. The baseline is the plain fully connected network on the main branch.", "expect": {"status": 200, "ok": true}},
+  {"name": "03-wait-problem-again", "read": "problems/P-001/problem.md", "under": "notebook", "poll_s": 15, "deadline_s": 900, "expect": {"text": {"min": 1}}}
+ ]
+}
