@@ -9,7 +9,8 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from autoresearch.meetings import Meetings
+from autoresearch import flow_tools
+from autoresearch.meetings import Meetings, RequestProfessorMeeting
 from autoresearch.records import (
     Meeting,
     Report,
@@ -168,8 +169,22 @@ def test_at_most_max_open_requests_are_open_and_a_close_frees_one(mt):  # noqa: 
         mt.p.call(POSTDOC, "ask_professor", text="Which first?")["code"]
         == "too_many_open"
     )  # the question counts with the meetings
-    assert mt.tool(POSTDOC, "write_synthesis", meeting="M-0002", outcome="The loss stays.", decisions=["Keep it."], action_items=[{"owner": "student1-g1", "item": "write it up"}], close=True)["status"] == "closed"  # fmt: skip
+    refused(
+        mt.tool(
+            POSTDOC,
+            "write_synthesis",
+            meeting="M-0002",
+            outcome="We decided alone.",
+            close=True,
+        ),
+        "invalid",
+    )  # the postdoc cannot close it to free the slot and ask again
+    assert len(mt.events("meeting.professor_requested")) == 3
+    mt.meetings.record_decision(
+        "professor", "M-0002", "Keep it."
+    )  # the professor's answer frees the slot
     assert request(mt)["meeting"] == "M-0004"
+    assert mt.tool(POSTDOC, "write_synthesis", meeting="M-0002", outcome="The loss stays.", decisions=["Keep it."], action_items=[{"owner": "student1-g1", "item": "write it up"}], close=True)["status"] == "closed"  # fmt: skip
 
 
 def test_minutes_close_a_meeting_with_the_professor_once_and_it_takes_no_positions(mt):  # noqa: F811
@@ -183,6 +198,11 @@ def test_minutes_close_a_meeting_with_the_professor_once_and_it_takes_no_positio
     )
     mt.meetings.step()
     assert record(mt)[0].status == "packet"  # ``step`` leaves it alone
+    refused(
+        mt.tool(POSTDOC, "write_synthesis", meeting="M-0001", outcome="o", close=True),
+        "invalid",
+    )  # before the decision
+    mt.meetings.record_decision("professor", "M-0001", "Keep it.")
     got = mt.tool(
         POSTDOC,
         "write_synthesis",
@@ -462,3 +482,118 @@ def test_every_form_text_box_is_guarded():
     assert (
         "text" in TEXT_FIELDS
     )  # the meeting form's box: the owner's hidden-number guard covers it
+
+
+# ----------------------------------------------------------------------------------- review probes
+
+
+def test_retry_after_a_crash_before_the_mark_files_one_meeting(verdict, monkeypatch):
+    """A crash between the request and the mark: the retry reuses the request (``Meeting.about``): one meeting, one ping."""
+    real, calls = flow_tools.append_decision, []
+
+    def crash_once(*args, **kw):
+        if not calls and kw.get("kind") == "mark":
+            calls.append(1)
+            raise OSError("disk full")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(flow_tools, "append_decision", crash_once)
+    with pytest.raises((AssertionError, OSError)):
+        verdict.verdict(affects_others=["it changes A-001"])
+    got = verdict.verdict(affects_others=["it changes A-001"])
+    assert got["ok"], got
+    assert (
+        len(list_records(verdict.p.notebook, Meeting)) == 1
+        and record(verdict)[0].about == "RP-001"
+    )
+    assert len(verdict.events("meeting.professor_requested")) == 1
+
+
+def test_a_retry_pings_again_only_if_the_ping_was_lost(verdict):
+    report = find_record(verdict.p.notebook, Report, "RP-001")[0]
+    first = verdict.meetings.request_for_result(POSTDOC, report, ["it changes A-001"])
+    verdict.sub.events.path.write_text("")  # the ping of the first call is lost
+    again = verdict.meetings.request_for_result(POSTDOC, report, ["it changes A-001"])
+    assert (
+        again["meeting"] == first["meeting"]
+        and len(verdict.events("meeting.professor_requested")) == 1
+    )
+    assert (
+        len(verdict.events("meeting.professor_requested")) == 1
+        and len(list_records(verdict.p.notebook, Meeting)) == 1
+    )
+
+
+def test_many_students_and_long_texts_stay_inside_the_requests_limits(verdict):
+    """``Report.acks`` may hold up to eight students; a report may name many trials."""
+    report, _ = find_record(verdict.p.notebook, Report, "RP-001")
+    acks = {f"student{n}-g1": "affects_me" for n in range(2, 9)}
+    verdict.p.flow.rewrite(
+        report.model_copy(update={"acks": acks, "trial_ids": report.trial_ids * 400})
+    )
+    got = verdict.verdict(affects_others=["x" * 290] * 5)
+    assert got["ok"], got
+    text = record(verdict)[1]
+    assert (
+        text.count("as quoted by the postdoc") == 5
+        and "And two more answered the same." in text
+    )
+    assert "[cut by the lab: it was too long]" in text
+
+
+def test_a_report_of_a_replaced_student_can_still_be_brought_to_the_professor(verdict):
+    verdict.p.flow.students = lambda: []
+    got = verdict.verdict(affects_others=["it changes A-001"])
+    assert got["ok"], got
+    assert record(verdict)[0].invitees == ["postdoc"]
+
+
+def test_an_infinite_or_not_a_number_cost_is_refused(mt):  # noqa: F811
+    for bad in (float("inf"), float("nan")):
+        assert (
+            request(mt, options=[{"option": "Run it all.", "node_hours": bad}])["ok"]
+            is False
+        )
+    assert (
+        request(mt, options=[{"option": "Run it all.", "days": float("inf")}])["ok"]
+        is False
+    )
+
+
+def test_figures_are_deferred_and_the_request_refuses_them(mt):  # noqa: F811
+    """The Plan draws figures later (spec Sec. 10, item 10, Phase 3 plan Sec. 3): the tool has no ``figures`` field and says so."""
+    assert "figures" not in RequestProfessorMeeting.model_fields
+    got = request(mt, figures=[{"trials": ["T-000001"], "measure": "rel_l2"}])
+    assert got["ok"] is False and "figures" in got["reason"]
+    assert list_records(mt.p.notebook, Meeting) == []
+
+
+def test_a_second_decision_is_refused(tmp_path):
+    rig = page_rig(tmp_path)
+    assert (
+        rig.act(
+            "/meeting", meeting="M-0001", text="Keep it.", button="decide"
+        ).status_code
+        == 200
+    )
+    posts = len(rig.lab.posts)
+    assert (
+        rig.act(
+            "/meeting", meeting="M-0001", text="Drop it.", button="decide"
+        ).status_code
+        == 409
+    )
+    assert len(rig.lab.posts) == posts  # a refused decision posts nothing
+    assert 'value="decide"' not in rig.get("/meetings/M-0001").text
+    _, body = find_record(rig.lab.notebook, Meeting, "M-0001")
+    assert len(HEADING.findall(body)) == 1
+
+
+def test_a_decision_on_a_closed_meeting_is_refused(tmp_path):
+    rig = page_rig(tmp_path, status="closed")
+    assert (
+        rig.act(
+            "/meeting", meeting="M-0001", text="Keep it.", button="decide"
+        ).status_code
+        == 409
+    )

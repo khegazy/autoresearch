@@ -128,8 +128,10 @@ class Option(Strict):
     """One option put to the professor, with what it costs (numbers typed here, never in the prose, which may hold none: ``FlowTools.typed_digits``)."""
 
     option: Text
-    node_hours: float | None = Field(None, ge=0, description="What it costs in node-hours, if anything.")  # fmt: skip
-    days: float | None = Field(None, ge=0, description="How long it takes, in days.")
+    node_hours: float | None = Field(None, ge=0, allow_inf_nan=False, description="What it costs in node-hours, if anything.")  # fmt: skip
+    days: float | None = Field(
+        None, ge=0, allow_inf_nan=False, description="How long it takes, in days."
+    )
 
 
 class Disagreement(Strict):
@@ -355,13 +357,15 @@ class Meetings:
     # ------------------------------------------------------------------ the professor's meeting
 
     def request_professor_meeting(
-        self, agent: Agent, a: RequestProfessorMeeting
+        self, agent: Agent, a: RequestProfessorMeeting, about: str | None = None
     ) -> dict[str, Any]:
         """Write the request for a live meeting with the professor and ping the professor with its path (spec Sec. 5.2; Plan L520-529).
 
         The file is ``meetings/<date>_<M-id>_<slug>.md``: the six sections, each a quoted block under a heading the lab writes. Every score is a placeholder that the lab
         fills in (:meth:`FlowTools.fill`); a typed number in the prose, or a placeholder that fills with nothing, is refused. A thread with the invitees (students
         only, the postdoc always) is opened for the students' answers. In this order, so that a crash repeats what is left: the thread, the record, the ping.
+        ``about`` (a report id; only :meth:`request_for_result` sets it) makes the call idempotent: the meeting already filed for that report is reused, and pinged if its ping was lost.
+        The tool takes no ``figures``: they are deferred (the Plan's figures are drawn later; spec Sec. 10, item 10).
 
         Raises
         ------
@@ -370,7 +374,12 @@ class Meetings:
             ``invalid`` for an invitee who is no student or a typed number; ``unresolved_placeholder``; what the thread's first message raises (``too_long``).
         """
         sub, flow, me = self.sub, self.flow, agent.lab_id
-        if (open_now := flow.open_asks(me)) >= sub.lab.communication.max_open_requests:
+        old = next((m for m in list_records(sub.notebook, Meeting) if about and m.about == about), None)  # fmt: skip
+        if (
+            old is None
+            and (open_now := flow.open_asks(me))
+            >= sub.lab.communication.max_open_requests
+        ):
             raise Refusal("too_many_open", f"{open_now} of your questions, approval requests and meeting requests are still open")  # fmt: skip
         if a.problem:
             sub.find(Problem, a.problem)
@@ -394,18 +403,24 @@ class Meetings:
         sections = {h: flow.fill(text) for h, text in sections.items()}
         if left := PLACEHOLDER.search("\n".join(sections.values())):
             raise Refusal("unresolved_placeholder", f"{left[0]} names no scored trial or released candidate the lab can fill in")  # fmt: skip
-        number = next_id(sub.notebook, Meeting)
-        first = self.said(me, f"Meeting {number} with the professor, requested", a.ask)
-        flow.messenger.check(
-            agent, {"text": first}
-        )  # the caller's own identity: the rules of the text's writer, not the lab's
-        thread = flow.open_thread(
-            self.lab, f"meeting {number}", first, ["postdoc", *a.invitees]
-        )
-        record = flow.make(Meeting, id=number, originator=me, created_at=self.now(), type=a.type, problem=a.problem, invitees=sorted({"postdoc", *a.invitees}), convener=me, thread_id=str(thread), professor="requested", status="packet")  # fmt: skip
-        path = write_record(sub.notebook, record, "\n".join(show(text, "notebook", heading=h) for h, text in sections.items()), slug=slug(" ".join(a.ask.split()[:6])))  # fmt: skip
+        if old is None:
+            number = next_id(sub.notebook, Meeting)
+            first = self.said(
+                me, f"Meeting {number} with the professor, requested", a.ask
+            )
+            flow.messenger.check(
+                agent, {"text": first}
+            )  # the caller's own identity: the rules of the text's writer, not the lab's
+            thread = flow.open_thread(
+                self.lab, f"meeting {number}", first, ["postdoc", *a.invitees]
+            )
+            record = flow.make(Meeting, id=number, originator=me, created_at=self.now(), type=a.type, problem=a.problem, invitees=sorted({"postdoc", *a.invitees}), convener=me, thread_id=str(thread), professor="requested", status="packet", about=about)  # fmt: skip
+            path = write_record(sub.notebook, record, "\n".join(show(text, "notebook", heading=h) for h, text in sections.items()), slug=slug(" ".join(a.ask.split()[:6])))  # fmt: skip
+        else:
+            number, thread, [path] = old.id, old.thread_id, glob_records(sub.notebook, Meeting, old.id)  # fmt: skip
         where = path.relative_to(sub.notebook)
-        emit(sub.events, "meeting.professor_requested", number, f"the postdoc asks you to a live meeting, {number}: read the request in notebook/{where} or on the console at /meetings/{number}", links=(str(where),))  # fmt: skip
+        if old is None or not any(e["event"] == "meeting.professor_requested" and e["subject"] == number for e in read_jsonl(sub.events.path)):  # fmt: skip
+            emit(sub.events, "meeting.professor_requested", number, f"the postdoc asks you to a live meeting, {number}: read the request in notebook/{where} or on the console at /meetings/{number}", links=(str(where),))  # fmt: skip
         return {
             "meeting": number,
             "path": f"/lab/notebook/{where}",
@@ -415,19 +430,40 @@ class Meetings:
     def request_for_result(
         self, agent: Agent, report: Report, reasons: list[str]
     ) -> dict[str, Any]:
-        """File the request that :meth:`FlowTools.record_verdict` makes for an accepted ``report`` that affects others (Plan L516): the lab writes the six sections."""
+        """File the request that :meth:`FlowTools.record_verdict` makes for an accepted ``report`` that affects others (Plan L516): the lab writes the six sections.
+
+        Whatever the report holds, the request stays inside its own limits: at most 5 students who answered "affects me" are listed, with "and N more"; a text over
+        :data:`POSITION_CHARS` is cut, with a note that the lab cut it. An author who is no longer a student (replaced) is not invited. A retry for the same report
+        reuses the meeting already filed (``Meeting.about``).
+        """
+
+        def fit(text: str) -> str:
+            note = " [cut by the lab: it was too long]"
+            return (
+                text
+                if len(text) <= POSITION_CHARS
+                else text[: POSITION_CHARS - len(note)].rsplit(" ", 1)[0] + note
+            )  # at a space: an id cut in two would leave digits
+
+        affected = [who for who, value in report.acks.items() if value == "affects_me"]
+        more = (
+            f" And {('one', 'two', 'three')[len(affected) - 6] if len(affected) < 9 else 'several'} more answered the same."
+            if len(affected) > 5
+            else ""
+        )  # a count in words: the request holds no typed number
         return self.request_professor_meeting(
             agent,
             RequestProfessorMeeting(
-                type="result_review", problem=report.problem, invitees=[report.originator],
+                type="result_review", problem=report.problem, invitees=[report.originator] if report.originator in self.flow.students() else [],
                 ask=f"Decide whether {report.id} stands, as the postdoc finds that it affects other work.",
-                why_now=f"The postdoc accepted {report.id} ({report.stage}) and judges that it affects others: {'; '.join(reasons)}.",
+                why_now=fit(f"The postdoc accepted {report.id} ({report.stage}) and judges that it affects others: {'; '.join(reasons)}."),
                 options=[Option(option="Leave the mark accepted by the postdoc, and the affected work adapts."), Option(option="Reject the result or send it back, with the buttons of the console's Needs you page; the work built on it is tagged.")],
                 recommendation="Leave the mark: the lab's checks, the code review and the audit of the report are done.",
-                supporting=f"Report {report.id} on {report.problem}; trials: {', '.join(report.trial_ids) or 'none'}; candidates: {', '.join(report.candidates) or 'none'}. Its tables hold the scores.",
-                disagreement=[Disagreement(agent=who, position="Answered that the result affects my work.") for who, value in report.acks.items() if value == "affects_me"],
+                supporting=fit(f"Report {report.id} on {report.problem}; its tables hold the scores.{more} Candidates: {', '.join(report.candidates) or 'none'}. Trials: {', '.join(report.trial_ids) or 'none'}."),
+                disagreement=[Disagreement(agent=who, position="Answered that the result affects my work.") for who in affected[:5]],
                 if_no_answer="Work goes on, and the result keeps the mark accepted by the postdoc until the meeting.",
             ),
+            about=report.id,
         )  # fmt: skip
 
     def record_decision(self, who: str, number: str, text: str) -> None:
@@ -438,11 +474,11 @@ class Meetings:
         Raises
         ------
         Refusal
-            ``invalid`` for a meeting that is not one with the professor.
+            ``invalid`` for a meeting that is not one with the professor, that is closed, or that has its decision already (one decision, once).
         """
         meeting, body = self.sub.find(Meeting, number)
-        if meeting.professor == "none":
-            raise Refusal("invalid", f"{number} is not a meeting with the professor")
+        if meeting.professor != "requested" or meeting.status == "closed":
+            raise Refusal("invalid", f"{number} is not waiting for the professor's decision (a meeting with the professor takes one, and not once closed)")  # fmt: skip
         quoted = show(
             f"Written by {who} at {self.now()}.\n{text}",
             "notebook",
@@ -547,7 +583,7 @@ class Meetings:
 
         In this order, so that a crash repeats what is left (a repeated call can write the board entries twice): the board, the thread's message, the sealed
         file of a next round, the record. A closed meeting copies the board once into ``Meeting.board`` (spec Sec. 10, item 9). For a meeting with the professor
-        (:meth:`request_professor_meeting`) this writes the minutes, in place of a synthesis, once, with ``close`` true. ``questions_for_professor`` go
+        (:meth:`request_professor_meeting`) this writes the minutes, in place of a synthesis, once, with ``close`` true, and only after the professor's decision (``professor: attending``), so a request cannot be closed to free its slot and ask again. ``questions_for_professor`` go
         into the record only; the postdoc asks them with ``ask_professor``.
 
         Raises
@@ -571,6 +607,8 @@ class Meetings:
                 "invalid",
                 "a meeting with the professor has one round: write its minutes with close true",
             )
+        if live and meeting.professor != "attending":
+            raise Refusal("invalid", f"the professor has not decided at {meeting.id} yet: the minutes follow the decision")  # fmt: skip
         what = "Minutes" if live else f"Synthesis, round {meeting.round}"
         if not a.close and meeting.round >= sub.lab.rounds.meeting_max:
             raise Refusal("round_cap", f"round {meeting.round} is the last of {sub.lab.rounds.meeting_max} (rounds.meeting_max): write the synthesis with close true")  # fmt: skip

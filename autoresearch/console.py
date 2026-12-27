@@ -1703,7 +1703,7 @@ class Console:
             out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(m.get("text", ""))}</pre></div>')  # fmt: skip
         if isinstance(r, Meeting) and form is not None:
             box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
-            out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file.</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor != 'none' else ('comment',))}")  # fmt: skip
+            out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file.</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
         return "".join(out)
 
     def timeline(self, query: dict[str, str], reads: dict[str, Any]) -> str:
@@ -2014,14 +2014,12 @@ class Console:
             meeting, _ = sub.find(Meeting, need("meeting"))
             if button not in ("comment", "decide") or meeting.thread_id is None:
                 raise Refused(400, "comment or decide, on a meeting that has a thread")
-            if button == "decide" and meeting.professor == "none":
-                raise Refused(
-                    409,
-                    f"{meeting.id} is not a meeting with the professor: there is nothing to decide",
-                )
+            if button == "decide":  # first, so that a refused decision posts nothing
+                try:
+                    self.flow.meetings.record_decision(who, meeting.id, need("text"))  # type: ignore[union-attr]
+                except Refusal as refusal:
+                    raise Refused(409, refusal.reason) from None
             self.post(need("text"), int(meeting.thread_id))
-            if button == "decide":
-                self.flow.meetings.record_decision(who, meeting.id, need("text"))  # type: ignore[union-attr]
             emit(sub.events, "meeting.professor_replied", meeting.id, f"{who} {'decided at' if button == 'decide' else 'wrote in'} meeting {meeting.id}: read its thread", data={"agent": meeting.invitees})  # fmt: skip
             return f"{meeting.id}: {'decision recorded' if button == 'decide' else 'comment posted'}"
         if path == "/agent":

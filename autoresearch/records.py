@@ -708,6 +708,9 @@ class Meeting(Record):
     )
     outcome: str | None = own("L", None)
     board: list[dict[str, Any]] = own("L", [])
+    about: ident("RP") | None = own(
+        "L", None
+    )  # the report whose acceptance asked the professor to this meeting (``record_verdict``, ``affects_others``): a retry reuses the request
 
 
 class Dissent(Strict):
