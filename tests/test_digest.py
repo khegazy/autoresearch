@@ -674,3 +674,26 @@ def test_the_checks_group_holds_no_agent_written_text_and_no_hidden_event():
         checks(), events=[e for e in checks().events if e.seq < 55]
     )  # the two hidden events removed
     assert build_digest(plain)[0] == digest  # they changed nothing
+
+
+def test_a_pre_d196_citation_event_with_a_string_agent_counts_its_author_not_a_letter():
+    # Before D-196 (commit 197c451, 25 Dec) Library.flag_citations emitted one event per reader with ``data.agent`` a string;
+    # journals of labs run at Phase 2 between 22 and 25 Dec hold such events.
+    s = state(phase=2)
+    s = replace(
+        s,
+        events=[*s.events, event(60, "citation.flagged", COMMIT, agent="student1-g1")],
+    )
+    assert build_digest(s)[0].facts["checks"]["citations_flagged"] == {"student1-g1": 1}
+
+
+def test_a_voided_review_is_not_listed_as_a_catch():
+    # ``void-review`` (D-180): the owner's word that the review failed through a fault of the lab; it counts for nothing.
+    s = state(phase=2)
+    voided = rec(
+        "review",
+        "RV-001",
+        voided={"by": "owner", "reason": "lab fault", "at": "2026-12-13T13:00:00Z"},
+    )
+    s = replace(s, records=[*s.records, voided])
+    assert "RV-001" not in build_digest(s)[0].facts["checks"]["reviews"]

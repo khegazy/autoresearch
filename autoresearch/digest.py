@@ -19,7 +19,7 @@ rendering. The five fact groups are those of Section 8:
 
 From ``lab.phase`` 2 a sixth group, ``board``, lists the period's new idea notes and intents by id and author (spec Section 8, phase2 Sec. 2.11),
 a seventh, ``findings``, counts key findings (new, held back, with open questions, retracted) by id, never a claim (package E, D-138),
-and an eighth, ``checks``, lists the period's catches by id: reviews that failed or did not finish (with their number of findings), audits that
+and an eighth, ``checks``, lists the period's catches by id: reviews that failed or did not finish and are not voided (with their number of findings), audits that
 did not pass (with the target, the verdict, the cells that did not match and the comparisons with unequal compute), reports that failed the lab's
 config check (with the codes of the failures), and the ``citation.flagged`` events per author (D-222). Each is a fact of the lab's own records or of a
 non-hidden event; no finding's text, key or detail is read.
@@ -308,10 +308,10 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
         }  # fmt: skip
         # the catches (D-222), by id: a review's findings and an audit's cells are counted, their text is never read; a failed config check gives its codes, not its keys or details
         facts["checks"] = {
-            "reviews": {r.id: {"verdict": r.verdict, "findings": len(r.findings)} for r in records if isinstance(r, Review) and in_period(r.created_at) and r.verdict != "pass"},
+            "reviews": {r.id: {"verdict": r.verdict, "findings": len(r.findings)} for r in records if isinstance(r, Review) and in_period(r.created_at) and r.verdict != "pass" and r.voided is None},
             "audits": {r.id: {"target": r.target, "verdict": r.verdict, "cells_not_matching": sum(not c.match for c in r.rederived), "comparisons_unequal": sum(not c.equal for c in r.compute_compared)} for r in records if isinstance(r, Audit) and in_period(r.created_at) and r.verdict != "pass"},
             "reports": {r.id: sorted({f.check for f in r.check_findings}) for r in records if isinstance(r, Report) and in_period(r.created_at) and r.checks == "failed"},
-            "citations_flagged": dict(sorted(Counter((e.data.get("agent") or ["unknown"])[0] for e in events if e.event == "citation.flagged" and in_period(e.at)).items())),  # by author: ``data.agent`` lists the author first, then the postdoc
+            "citations_flagged": dict(sorted(Counter(who if isinstance(who := e.data.get("agent") or "unknown", str) else who[0] for e in events if e.event == "citation.flagged" and in_period(e.at)).items())),  # by author: ``data.agent`` lists the author first, then the postdoc
         }  # fmt: skip
     digest = Digest(
         id=f"D-{s.day}", originator="lab_manager", created_at=s.until,
