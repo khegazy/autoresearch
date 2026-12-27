@@ -73,6 +73,7 @@ from autoresearch.records import (
     IdeaNote,
     Intent,
     Investigation,
+    Memo,
     Objection,
     PreflightAnswer,
     Problem,
@@ -147,9 +148,9 @@ PROFESSORS = {
 REQUEST_FIELDS = {
     "blocked": ("attempts", "searched"), "problem_change": ("change", "evidence"), "more_budget": ("used", "would_buy"),
     "early_kill": ("trials",), "early_success": ("trials",), "overlap": ("own_position", "other_position"),
-    "alert": ("wrong", "affects"),
+    "alert": ("wrong", "affects"), "refinement": ("candidate", "proposal", "why"),
 }  # fmt: skip
-JUDGED = frozenset(REQUEST_FIELDS) - {"alert"}
+JUDGED = frozenset(REQUEST_FIELDS) - {"alert", "refinement"}
 CLOSED_BY_REPLACE = "agent replaced"  # the reason a replaced student's open requests are closed with (Q-FLOW-2)
 # A name that may hold digits: one run of digits, directly after a letter, in a word that starts with a letter (``typed_digits``, D-127).
 NAME = re.compile(
@@ -205,6 +206,17 @@ class WriteHandoff(tool_input(Handoff, "A")):  # type: ignore[misc]
     approach: ident("A")
 
 
+class WriteMemo(tool_input(Memo, "A")):  # type: ignore[misc]
+    """The A fields of a refinement memo; the lab adds the period, the node-hours each refinement spent and the approval each waiting change waits on."""
+
+
+class SkipRefinement(Strict):
+    """The postdoc's decision that an accepted candidate needs no refinement (spec Sec. 5.3, gate 8a; D-051)."""
+
+    candidate: str = Field(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")
+    reason: str
+
+
 class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
     """The A fields of a request and the message to the postdoc."""
 
@@ -225,7 +237,8 @@ class ReplyRequest(Strict):
     mark: Literal["warranted", "unwarranted"] | None = None
     close: bool = False
     hold: bool | None = Field(None, description="Postdoc only: true makes the student wait on you (give in summary what it waits for); it stays held through your replies until one gives false.")  # fmt: skip
-    extend_reason: str | None = None
+    extend_reason: str | None = Field(None, description="Postdoc only, from phase 3, in the reply that ends a request's last round: why the request deserves `per_request` more rounds. It is filed as an approval request, because each extension needs the owner's assent (C-45).")  # fmt: skip
+    restore_allowance: bool = Field(False, description="Postdoc only, from phase 3: give the student back the unit of its allowance of unwarranted requests that this request used.")  # fmt: skip
     summary: str | None = None
     dissent: bool = Field(False, description="On a fault request: store `text` (at most 600 characters, no typed digit) as your dissent, which the owner reads beside the investigation and the postdoc's case. The postdoc, or a student of the request's problem.")  # fmt: skip
 
@@ -764,6 +777,8 @@ class FlowTools:
             Tool("answer_preflight", s, 2, AnswerPreflight, self.answer_preflight),
             Tool("preflight", s | p, 2, Preflight, self.preflight),
             Tool("acknowledge_summary", s, 2, AcknowledgeSummary, self.acknowledge_summary),
+            Tool("write_memo", p, 3, WriteMemo, self.write_memo),
+            Tool("skip_refinement", p, 3, SkipRefinement, self.skip_refinement),
             Tool("comment_idea_note", s | p, 2, CommentIdeaNote, self.comment_idea_note),
             Tool("similar_idea_notes", s | p, 2, SimilarIdeaNotes, self.similar_idea_notes),
             Tool("post_finding", s | p, 2, PostFinding, self.post_finding),
@@ -1149,7 +1164,7 @@ class FlowTools:
         for p in list_records(sub.notebook, Problem):
             if p.id != problem.id:
                 best = next((r for r in self.trials.ranked(p.id) if r["status"] == "accepted"), None)  # as ``LabView.problem_view``: only what an agent may see  # fmt: skip
-                blocked = [r.id for r in list_records(sub.notebook, Request) if r.problem == p.id and r.reason == "blocked" and r.status in ("open", "held")]  # fmt: skip
+                blocked = [r.id for r in list_records(sub.notebook, Request) if r.problem == p.id and r.reason == "blocked" and r.status in ("open", "held", "over_allowance")]  # fmt: skip
                 other.append({"problem": p.id, "question": show(p.question, "text"), "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]}, "blocked": blocked, "active": self.active_work(board, p.id, me)})  # fmt: skip
         return {"intent": record.id, "matches": matches, "active": self.active_work(board, problem.id, me), "other_problems": other}  # fmt: skip
 
@@ -1317,11 +1332,15 @@ class FlowTools:
         links: list[str],
         text: str,
         body: str = "",
+        status: str = "open",
     ) -> Request:
         """Write a ``request`` to the postdoc and its thread, with ``text`` posted as the caller; return the record.
 
         Also emits the journal event ``request.opened`` addressed to the postdoc, whose summary names only the reason and the
         requester (it is what wakes an idle postdoc, D-078). Every approach note, report and ``request_postdoc`` comes through here.
+
+        ``status`` is ``over_allowance`` for a judged request at zero allowance (:meth:`request_postdoc`, D-225); the event is then journaled with
+        no address (it still counts as the request's first round), so the postdoc is not woken and sees the request in ``lab_state`` at its next turn.
 
         Raises
         ------
@@ -1346,6 +1365,7 @@ class FlowTools:
         record = self.make(
             Request, id=number, originator=agent.lab_id, created_at=utc_now(), reason=reason, problem=problem, fields=fields,
             links=links, student=agent.lab_id, judged=reason in JUDGED, round_cap=0, thread_id=str(thread),
+            status=status,
         )  # fmt: skip
         write_record(
             self.sub.notebook,
@@ -1354,7 +1374,7 @@ class FlowTools:
         )
         self._threads = None if self._threads is None else self._threads | {thread}
         # The postdoc's wake-up: a message in a thread is no journal event, so an idle postdoc would never hear of it (D-078).
-        emit(self.sub.events, "request.opened", record.id, f"{reason} request from {agent.lab_id}", data={"agent": "postdoc", "reason": reason})  # fmt: skip
+        emit(self.sub.events, "request.opened", record.id, f"{reason} request from {agent.lab_id}", data={**({} if status == "over_allowance" else {"agent": "postdoc"}), "reason": reason})  # fmt: skip
         return record
 
     def rewrite(
@@ -1382,6 +1402,7 @@ class FlowTools:
         | Audit
         | Review
         | Investigation
+        | Memo
     ](cls: type[R], **fields: object) -> R:
         """Build a record, or refuse with ``invalid`` and the first thing wrong (the checks of the record's own model, such as the five lines of a summary)."""
         try:
@@ -1447,6 +1468,35 @@ class FlowTools:
 
     # ------------------------------------------------------------------------ approaches
 
+    def refinement_open(
+        self,
+        candidate: str,
+        problem: str | None = None,
+        ignore: Iterable[Approach] = (),
+    ) -> Candidate:
+        """Return the accepted candidate ``candidate`` if it may still be refined, else refuse with ``invalid`` (spec Sec. 5.3, gate 8a; D-228).
+
+        The candidate must be an accepted one (a refinement's own candidate, ``C-<P>-R<k>``, is not), of ``problem`` if given, with no
+        ``refinement_skip`` decision and no live approach that already refines it (``ignore`` lists approaches about to be replaced).
+        """
+        found = next(
+            (c for c in self.trials.released_candidates() if c.id == candidate), None
+        )
+        if (
+            found is None
+            or found.kind != "candidate"
+            or found.verdict != "accepted"
+            or problem not in (None, found.problem)
+        ):
+            raise Refusal("invalid", f"{candidate} is not an accepted candidate{f' of {problem}' if problem else ''}, so it has no refinement")  # fmt: skip
+        if any(d.kind == "refinement_skip" and d.target == candidate for d in read_decisions(self.sub.decisions.path)):  # fmt: skip
+            raise Refusal(
+                "invalid", f"the postdoc decided that {candidate} needs no refinement"
+            )
+        if mine := next((o.id for o in list_records(self.sub.notebook, Approach) if o.refines == candidate and o.status != "abandoned" and o not in ignore), None):  # fmt: skip
+            raise Refusal("invalid", f"{candidate} has a refinement already: {mine}")
+        return found
+
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
         """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters.
 
@@ -1484,12 +1534,39 @@ class FlowTools:
                 raise Refusal("gate_preflight", f"{intent.id} opened {used[0]} already: an intent and its pre-flight come before each approach, so post a new intent")  # fmt: skip
         replaced = [old for old in approaches if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
         if (
-            a.refines is not None
+            a.refines == "baseline"
         ):  # the baseline's start refinement (spec Sec. 5.5.4, item 1): from phase 2, one per problem, before its first accepted candidate
             if sub.lab.lab.phase < 2:
                 raise Refusal("invalid", "refines belongs to phase 2")
             if any(c.problem == problem.id and c.verdict == "accepted" for c in self.trials.released_candidates()) or any(o.problem == problem.id and o.refines and o.status != "abandoned" and o not in replaced for o in approaches):  # fmt: skip
                 raise Refusal("invalid", f"{problem.id} has an accepted candidate or an approach that refines its baseline already")  # fmt: skip
+        elif (
+            a.refines is not None or a.ablates is not None
+        ):  # from phase 3: a refinement of an accepted candidate (D-228) or an ablation (spec Sec. 5.3, gate 8a)
+            if sub.lab.lab.phase < 3:
+                raise Refusal(
+                    "invalid",
+                    "refines naming a candidate, and ablates, belong to phase 3",
+                )
+            if a.refines is not None and a.ablates is not None:
+                raise Refusal(
+                    "invalid",
+                    "an approach refines a candidate or ablates an approach, not both",
+                )
+            if a.refines is not None:
+                self.refinement_open(a.refines, problem.id, ignore=replaced)
+            else:
+                target, _ = sub.find(Approach, a.ablates)
+                if target.problem != problem.id or not any(c.approach == target.id and c.verdict == "accepted" for c in self.trials.released_candidates()):  # fmt: skip
+                    raise Refusal("invalid", f"{target.id} is not an accepted approach of {problem.id}, so it has nothing to ablate")  # fmt: skip
+                if live := next((o.id for o in approaches if o.ablates == target.id and o.status != "abandoned" and o not in replaced), None):  # one ablation per approach, as one refinement per candidate: the round cap is per ablated approach  # fmt: skip
+                    raise Refusal(
+                        "invalid", f"{target.id} has an ablation already: {live}"
+                    )
+                if (
+                    target.student == agent.lab_id
+                ):  # Plan L301: a fresh agent runs the ablation
+                    raise Refusal("invalid", f"you developed {target.id}, so another student runs its ablation")  # fmt: skip
         number = next_id(sub.notebook, Approach)
         fields = {
             n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
@@ -1656,7 +1733,14 @@ class FlowTools:
     # --------------------------------------------------------------------------- requests
 
     def request_postdoc(self, agent: Agent, a: RequestPostdoc) -> dict[str, Any]:
-        """Ask the postdoc for one of the reasons a student may give; the fields each needs are checked (Plan L410-420)."""
+        """Ask the postdoc for one of the reasons a student may give; the fields each needs are checked (Plan L410-420).
+
+        From phase 3 the form (``text`` and the words of ``fields``) is at most ``communication.request_max_words`` (``too_long``), and a
+        judged request filed at zero allowance is not refused but stored ``over_allowance`` (Plan L429, D-225). The allowance of a student on a
+        problem is ``allowances.unwarranted_requests`` less its requests there that the postdoc marked ``unwarranted`` and did not restore (each request
+        counts once, whatever the order of mark and restore); ``allowance_left`` is what is left before this request. The problem must be one the student
+        works on (:meth:`~autoresearch.lab_view.LabView.problems_of`) from phase 3, or the allowance of the problem it works on would be escaped by naming another.
+        """
         if a.reason not in REQUEST_FIELDS:
             raise Refusal("invalid", f"the reason {a.reason!r} is not one a student gives here (write_approach_note and submit_report ask for the approach and the verdict)")  # fmt: skip
         wanted = REQUEST_FIELDS[a.reason]
@@ -1690,10 +1774,35 @@ class FlowTools:
                 "invalid",
                 f"every field of {a.reason} ({', '.join(wanted)}) is a non-empty sentence",
             )
-        record = self.open_request(
-            agent, a.reason, a.problem, a.fields, a.links, a.text
-        )
-        return {"request": record.id, "status": record.status, "allowance_left": None}
+        elif (
+            a.reason == "refinement"
+        ):  # the student's refine-or-skip proposal for an accepted candidate (D-051); the postdoc decides (skip_refinement)
+            if sub.lab.lab.phase < 3:
+                raise Refusal(
+                    "not_offered",
+                    "a refinement of an accepted candidate belongs to phase 3",
+                )
+            if values[1] not in ("refine", "skip"):
+                raise Refusal("invalid", "proposal is refine or skip")
+            self.refinement_open(values[0], a.problem)
+        left = None
+        if sub.lab.lab.phase >= 3:
+            if agent.role == "student" and a.problem not in {p.id for p in self.view.problems_of(agent.lab_id)}:  # fmt: skip
+                raise Refusal("invalid", f"{a.problem} is not a problem you work on")
+            if (n := len(a.text.split()) + sum(len(str(v).split()) for v in leaves(a.fields))) > (cap := sub.lab.communication.request_max_words):  # fmt: skip
+                raise Refusal("too_long", f"a request form is at most {cap} words, its text and fields together; yours has {n}")  # fmt: skip
+            if (
+                a.reason in JUDGED
+            ):  # D-225: the allowance less the postdoc's unwarranted marks plus the units it restored (the key findings' pattern, :meth:`post_finding`, counted on marks alone)
+                mine = {r.id: r for r in list_records(sub.notebook, Request) if (r.student, r.problem) == (agent.lab_id, a.problem)}  # fmt: skip
+                restored = {d.target for d in read_decisions(sub.decisions.path) if d.kind == "allowance_restore"}  # fmt: skip
+                left = sub.lab.allowances.unwarranted_requests - len({i for i, r in mine.items() if r.mark == "unwarranted"} - restored)  # fmt: skip
+        record = self.open_request(agent, a.reason, a.problem, a.fields, a.links, a.text, status="over_allowance" if left is not None and left <= 0 else "open")  # fmt: skip
+        return {
+            "request": record.id,
+            "status": record.status,
+            "allowance_left": None if left is None else max(left, 0),
+        }
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
         """Post in a request's thread: a student in its own while it is not closed, the postdoc in any, closed ones too; the postdoc may mark it, close it, hold or release it and give its ``summary``.
@@ -1741,19 +1850,50 @@ class FlowTools:
         ):
             raise Refusal("invalid", f"{request.id} is closed and its student {request.student} was replaced; its successor opens its own requests, answer it there")  # fmt: skip
         if agent.role != "postdoc" and (
-            a.mark or a.close or a.hold is not None or a.extend_reason or a.summary
+            a.mark
+            or a.close
+            or a.hold is not None
+            or a.extend_reason
+            or a.restore_allowance
+            or a.summary
         ):
             raise Refusal(
                 "role",
-                "only the postdoc marks, extends, closes, holds or summarizes a request",
+                "only the postdoc marks, extends, closes, holds, restores or summarizes a request",
             )
         if a.hold and a.close:
             raise Refusal("invalid", "a request is either held or closed: a held one waits on you, a closed one is settled")  # fmt: skip
-        if a.extend_reason:
+        sub, phase3 = self.sub, self.sub.lab.lab.phase >= 3
+        if (a.extend_reason or a.restore_allowance) and not phase3:
             raise Refusal(
                 "not_offered",
-                "extending the rounds of a request is a phase 3 tool; phase 1 has no round cap",
+                "extending the rounds of a request and restoring an allowance are phase 3 tools; phase 1 has no round cap and no allowance",
             )
+        if a.restore_allowance and (a.mark or request.mark) != "unwarranted":
+            raise Refusal("invalid", f"{request.id} is not marked unwarranted, so it used no unit of the allowance")  # fmt: skip
+        if a.restore_allowance and any(d.kind == "allowance_restore" and d.target == request.id for d in read_decisions(sub.decisions.path)):  # fmt: skip
+            raise Refusal("invalid", f"the unit of the allowance that {request.id} used was restored already")  # fmt: skip
+        # Rounds (spec C-45; Plan L402): a round is a student message and the postdoc's reply, counted from the journal, which holds each message the
+        # lab posted in the thread (the opening one, and each reply with its text). ``capped``: the student's messages used every round the request has.
+        used, capped = 0, False
+        if phase3:
+            limits = sub.lab.rounds
+            cap = limits.per_request * (1 + len(request.extensions))
+            used = sum(e["subject"] == request.id and ((e["event"] == "request.opened") or (e["event"] == "request.replied" and e["data"].get("by") == request.student and "text" in e["data"])) for e in read_jsonl(sub.events.path))  # fmt: skip
+            capped = used >= cap
+            if capped and agent.role == "student":
+                raise Refusal("round_cap", f"{request.id} has used its {cap} rounds: the postdoc's last answer stands, unless the owner assents to an extension it asked for")  # fmt: skip
+            if a.extend_reason and (a.close or a.hold):
+                raise Refusal(
+                    "invalid", "a request is either extended or closed or held"
+                )
+            if a.extend_reason and not capped:
+                raise Refusal("round_cap", f"{request.id} has rounds left ({used} of {cap} used): ask for an extension in the reply that ends its last round")  # fmt: skip
+            if a.extend_reason and len(request.extensions) >= limits.max_extensions:
+                raise Refusal("round_cap", f"{request.id} has had its {limits.max_extensions} extensions: close it, and its last answer stands and goes to the digest")  # fmt: skip
+        close = (
+            a.close or (capped and not a.extend_reason and not a.hold)
+        )  # the rounds are used and no extension is asked: the postdoc's last answer stands
         if a.mark and not request.judged:
             raise Refusal(
                 "invalid", f"{request.id} is not a judged request, so it takes no mark"
@@ -1762,7 +1902,7 @@ class FlowTools:
             agent.role == "postdoc"
             and a.summary is None
             and (
-                a.close
+                close
                 or a.hold
                 or request.status == "closed"
                 or request.reason in ("blocked", "more_budget")
@@ -1772,25 +1912,41 @@ class FlowTools:
         if a.summary and (digits := self.typed_digits(a.summary)):
             raise Refusal("invalid", f"write results in the summary as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
         # A student's reply in a held request leaves it held: only the postdoc releases it (D-109).
-        if a.close:
+        if close:
             status = "closed"
         elif a.hold or (a.hold is None and request.status == "held"):
             status = "held"  # only the postdoc's ``hold`` false releases it: a reply that only answers the student keeps it (D-109)
+        elif request.status == "over_allowance" and agent.role != "postdoc":
+            status = (
+                "over_allowance"  # D-225: only the postdoc's first reply answers it
+            )
         else:
             status = "answered" if agent.role == "postdoc" else "open"
-        update = {"status": status, "mark": a.mark or request.mark, "closing_summary": request.closing_summary if a.summary is None else a.summary}  # fmt: skip
+        update = {
+            "status": status, "mark": a.mark or request.mark, "closing_summary": request.closing_summary if a.summary is None else a.summary,
+            "unresolved": request.unresolved or (close and capped and len(request.extensions) >= sub.lab.rounds.max_extensions),  # the rounds and every extension are used: the digest names it
+        }  # fmt: skip
         updated = self.make(
             Request, **{**request.model_dump(), **update}
         )  # before the post: a refused summary posts nothing
+        if a.extend_reason:  # each extension needs the owner's assent (C-45): an approval request, applied by :meth:`apply_approved`; filed before the post, so a refusal posts nothing
+            _, body = sub.find(Request, request.id)
+            if request.status == "answered" or not any(r.subject.type == "round_extension" and r.subject.target == request.id and d is None for r, d in sub.approvals()):  # fmt: skip
+                self.ask_approval(agent, Subject(type="round_extension", target=request.id, base=record_sha256(request, body), change={"added_rounds": limits.per_request}), a.extend_reason)  # fmt: skip
+            # else: the request was not answered, yet an extension is open: the post failed after the filing, and this call is its retry
         self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
+        if (
+            a.restore_allowance
+        ):  # after the post, so a post that failed leaves nothing to repeat
+            append_decision(sub.decisions, kind="allowance_restore", by="postdoc", target=request.id, reason=a.text)  # fmt: skip
         self.rewrite(updated)
         # The wake-up of the other side (D-078): the postdoc's reply, of the student that asked; a student's reply, of the postdoc.
         to = request.student if agent.role == "postdoc" else "postdoc"
         # The reply's text rides in the event, so the news line carries it (``LabView.items``): on the live run of 20 Dec 2026 a
         # student never opened the thread and waited 20 minutes at its terminal for a go-ahead the postdoc had given (D-105).
         # Masked as ``mark_reasons`` is: typed text that looks like a hidden id would make the whole event hidden, and drop the news.
-        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id, "text": HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip
-        return {"request": request.id, "status": status, "rounds_left": None}
+        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={**({} if status == "over_allowance" else {"agent": to}), "by": agent.lab_id, "text": HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip  # an over_allowance request wakes nobody (D-225), but its replies are still counted as rounds
+        return {"request": request.id, "status": status, "rounds_left": max(cap - used - (agent.role == "student"), 0) if phase3 else None}  # fmt: skip
 
     # ------------------------------------------------------------------------------ findings
 
@@ -3193,10 +3349,76 @@ class FlowTools:
         notebook_commit(self.sub.notebook, [path], f"commentary on {digest.id}")
         return {"digest": digest.id}
 
+    def skip_refinement(self, agent: Agent, a: SkipRefinement) -> dict[str, Any]:
+        """Record that an accepted candidate needs no refinement: a ``refinement_skip`` decision, after which no approach may refine it (D-051, D-228)."""
+        self.refinement_open(a.candidate)
+        append_decision(
+            self.sub.decisions,
+            kind="refinement_skip",
+            by="postdoc",
+            target=a.candidate,
+            reason=a.reason,
+        )
+        return {"candidate": a.candidate, "skipped": True}
+
+    def write_memo(self, agent: Agent, a: WriteMemo) -> dict[str, Any]:
+        """Write the refinement memo (Plan L273; spec Sec. 3.3 ``memo``): the postdoc names the refinements underway and the direction changes waiting, the lab fills the rest.
+
+        The lab adds every live refinement (a refinement approach that is agreed and has not ended) that the postdoc left out, so none is missing. ``refinements_spent`` is each such refinement's charge in milli-node-hours, counted from the run records of its own ``agent`` trials
+        (:meth:`~autoresearch.submission.Submission.spent`, the counter gate 8a reads). ``waiting_approvals`` maps each waiting item to the open
+        ``direction_change`` approval request on it. The period starts where the previous memo's ended; the first starts with the oldest refinement.
+        Text is checked for typed digits as in :meth:`write_digest_commentary`.
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for a listed approach that is not a refinement, a waiting item with no open ``direction_change`` request,
+            or a digit typed outside a placeholder.
+        """
+        sub = self.sub
+        approaches = {r.id: r for r in list_records(sub.notebook, Approach)}
+        for item in a.refinements_underway:
+            if getattr(approaches.get(item.approach), "refines", None) is None:
+                raise Refusal("invalid", f"{item.approach} is not a refinement")
+        decisions = read_decisions(sub.decisions.path)
+        reports = [
+            (r, current_mark(decisions, r.id))
+            for r in list_records(sub.notebook, Report)
+        ]
+        live = [o.id for o in approaches.values() if o.refines is not None and o.status in ("agreed", "student_choice_stands") and not any(r.approach == o.id and m and approach_ended(r, m) for r, m in reports)]  # fmt: skip
+        listed = {x.approach for x in a.refinements_underway}
+        underway = [*(x.model_dump() for x in a.refinements_underway), *({"approach": x, "reason": "listed by the lab: the postdoc did not list this refinement"} for x in live if x not in listed)]  # fmt: skip
+        texts = [
+            *(x.reason for x in a.refinements_underway),
+            *(x.recommendation for x in a.direction_changes_waiting),
+        ]
+        if digits := next(
+            (d for text in texts if (d := self.typed_digits(text))), None
+        ):
+            raise Refusal("invalid", f"write results as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
+        open_requests = {r.subject.target: r.id for r, decision in sub.approvals() if decision is None and r.subject.type == "direction_change"}  # fmt: skip
+        if missing := [
+            x.item for x in a.direction_changes_waiting if x.item not in open_requests
+        ]:
+            raise Refusal(
+                "invalid",
+                f"no open direction_change approval request on {', '.join(missing)}",
+            )
+        now = utc_now()
+        earlier = list_records(sub.notebook, Memo)
+        start = max((m.period.end for m in earlier), default=min((r.created_at for r in approaches.values() if r.refines is not None), default=now))  # fmt: skip
+        record = self.make(
+            Memo, id=next_id(sub.notebook, Memo), originator=agent.lab_id, created_at=now, **{**a.model_dump(), "refinements_underway": underway}, period={"start": start, "end": now},
+            refinements_spent={x: sub.spent(kinds={"agent"}, approach=x)[0] for x in sorted(listed | set(live))},
+            waiting_approvals={x.item: open_requests[x.item] for x in a.direction_changes_waiting},
+        )  # fmt: skip
+        write_record(sub.notebook, record)
+        return {"memo": record.id}
+
     # ---------------------------------------------------------------------------------- step
 
     def apply_approved(self) -> None:
-        """Apply each approved allocation, pool extension and (from phase 3) direction change once, and close each decided direction change.
+        """Apply each approved allocation, pool extension and (from phase 3) direction change once, and close each decided direction change; apply each approved round extension (``round_extension``, phase 3, C-45).
 
         An extension writes the larger of the requested and the current pool values, so an approval that arrives after another extension
         cannot lower the pool. A ``direction_change`` (D-223, D-224) is either a cut of the professor's share (its ``change`` holds ``student`` and the
@@ -3279,6 +3501,31 @@ class FlowTools:
             if direct:
                 self.tell_students(request.id, item, "direction.decided", f"{request.id}: the change to {item} was decided ({result})")  # fmt: skip
                 append_decision(sub.decisions, kind="direction_decision", by="lab_manager", target=item, value={"approval": request.id, "result": result})  # fmt: skip
+        for (
+            ar,
+            decision,
+        ) in sub.approvals():  # a round extension (phase 3, C-45): the owner's assent adds the rounds, once (the extension's text is the approval's id); a refusal, or an assent that is stale, closes the request as unresolved, once
+            if ar.subject.type != "round_extension" or decision is None:
+                continue
+            record, body = sub.find(Request, ar.subject.target)
+            if decision.value == "approve":
+                if any(e.text == ar.id for e in record.extensions):
+                    continue
+                if (
+                    record.status == "closed"
+                    or decision.request_sha256 != ar.sha256
+                    or record_sha256(record, body) != ar.subject.base
+                ):
+                    append_decision(sub.decisions, kind="approval", by="lab_manager", target=ar.id, value="stale", reason="the request is closed, or it or the approval changed after the owner decided", request_sha256=ar.sha256)  # fmt: skip
+                else:
+                    self.rewrite(record.model_copy(update={"extensions": [*record.extensions, Amendment(at=utc_now(), text=ar.id, reason=ar.note)]}))  # fmt: skip
+                    emit(sub.events, "request.replied", record.id, f"the owner approved {ar.subject.change['added_rounds']} more rounds for {record.id}", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
+                    continue
+            if not record.unresolved:  # rejected or stale (D-225 review): the postdoc's last answer stands, and the request goes to the digest
+                self.rewrite(
+                    record.model_copy(update={"status": "closed", "unresolved": True})
+                )
+                emit(sub.events, "request.replied", record.id, f"the extension of {record.id} was not granted: the postdoc's last answer stands", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
 
     def lower_replaced_shares(self) -> None:
         """Lower each replaced student's share of a problem to what it spent, once its session has ended and none of its trials is in flight (Q-BUDGET-4 (b)).

@@ -371,13 +371,24 @@ class Communication(Keys):
     key_finding_response_hours: float = Field(
         24, gt=0, allow_inf_nan=False
     )  # from phase 2: the seal deadline of the responses to a key finding
+    request_max_words: int = Field(
+        200, ge=1
+    )  # from phase 3: the most words in a request form, its text and fields together (spec Sec. 2.3, Plan L426)
 
 
 class Allowances(Keys):
-    """``allowances`` (Sec. 2.3), the two of phase 2: per student and problem, the key findings the postdoc may judge unwarranted before a new one is posted as ordinary (C-17); per student and key finding, the questions it may ask."""
+    """``allowances`` (Sec. 2.3): per student and problem, the key findings (phase 2, C-17) and the requests (phase 3, Plan L427) the postdoc may judge unwarranted before a new one is posted as ordinary or held; per student and key finding, the questions it may ask."""
 
+    unwarranted_requests: int = Field(3, ge=0)
     unwarranted_key_findings: int = Field(3, ge=0)
     questions_per_finding: int = Field(2, ge=1)
+
+
+class Rounds(Keys):
+    """``rounds`` (Sec. 2.3, phase 3): a request closes after ``per_request`` rounds (a round is a student's message and the postdoc's reply); each extension the owner approves adds that many, at most ``max_extensions`` times (C-45)."""
+
+    per_request: int = Field(4, ge=1)
+    max_extensions: int = Field(2, ge=0)
 
 
 class PrimaryScore(Keys):
@@ -426,10 +437,16 @@ class NoiseRun(Keys):
 
 
 class RefinementLimits(Keys):
-    """``refinement`` (spec Sec. 2.3): the limits of a refinement's rounds; read from Phase 2 for the baseline's start refinement only."""
+    """``refinement`` (spec Sec. 2.3): the limits of a refinement's rounds; read from Phase 2 for the baseline's start refinement, from Phase 3 for every refinement (D-228)."""
 
     max_rounds: int = Field(3, ge=1)
     budget_share: float = Field(0.2, gt=0, le=1)
+
+
+class AblationLimits(Keys):
+    """``ablation`` (spec Sec. 2.3): an ablation ends after this many rounds (from phase 3, D-228)."""
+
+    max_rounds: int = Field(2, ge=1)
 
 
 class Evaluation(Keys):
@@ -540,6 +557,7 @@ class Settings(Keys):
     project: ProjectKeys
     communication: Communication = Communication()
     allowances: Allowances = Allowances()
+    rounds: Rounds = Rounds()
     checkers: CheckersConfig = CheckersConfig()
     acceptance: Acceptance
     ranking: Ranking = Ranking()
@@ -547,6 +565,7 @@ class Settings(Keys):
     evaluation: Evaluation = Evaluation()
     digest: DigestConfig = DigestConfig()
     refinement: RefinementLimits = RefinementLimits()
+    ablation: AblationLimits = AblationLimits()
     wandb: Wandb | None = None
     github: GitHub | None = None
     library: LibraryKeys = LibraryKeys()
@@ -1542,10 +1561,14 @@ class Submission:
             raise Refusal(
                 "not_offered", "commit, comparison and minor belong to phase 2"
             )
-        if arguments.comparison and approach.refines is None:
+        if (
+            arguments.comparison
+            and approach.refines is None
+            and approach.ablates is None
+        ):
             raise Refusal(
                 "invalid",
-                f"{approach.id} is not a refinement, so its batches are no comparison",
+                f"{approach.id} is neither a refinement nor an ablation, so its batches are no comparison",
             )
         if arguments.comparison and (
             overrides or len(seeds) != self.lab.acceptance.seeds
@@ -1685,10 +1708,11 @@ class Submission:
                     "not_offered",
                     "this lab was started without the reference derivation a comparison needs",
                 )
-            reference = self.reference(problem)
+            reference = self.reference(problem, ablating=approach.ablates)
             if reference.commit is None:
                 raise Refusal(
-                    "invalid", f"{problem.id} has no baseline commit to compare against"
+                    "invalid",
+                    f"{problem.id} has no commit to compare {approach.id} against",
                 )
             arms.append((reference.commit, reference.branch))
 
@@ -1716,12 +1740,21 @@ class Submission:
         self.check_budgets(
             "agent", problem, agent.lab_id, total, len(seeds) * len(arms)
         )
-        # Gate 8a, the baseline's start refinement (phase 2; spec Sec. 5.3, 5.5.4): a round is one comparison batch, counted at
-        # submission, and a cancelled one is not given back. Once its rounds or ``refinement.budget_share`` of the pool (spent by
-        # its own agent trials, both arms of a comparison included: no hidden run counts, so no hidden time moves this gate) are used, any trial is refused.
-        rounds = {r.comparison.round for r in self.runs.values() if r.approach == approach.id and r.comparison} if approach.refines else set()  # fmt: skip
-        if approach.refines and (len(rounds) >= self.lab.refinement.max_rounds or self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours):  # fmt: skip
-            raise Refusal("budget_refinement", f"{approach.id} has used its {self.lab.refinement.max_rounds} rounds or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}")  # fmt: skip
+        # Gate 8a (spec Sec. 5.3, 5.5.4; D-228): a refinement (the baseline's, and from phase 3 an accepted candidate's) or, from phase 3, an ablation.
+        # A round is one comparison batch, counted at submission, and a cancelled one is not given back. Once its rounds (``refinement.max_rounds``,
+        # ``ablation.max_rounds``) or, for a refinement, ``refinement.budget_share`` of the pool (spent by its own agent trials, both arms of a
+        # comparison included: no hidden run counts, so no hidden time moves this gate) are used, any trial is refused.
+        limit = (
+            self.lab.refinement.max_rounds
+            if approach.refines
+            else self.lab.ablation.max_rounds
+            if approach.ablates
+            else None
+        )
+        kin = {o.id for o in list_records(self.notebook, Approach) if o.ablates == approach.ablates} if approach.ablates else {approach.id}  # the cap is per ablated approach: every ablation of it counts, a refiled one included  # fmt: skip
+        rounds = {(r.approach, r.comparison.round) for r in self.runs.values() if r.approach in kin and r.comparison} if limit else set()  # fmt: skip
+        if limit and (len(rounds) >= limit or (approach.refines and self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours)):  # fmt: skip
+            raise Refusal("budget_refinement", f"{approach.id} has used its {limit} rounds" + (f" or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}" if approach.refines else ""))  # fmt: skip
         # Gate 9: large compute. Above per_trial for a trial, per_batch for the whole job the call ends up in (D-214): a request, the trials wait.
         if large and any(r.requested_by == agent.lab_id and r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # fmt: skip
             raise Refusal(
@@ -1741,7 +1774,7 @@ class Submission:
             )  # the early review and its hold (spec Sec. 5.5.3, item 1.2); last, so a refused batch has started no review
         if comparing:
             self.reference(
-                problem, publish=True
+                problem, publish=True, ablating=approach.ablates
             )  # only now, the gates passed: the reference arm runs from the lab's branch
         trials = [t for arm, (c, branch) in enumerate(arms) for t in self.add_batch("agent", template=arguments.template, overrides=overrides, seeds=seeds, steps=steps, commit=c, branch=branch, problem=problem.id, approach=approach.id, student=agent.lab_id, pack=pack, comparison={"round": len(rounds) + 1, "arm": "reference" if arm else "chosen"} if comparing else None)]  # fmt: skip
         if large:

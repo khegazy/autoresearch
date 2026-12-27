@@ -411,6 +411,11 @@ class TrialTools:
             raise Refusal("not_found", f"no approach {arguments.approach}")
         if approach.status not in ("agreed", "student_choice_stands"):
             raise Refusal("approach_not_agreed", f"{approach.id} is {approach.status}; the postdoc has to agree to it first")  # fmt: skip
+        if approach.ablates:
+            raise Refusal(
+                "invalid",
+                f"{approach.id} is an ablation: it runs on the working evaluation only and is not nominated",
+            )
         if sub.agent_state(agent.lab_id) == "paused":
             raise Refusal("paused", "you are paused; wait for the lab to resume you")
         sub.require_summary(agent, approach.id)
@@ -546,14 +551,17 @@ class TrialTools:
             None,
         )
 
-    def reference(self, problem: Problem, publish: bool = False) -> Reference:
+    def reference(
+        self, problem: Problem, publish: bool = False, ablating: str | None = None
+    ) -> Reference:
         """Return the problem's reference, derived and, from phase 2, published on the lab branch (spec Sec. 5.5.4, item 4).
 
         The newer, by decision-log position, of (a) the current best's commit, dated by its ``acceptance`` entry, and (b) the
         commit of the problem's newest ``reference_change`` decision whose source is not a pull request with a
         ``capability_rejected`` decision and whose commit holds no head of one (:meth:`~autoresearch.pulls.Pulls.blocked`: a rejected bug fix drops
         out, and so does every reference made on top of it, so the reference they replaced comes back); with
-        neither, ``baseline_commit``. Nothing is stored. With ``publish`` (from phase 2) the commit is pushed to the branch
+        neither, ``baseline_commit``. With ``ablating`` (an ablation's comparison, phase 3) it is instead the commit of that approach's newest accepted
+        candidate, the full approach the ablation measures against, on the branch ``lab/ablation/<A>``; ``commit`` is ``None`` if it has none. Nothing is stored. With ``publish`` (from phase 2) the commit is pushed to the branch
         ``lab/reference/<P>`` of ``mirror.git`` and ``project-hidden/`` (a push of an unchanged ref does nothing); the callers that start an arm
         from the branch publish just before they do, and :meth:`step` publishes when it writes a ``reference_change``, so the arms always run the derived commit; at phase 1 the branch is the current best's approach branch, else ``main``.
 
@@ -578,6 +586,9 @@ class TrialTools:
             max(dated) if dated else (0, problem.baseline_commit, "baseline")
         )
         by_id = {c.id: c for c in self.candidates(problem.id)}
+        if ablating:  # an ablation runs against the full approach it ablates, not the current best (spec Sec. 2.3 ``ablation.max_rounds``)
+            full = max((c for c in self.released_candidates() if c.problem == problem.id and c.approach == ablating and c.verdict == "accepted"), key=lambda c: c.number, default=None)  # fmt: skip
+            commit, source = (full.commit, full.id) if full else (None, source)
         approach = by_id[source].approach if source in by_id else None
         if sub.lab.lab.phase < 2:
             return Reference(
@@ -588,7 +599,9 @@ class TrialTools:
                 source,
                 approach,
             )
-        branch = f"lab/reference/{problem.id}"
+        branch = (
+            f"lab/ablation/{ablating}" if ablating else f"lab/reference/{problem.id}"
+        )
         if publish and commit is not None:
             for target in (sub.root / "mirror.git", sub.root / "project-hidden"):
                 lab_git(sub.root / "project", "push", "--quiet", str(target), f"+{commit}:refs/heads/{branch}")  # fmt: skip
