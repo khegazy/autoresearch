@@ -49,6 +49,9 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["autoresearch*"]
 
+[tool.setuptools.package-data]
+autoresearch = ["squash_mount.sh"]  # podman-hpc's mount program (D-218)
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # The example problem is importable as `poisson1d` (WP6); its tests skip without torch. `tests/rehearsal` is the driver's own folder (`agent`, `build_roles`).

@@ -482,7 +482,7 @@ def build_script(
     return "\n".join(lines) + "\n"
 
 
-def podman_env(podman_scratch: Path) -> dict[str, str]:
+def podman_env(podman_scratch: Path, step: bool = False) -> dict[str, str]:
     """Return the cleaned environment of every podman-hpc call of the lab, on a login node or in ``srun``'s step.
 
     podman-hpc turns on host mounts from ``MOUNT_*`` and ``ENABLE_*`` variables, and keeps
@@ -493,29 +493,38 @@ def podman_env(podman_scratch: Path) -> dict[str, str]:
     Pass the result as ``env=`` to ``subprocess``; never extend it. It lives here, not in
     ``agent``, because this file also runs alone on compute nodes (standard library only).
 
-    ``UMOUNT_WAIT_*`` tell podman-hpc's mount program (``/usr/bin/fuse-overlayfs-wrap``) how
-    long to keep trying to unmount the ``squashfuse_ll`` mount a container started on its
-    image layer once the container ends. Every container stacks a mount on the same folder and
-    the unmount always reaches the top one, which is busy while a newer container runs; the
-    wrapper's default (5 tries, 1 s apart) then gives up and the mount and its process stay
-    for good. Tried every 10 minutes for 30 days, each ended container removes one mount once
-    every container started after it has ended, and a busy mount is never unmounted (D-215).
+    Off a Slurm step, ``PODMANHPC_MOUNT_PROGRAM`` replaces the site's mount program
+    (``/usr/bin/fuse-overlayfs-wrap``) with ``squash_mount.sh``, next to this file: it mounts an
+    image's squashed layer once and reuses it, where the site's stacks a mount per container that is
+    not removed while a container started after it runs, which on the lab host is always (D-215,
+    D-216, D-218). A step keeps the site's: Slurm ends a step's processes, its mounts' included,
+    with the step, so a mount shared by two trials on a node would die with the first.
 
     Parameters
     ----------
     podman_scratch : Path
         The lab's podman folder (``<scratch>/podman``), used for ``HOME`` and ``SCRATCH``.
+    step : bool
+        True for a call in a trial's Slurm step on a compute node.
 
     Returns
     -------
     dict[str, str]
-        ``PATH``, ``HOME``, ``SCRATCH``, ``USER``, ``UMOUNT_WAIT_RETRIES`` and ``UMOUNT_WAIT_DELAY`` only.
+        ``PATH``, ``HOME``, ``SCRATCH``, ``USER`` and, off a step, ``PODMANHPC_MOUNT_PROGRAM``.
+
+    Raises
+    ------
+    PermissionError
+        If ``squash_mount.sh`` is not executable (an install that dropped its mode): podman-hpc would
+        fail at every container.
     """
-    return {
-        "PATH": HOST_PATH, "HOME": str(podman_scratch), "SCRATCH": str(podman_scratch),
-        "USER": pwd.getpwuid(os.getuid()).pw_name,
-        "UMOUNT_WAIT_RETRIES": "4320", "UMOUNT_WAIT_DELAY": "600",  # 30 days, every 10 minutes (D-215)
-    }  # fmt: skip
+    env = {"PATH": HOST_PATH, "HOME": str(podman_scratch), "SCRATCH": str(podman_scratch), "USER": pwd.getpwuid(os.getuid()).pw_name}  # fmt: skip
+    if not step:
+        program = Path(__file__).resolve().with_name("squash_mount.sh")
+        if not os.access(program, os.X_OK):
+            raise PermissionError(f"{program} is not executable: podman-hpc runs it as its mount program (D-218)")  # fmt: skip
+        env["PODMANHPC_MOUNT_PROGRAM"] = str(program)
+    return env
 
 
 def step_command(
@@ -559,7 +568,7 @@ def step_command(
         flags, "trial", memory_mib
     )  # again here: run_step may be called directly
     spec = json.loads((trial_dir / "inputs.json").read_text())
-    env = ",".join(f"{k}={v}" for k, v in podman_env(podman_scratch).items())
+    env = ",".join(f"{k}={v}" for k, v in podman_env(podman_scratch, step=True).items())
     mounts = [
         (code_dir, WORK, ":ro"), (trial_dir / "inputs.json", INPUTS, ":ro"),
         (Path(__file__).resolve(), LAUNCHER, ":ro"), (trial_dir / "out", OUT, ""),
@@ -916,7 +925,7 @@ def run_step(
             try:
                 subprocess.run(  # noqa: S603
                     [podman, "kill", name],
-                    env=podman_env(podman_scratch),
+                    env=podman_env(podman_scratch, step=True),
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=poll_s,
                 )  # fmt: skip
             except subprocess.TimeoutExpired:
