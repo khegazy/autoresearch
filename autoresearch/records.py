@@ -1289,19 +1289,19 @@ _MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
     "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
 }
 _VALUE_MODELS = {"budget_allocation": BudgetAllocation, "pool_extension": PoolExtension}
-_HUMAN = {"professor", "stand_in"}
+HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
-    "digest_read": _HUMAN,
-    "originator_disowned": _HUMAN,
-    "alert_cleared": _HUMAN | {"postdoc"},
+    "digest_read": HUMAN,
+    "originator_disowned": HUMAN,
+    "alert_cleared": HUMAN | {"postdoc"},
     "acceptance": {"lab_manager"},
     "takeover": {"owner"},
     "review_voided": {"owner"},
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
     "refinement_skip": {"postdoc"},
-    "refinement_reversal": _HUMAN,
-    "alert_hold": _HUMAN,
+    "refinement_reversal": HUMAN,
+    "alert_hold": HUMAN,
 }
 _TAG_VALUES = {  # the keys of the value of the two decisions that set blocking tags: the node-hours (milli) and the number of trials written off, or the trials tagged
     "refinement_reversal": {"node_hours_milli", "trials"},
@@ -1344,7 +1344,7 @@ class Decision(Strict):
             if self.value not in ("approve", "reject", "send_back", "stale"):
                 problems.append("approval value is approve, reject, send_back or stale")
             if (self.by == "lab_manager") != (self.value == "stale") or (
-                self.by not in _HUMAN | {"lab_manager"}
+                self.by not in HUMAN | {"lab_manager"}
             ):
                 problems.append(
                     "only lab_manager writes stale; humans write the others"

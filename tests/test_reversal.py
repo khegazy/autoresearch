@@ -4,13 +4,17 @@
 of student1-g1 that builds on A-001, and A-004 of student2-g1 that builds on A-001. Trials are planted counted, as a lab that ran for a while holds them.
 """
 
+from types import SimpleNamespace
+
 import pytest
 from autoresearch.checkers import Checkers
 from autoresearch.durable import read_jsonl
+from autoresearch.flow_tools import ClearAlert
 from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
     Alert,
     Approach,
+    Candidate,
     Finding,
     Report,
     Response,
@@ -19,6 +23,7 @@ from autoresearch.records import (
     read_decisions,
     record_sha256,
     write_record,
+    write_state_json,
 )
 from autoresearch.submission import SubmitTrial
 from autoresearch.trial import utc_now
@@ -120,6 +125,7 @@ def test_a_rejected_results_descendant_approach_is_tagged_and_its_student_told(
 
 def test_a_later_mark_that_sends_the_report_back_lifts_the_spread(tmp_path):
     lab = world(tmp_path)
+    covered(lab)
     reject_result(lab)
     lab.checkers.count()
     found, body = find_record(lab.notebook, Report, "RP-001")  # fmt: skip
@@ -167,7 +173,14 @@ def test_a_tagged_trial_stops_counting_and_its_candidates_rank_is_unchanged(tmp_
     assert {lab.sub.state(t) for t in mine} == {"reviewed"}
 
 
-def test_an_alert_hold_lifts_when_the_alert_is_cleared_and_the_trials_count_again(
+def covered(lab):
+    """Say that every commit is covered by a passed review, as ``Checkers.coverage`` does for a reviewed range."""
+    lab.checkers.coverage = lambda approach, commits: SimpleNamespace(
+        covered={c: "RV-001" for c in commits}
+    )
+
+
+def test_an_alert_hold_lifts_when_a_human_clears_the_alert_and_the_trial_then_counts_through_the_usual_checks(
     tmp_path,
 ):
     lab = world(tmp_path)
@@ -176,7 +189,52 @@ def test_an_alert_hold_lifts_when_the_alert_is_cleared_and_the_trials_count_agai
     assert states(lab)["a1"] == "reviewed"
     append_decision(lab.decisions, kind="alert_cleared", by="professor", target="AL-0001", reason="a false alarm")  # fmt: skip
     lab.checkers.count()
+    assert (
+        states(lab)["a1"] == "reviewed"
+    )  # not covered by a review: the usual checks do not count it
+    covered(lab)
+    lab.checkers.count()
     assert states(lab)["a1"] == "counted" and "held_by" not in lab.sub.last[lab.t["a1"]]
+
+
+def test_a_postdocs_clear_lets_new_trials_go_but_does_not_lift_the_professors_hold(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    covered(lab)
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=utc_now(), scope={"paths": ["model.py"]}, reason="a bug", main_commit="a" * 40))  # fmt: skip
+    append_decision(lab.decisions, kind="alert_hold", by="professor", target="AL-0001", value={"trials": [lab.t["a1"]]}, reason="suspect")  # fmt: skip
+    lab.checkers.count()
+    assert states(lab)["a1"] == "reviewed"
+    lab.flow.clear_alert(
+        make_agent("postdoc"), ClearAlert(alert="AL-0001", reason="looks fine to me")
+    )
+    lab.checkers.count()
+    assert states(lab)["a1"] == "reviewed"  # only a human clear may lift a human hold
+
+
+def test_a_lifted_tag_does_not_count_a_trial_that_a_rejected_capability_blocks(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    covered(lab)
+    t = lab.t["a1"]
+    append_decision(lab.decisions, kind="alert_hold", by="professor", target="AL-0001", value={"trials": [t]}, reason="suspect")  # fmt: skip
+    lab.checkers.count()
+    lab.sub.pulls = SimpleNamespace(
+        blocked=lambda commits: set(commits), pending=lambda commit: []
+    )  # every commit is of a rejected pull request
+    append_decision(lab.decisions, kind="alert_cleared", by="professor", target="AL-0001", reason="false alarm")  # fmt: skip
+    lab.checkers.count()
+    assert lab.sub.state(t) == "reviewed"
+
+
+def test_an_unreadable_report_stops_only_its_own_tag(tmp_path):
+    lab = world(tmp_path)
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-404", value="rejected_by_professor", reason="x", record_sha256="0" * 64)  # a mark on a report that does not exist  # fmt: skip
+    append_decision(lab.decisions, kind="refinement_reversal", by="professor", target="A-003", value={"node_hours_milli": 1, "trials": 1}, reason="x")  # fmt: skip
+    lab.checkers.count()
+    assert states(lab)["a3"] == "reviewed" and states(lab)["a1"] == "counted"
 
 
 def test_a_trial_tagged_while_scored_waits_for_the_tag_and_counts_when_it_is_lifted(
@@ -321,7 +379,80 @@ def test_an_alert_hold_is_refused_for_a_cleared_alert_and_when_no_finished_trial
     ] == []
 
 
+def test_a_trial_running_at_the_hold_is_held_when_it_finishes_on_the_suspect_blob(
+    alerted,
+):
+    lab = alerted
+    lab.flow.tag_work("professor", "alert_hold", "AL-0001", "the file is wrong on main")
+    t = lab.t[
+        "running"
+    ]  # at the commit with the suspect blob, not finished at the decision
+    for step in ("finished", "scored", "reviewed", "counted"):
+        lab.sub.move([t], step, review=None)
+    lab.checkers.count()
+    assert lab.sub.state(t) == "reviewed" and t in lab.sub.tags()["alert_hold"]
+
+
 # ---------------------------------------------------------------------------------- the reversal
+
+
+def test_the_reversal_cancels_a_trial_whose_submission_is_unsettled_as_cancel_trial_does(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    t = planted(lab, "A-003", "student1-g1", 8, state="pending", batch="B-000009")
+    lab.sub.move([t], "approved"), lab.sub.move([t], "submit_unknown")
+    lab.flow.tag_work("professor", "refinement_reversal", "A-003", "a slip")
+    assert (
+        t in lab.sub.cancel_asked
+    )  # applied when the submission settles, as for the student's own cancel
+
+
+def test_the_write_off_is_the_charge_at_the_reversal_and_the_page_shows_the_current_charge_beside_it(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    live = planted(lab, "A-003", "student1-g1", 7, state="running", batch="B-000009")
+    lab.flow.tag_work("professor", "refinement_reversal", "A-003", "a slip")
+    at_reversal = lab.sub.spent(kinds={"agent"}, approach="A-003")
+    (lab.sub.state_dir / "runs" / live / "result.json").write_text(
+        lab.sub.dump_result(live, charge_source="sacct", charge_node_hours=0.01)
+    )  # the job's accounting arrives after the cancel
+    [decision] = [
+        d for d in read_decisions(lab.decisions.path) if d.kind == "refinement_reversal"
+    ]
+    assert decision.value == {
+        "node_hours_milli": at_reversal[0],
+        "trials": at_reversal[1],
+    }
+    rig = Rig(lab.root / "console", "professor", lab=lab)
+    assert rig.login().status_code == 303
+    page = rig.get("/experiments/A-003").text
+    assert (
+        "written off at the reversal (node-hours)" in page
+        and "node-hours charged" in page
+    )
+
+
+def test_a_rejection_spreads_to_a_refinement_of_the_rejected_approachs_candidate_and_to_an_ablation_of_it(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    write_state_json(lab.tools.candidate_dir / "P-001" / "C-P-001-01.json", Candidate(id="C-P-001-01", problem="P-001", number=1, nominated_at=NOW, level=0.05, commit="e" * 40, approach="A-001", trials=[lab.t["a1"]], best_trials=[], review="passed", challenger_runs=[], best_runs=[], verdict="accepted", rounded_full_score=-1.5, evaluated_at=NOW))  # fmt: skip
+    approach(lab, "A-006", "student2-g1", refines="C-P-001-01")
+    approach(lab, "A-007", "student2-g1")
+    write_record(
+        lab.notebook,
+        find_record(lab.notebook, Approach, "A-007")[0].model_copy(
+            update={"ablates": "A-001"}
+        ),
+    )
+    refinement, ablation = (
+        planted(lab, "A-006", "student2-g1", 9),
+        planted(lab, "A-007", "student2-g1", 10),
+    )
+    reject_result(lab)
+    assert {refinement, ablation} <= lab.sub.tags()["built_on_rejected"]
 
 
 def test_the_reversal_writes_off_exactly_the_refinements_spent_node_hours_and_stops_it(

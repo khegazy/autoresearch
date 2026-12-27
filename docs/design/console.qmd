@@ -138,7 +138,7 @@ The Phase 1 pages:
   From Phase 3 each open alert also has a "tag finished trials" form (the `alert_hold` decision), and a reject mark spreads to the work built
   on the report's approach (D-2xx); the writer of both, and of the reversal below, is `FlowTools.tag_work`.
 - **Reversal (Phase 3).** The page of a refinement approach (`/experiments/A-...`) has a "reverse" form: the approach stops (`abandoned`),
-  its trials not yet finished are cancelled, the node-hours it spent are written off in a `refinement_reversal` decision, and its trials and
+  its trials not yet finished are cancelled (`Submission.cancel_now`, as the student's `cancel_trial`), the node-hours it spent at that moment are written off in a `refinement_reversal` decision (the page shows the current charge beside it), and its trials and
   findings are tagged `refinement_reversed`. The tags, derived by `Submission.tags` from the decision log, are listed on the experiment and trial
   pages; `Checkers.count` moves tagged trials out of `counted` (counting only, no score changes).
 - **Agents.** Role, state and stop reason, the time of the latest line of the agent in the proxy

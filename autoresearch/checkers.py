@@ -1135,7 +1135,7 @@ class Checkers:
         The blocking tags of Sec. 4 decide the ``counted`` move here: ``capability_rejected`` is read from :meth:`~autoresearch.pulls.Pulls.blocked`, and the
         professor's tags (``refinement_reversed``, ``alert_hold`` and ``built_on_rejected``, phase 3) from :meth:`~autoresearch.submission.Submission.tags`:
         such a trial stays ``scored`` or ``reviewed``, and a ``counted`` one moves back to ``reviewed`` with ``held_by`` naming the tag (counting only:
-        no score or rank changes). When the tag is lifted (``alert_cleared``) the trial counts again. ``under_review`` is the investigator's (G; it moves
+        no score or rank changes). When the tag is lifted (``alert_cleared`` by a human) the trial goes through the checks above again like any other, so it counts only if its commit is covered and no capability rejection blocks it. ``under_review`` is the investigator's (G; it moves
         its own trials). A ``reviewed`` trial that was ``counted`` once is left alone (``Submission.counted``), so a move
         back from ``counted`` is not undone at the next step. Hidden runs and checkers' runs never move: they stay ``scored``.
         """
@@ -1144,8 +1144,6 @@ class Checkers:
         for t in sorted(sub.last):
             if sub.state(t) == "counted" and t in tagged:
                 sub.move([t], "reviewed", review=sub.last[t].get("review"), held_by=tagged[t])  # fmt: skip
-            elif sub.state(t) == "reviewed" and sub.last[t].get("held_by") and t not in tagged:  # fmt: skip
-                sub.move([t], "counted", review=sub.last[t].get("review"))
             run = sub.runs[t]
             if (
                 run.kind == "agent"
@@ -1175,7 +1173,7 @@ class Checkers:
                 ):
                     if sub.state(t) == "scored":
                         sub.move([t], "reviewed", review=covered[sub.runs[t].commit])
-                    elif t in sub.counted:
+                    elif t in sub.counted and not sub.last[t].get("held_by"):
                         continue  # a move back from ``counted`` (a blocking tag, packages F and G) holds until they lift it
                     sub.move([t], "counted", review=covered[sub.runs[t].commit])
             except Exception:  # one approach's damaged record must not stop the others' trials from counting

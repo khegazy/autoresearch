@@ -117,7 +117,7 @@ from autoresearch.sealed import (
 )
 from autoresearch.sessions import NOTEBOOK_MOUNT, role_of
 from autoresearch.show import show
-from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Submission, milli
+from autoresearch.submission import CANCELLABLE, FINISHED, IN_FLIGHT, Submission, milli
 from autoresearch.trial import override_arg, parse_override, utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
@@ -3008,11 +3008,12 @@ class FlowTools:
         takes tagged trials out of ``counted``. ``kind`` is:
 
         - ``refinement_reversal`` (``target`` a refinement approach that has not ended): the decision (value: what the approach spent, the one counter of gate 8a,
-          so the write-off is that charge and nothing is refunded), the approach ``abandoned`` (it stops, and gate 1 refuses its trials), its trials that
+          so the write-off is that charge at the reversal, and nothing is refunded; a later accounting may move the approach's current charge), the approach ``abandoned`` (it stops, and gate 1 refuses its trials), its trials that
           are not yet finished cancelled (before the charge is read: a cancelled trial gives its reservation back), and the news to its student and to every student whose ``use``, ``test`` or ``stop`` response rests on a finding
           of its trials (the findings are kept; they are tagged because their evidence is).
         - ``alert_hold`` (``target`` an open alert): the decision, value the finished ``agent`` trials whose commit holds the suspect version
           (:meth:`~autoresearch.submission.Submission.alert_holds`, the test of gate 10), and the news to their students. Refused if there are none.
+          A trial still running then is held when it finishes (:meth:`~autoresearch.submission.Submission.tags` applies the test again).
         - ``rejection`` (``target`` the approach of a report the professor just rejected): no decision (the mark is it); the news to the students of the approaches built on it.
 
         Each tag leaves the count only; no score or rank changes.
@@ -3037,10 +3038,13 @@ class FlowTools:
                 raise Refusal(
                     "invalid", f"{target} is not a refinement that is still running"
                 )
-            for t in [t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent" and sub.state(t) in CANCELLABLE and sub.state(t) != "submit_unknown"]:  # fmt: skip
-                sub.apply_cancel(
-                    t
-                )  # first, so that the write-off is what the stopped approach finally spent (a cancelled trial gives its reservation back)
+            for t in [t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent" and sub.state(t) in CANCELLABLE]:  # fmt: skip
+                try:
+                    sub.cancel_now(
+                        t
+                    )  # first, so that the write-off is what the stopped approach spent when it stopped (a cancelled trial gives its reservation back)
+                except Refusal:
+                    pass  # the trial ended while its files were read: it is finished, and tagged below
             milli, trials = sub.spent(kinds={"agent"}, approach=target)
             append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
             self.rewrite(approach.model_copy(update={"status": "abandoned"}))
@@ -3051,15 +3055,14 @@ class FlowTools:
             )
             evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
             students = {approach.student, *(k for f in evidence for k, v in f.responses.items() if v.response in RELIED)}  # fmt: skip
-            summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
+            summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours spent at the reversal are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
         elif kind == "alert_hold":
             alert, _ = sub.find(Alert, target)
             if alert.id not in {a.id for a in sub.open_alerts() if a is not None}:
                 raise Refusal(
                     "invalid", f"{alert.id} is cleared; there is nothing to hold"
                 )
-            trees: dict[str, dict[str, tuple[str, str]]] = {}
-            tagged = sorted(t for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in ("finished", "scored", "reviewed", "counted") and sub.alert_holds(t, [alert], trees))  # fmt: skip
+            tagged = sorted(t for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in FINISHED and sub.alert_holds(t, [alert], sub.trees))  # fmt: skip
             if not tagged:
                 raise Refusal(
                     "invalid",

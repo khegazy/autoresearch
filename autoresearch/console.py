@@ -1583,6 +1583,10 @@ class Console:
             f"best configuration ({primary} mean)": f"{best[0]['trials'][0]}: {fmt(best[1]['stats'][primary]['mean'])}" if best else "none",
             "node-hours charged": f"{charge / 1000:g}",
         }  # fmt: skip
+        if written := next((d.value for d in decisions if d.kind == "refinement_reversal" and d.target == ident), None):  # the snapshot at the reversal, beside the current charge above  # fmt: skip
+            facts["written off at the reversal (node-hours)"] = (
+                f"{written['node_hours_milli'] / 1000:g}"
+            )
         if tagged := {
             tag: sorted(set(trials) & ts)
             for tag, ts in sub.tags().items()
