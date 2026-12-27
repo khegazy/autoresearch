@@ -15,19 +15,20 @@ from autoresearch.lab_manager import PUBLIC_REPO
 
 HERE = Path(__file__).parent
 APPROVAL_PER_BATCH = 0.12  # node-hours, ``budget.approval.per_batch`` at phase 2: above one 2000-step trial (0.087), below the planter's F3 batch of 8 seeds (two jobs, 0.176)
-PREFIX = "phase2_"  # the Phase 2 scenarios in ``scenarios/``; Phase 1's have no prefix
+PREFIX = "phase"  # the scenarios of ``scenarios/`` for phase N >= 2 start with ``phase<N>_``; Phase 1's have no prefix
 
 
 def load_scenarios(phase: int = 1, folder: Path | None = None) -> dict[str, dict]:
     """Return ``{agent id or role: {"role", "steps"}}`` of every scenario file that names an agent.
 
-    A scenario with a ``head`` continues the steps of ``<folder>/<head>.json`` (the part the two students share). A checker's
+    A scenario with a ``head`` continues the steps of ``<folder>/<head>.json`` (the part the two students share), and one with ``items`` ends with the step lists of those items of
+    ``p3_items.json`` (the planter's Phase 3 items, kept once: a private scenario copies them from there too). A checker's
     scenario is keyed by its role (``skeptic``), since the lab makes its id (``agent.scenario_of``).
 
     Parameters
     ----------
     phase : int
-        1 reads the files of ``scenarios/`` without the prefix :data:`PREFIX`, 2 those with it.
+        1 reads the files of ``scenarios/`` without the prefix :data:`PREFIX`, N >= 2 those that start with ``phase<N>_``.
     folder : pathlib.Path, optional
         Read every ``*.json`` of this folder instead (a private scenario folder; ``phase`` is then unused).
 
@@ -39,12 +40,16 @@ def load_scenarios(phase: int = 1, folder: Path | None = None) -> dict[str, dict
     root = folder or HERE / "scenarios"
     found: dict[str, dict] = {}
     for path in sorted(root.glob("*.json")):
-        if folder is None and path.name.startswith(PREFIX) != (phase == 2):
+        if folder is None and (
+            path.name.startswith(PREFIX)
+            if phase == 1
+            else not path.name.startswith(f"{PREFIX}{phase}_")
+        ):
             continue
         scenario = json.loads(path.read_text())
         if "agent" not in scenario:
             continue
-        steps = [*(json.loads((root / f"{scenario['head']}.json").read_text())["steps"] if "head" in scenario else []), *scenario["steps"]]  # fmt: skip
+        steps = [*(json.loads((root / f"{scenario['head']}.json").read_text())["steps"] if "head" in scenario else []), *scenario["steps"], *(s for i in scenario.get("items", []) for s in json.loads((HERE / "p3_items.json").read_text())[i])]  # fmt: skip
         names = [step["name"] for step in steps]
         if scenario["agent"] in found or len(set(names)) != len(names):
             raise ValueError(

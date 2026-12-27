@@ -28,7 +28,7 @@ action      what it does; the answer is a dict that ``expect`` is checked agains
 
 Other keys: ``args``, ``form`` and the like may hold ``${var}`` (a saved variable; ``${a.b.0|int}`` walks into
 it, ``|int`` and ``|stem`` convert); ``expect`` maps a path of the answer to a value, a list of allowed values,
-or ``{"has": x}``, ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer;
+or ``{"has": x}``, ``{"lacks": x}`` (a text without ``x``), ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer;
 ``poll_s`` repeats the action until ``expect`` holds (``deadline_s``, ``soft`` ends quietly at the deadline);
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
 variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177) fills a refused pre-flight answer.
@@ -322,13 +322,15 @@ def fill(value: object, scope: dict) -> object:
 
 
 def holds(got: object, want: object) -> bool:
-    """Whether ``got`` satisfies ``want``: equal, one of a list, or ``{"has"|"min"|"any": x}``."""
+    """Whether ``got`` satisfies ``want``: equal, one of a list, or ``{"has"|"lacks"|"min"|"any": x}`` (``lacks``: a text that does not contain ``x``)."""
     if isinstance(want, dict):
         ((test, arg),) = want.items()
         if test == "any":
             return got is not MISSING
         if got is MISSING or got is None:
             return False
+        if test == "lacks":
+            return isinstance(got, str) and arg not in got
         if test == "min":
             return (len(got) if hasattr(got, "__len__") else got) >= arg
         if test == "has":

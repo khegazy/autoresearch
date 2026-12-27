@@ -525,13 +525,14 @@ def test_a_half_built_instance_is_not_built_over(prepared):
         not in (
             "prepare",
             "phase2",
+            "phase3",
             "lease",
             "live-prepare",
             "live-check",
             "live-rebuild-role",
         )
     ],
-)  # phase2 is a stage of a phase 2 instance: see its own test; the lease is not run by hand; the live stages refuse a dry run
+)  # phase2 and phase3 are stages of a phase 2 and a phase 3 instance: see their own tests; the lease is not run by hand; the live stages refuse a dry run
 def test_dry_run_runs_no_command_for_any_stage(prepared, monkeypatch, capsys, stage):
     def refuse(*args, **kwargs):
         raise AssertionError(f"a dry run ran {args}")
