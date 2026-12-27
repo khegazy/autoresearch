@@ -1089,6 +1089,7 @@ class FlowTools:
         a time (spec Sec. 5.1), so of two intents posted together the second finds the first on the board.
         """
         sub, me = self.sub, agent.lab_id
+        sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
         if problem.id not in {p.id for p in self.view.problems_of(me)}:
             raise Refusal("invalid", f"{problem.id} is not a problem you work on")
@@ -1423,9 +1424,7 @@ class FlowTools:
         request names them: an objection stands until the postdoc agrees, and is not erased by a reworded note.
         """
         sub = self.sub
-        # the marker of write_handoff: the successor proposes the next approach (D-084)
-        if (sub.state_dir / "agents" / agent.lab_id / "handoff").exists():
-            raise Refusal("invalid", "you wrote your handoff note: the lab replaces you with a fresh student, who proposes the next approach; stop now")  # fmt: skip
+        sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
@@ -1573,6 +1572,7 @@ class FlowTools:
 
     def amend_approach(self, agent: Agent, a: AmendApproach) -> dict[str, Any]:
         """Append an amendment to an own approach; one that touches the success test, the evaluation or the pool is refused: it needs the postdoc."""
+        self.sub.refuse_if_leaving(agent)  # the successor inherits the approach (D-219)
         approach = self.mine(agent, Approach, a.approach)
         if a.touches:
             raise Refusal("invalid", f"a change of {', '.join(a.touches)} needs the postdoc: call request_postdoc with reason problem_change")  # fmt: skip
