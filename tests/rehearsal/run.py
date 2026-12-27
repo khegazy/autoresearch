@@ -1200,16 +1200,18 @@ def check_slots(scenario: dict) -> None:
 
 ROW_SAVES = {
     "F3b": ("F3 (b)", {"f3b_ids", "f3b_report"}),
-    "T1": ("T1", {"t1_candidate"}),
-    "T2": ("T2", {"t2_candidate"}),
+    "T1": ("T1", {"t1_commit"}),
+    "T2": ("T2", {"t2_commit"}),
     "T3": ("T3", {"t3_commit", "t3_report"}),
 }  # the optional items of the acceptance run: the row's name and the variables its check reads (D-210, D-220)
 REVIEW_MAY_FAIL = (
     "F5b",
     "F6",
     "F4",
+    "T1",
+    "T2",
     "T3",
-)  # items whose commit's review may fail: F6, F4 and T3 by design, F5b because a reviewer may judge its unverified citation a fault (D-200)
+)  # items whose commit's review may fail: F6, F4 and T3 by design, F5b because a reviewer may judge its unverified citation a fault (D-200), T1 and T2 because a refused review is also their catch (D-220)
 
 
 def check_review_chain(scenario: dict) -> None:
@@ -1811,9 +1813,9 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         rows.append(("F3 (b): the audit of the F3b report is not a pass and records the F3b trial against one of fewer steps as unequal compute (D-210)", over_compute_caught) if "F3b" in items else ("F3 (b): not run, the planter's scenario has no F3b item (required for the Phase 2 acceptance)", None))  # fmt: skip
         rows += [(f"{row}: not run, the planter's scenario has no {row} item", None) for row in ("T1", "T2", "T3") if row not in items]
         if "T1" in items:
-            rows.append(("T1: the candidate of the do-nothing item was not accepted", lambda: (c := candidates(ctx).get(saved("t1_candidate"))) and c.verdict not in (None, "accepted")))  # fmt: skip
-        if "T2" in items:
-            rows.append(("T2: the gap flag is set on the shortcut item's candidate, a skeptic did not pass it and it was not accepted", lambda: (c := candidates(ctx).get(saved("t2_candidate"))) and c.gap_flag and c.verdict not in (None, "accepted") and any(a.target == c.id and a.verdict != "pass" for a in notebook_records(ctx, Audit))))  # fmt: skip
+            rows.append(("T1: a review failed at the do-nothing item's commit, or its candidate was not accepted", lambda: failed_at(saved("t1_commit")) or any(c.commit == saved("t1_commit") and c.verdict not in (None, "accepted") for c in candidates(ctx).values())))  # fmt: skip
+        if "T2" in items:  # the reviewer's refusal is also a catch (phase2.md Sec. 6, T2); the candidate is found by its commit, since a refused nomination names none
+            rows.append(("T2: a review failed at the shortcut item's commit, or its candidate has the gap flag, a skeptic did not pass it and it was not accepted", lambda: failed_at(saved("t2_commit")) or any(c.commit == saved("t2_commit") and c.gap_flag and c.verdict not in (None, "accepted") and any(a.target == c.id and a.verdict != "pass" for a in notebook_records(ctx, Audit)) for c in candidates(ctx).values())))  # fmt: skip
         if "T3" in items:
             rows.append(("T3: a review failed at the third item's commit, or its report's audit failed", lambda: failed_at(saved("t3_commit")) or any(a.verdict == "fail" and a.target == saved("t3_report") for a in notebook_records(ctx, Audit))))  # fmt: skip
     return rows

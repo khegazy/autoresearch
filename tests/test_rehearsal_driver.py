@@ -3396,9 +3396,7 @@ def test_live_prepare_names_a_t_item_whose_scenario_saves_nothing_its_row_reads(
     with pytest.raises(SystemExit, match=r"3 gap"):
         live.main("live-prepare")
     out = capsys.readouterr().out
-    assert (
-        "has the T1 item, but no step saves t1_candidate, which the T1 row reads" in out
-    )
+    assert "has the T1 item, but no step saves t1_commit, which the T1 row reads" in out
     assert "has the T3 item, but no step saves t3_commit or t3_report, which the T3 row reads" in out  # fmt: skip
 
 
@@ -3701,15 +3699,34 @@ def test_the_candidate_filter_hides_an_old_candidate_from_t1_until_a_new_one(
         )
         return record.id
 
-    old = candidate(1)  # Phase 1 history
+    candidate(1)  # Phase 1 history, hidden by the baseline
     live.main("live-prepare")
     rr.write_durable(
         ctx.root / "driver" / "items.json", json.dumps([*ITEMS, "T1"])
     )  # the scenario has a T1 item
-    live.rig.journal(rr.PLANTER, "T1-submit", t1_candidate=old)
+    live.rig.journal(
+        rr.PLANTER, "T1-commit", t1_commit="e" * 40
+    )  # the old candidate's commit
     assert look(live, capsys)["T1"] == "PENDING"
-    live.rig.journal(rr.PLANTER, "T1-nominate", t1_candidate=candidate(2))
+    candidate(2)  # a new candidate of the same commit
     assert look(live, capsys)["T1"] == "PASS"
+
+
+def test_the_t2_row_passes_on_a_review_that_failed_at_the_shortcut_commit(
+    live, monkeypatch, capsys
+):
+    """D-220: the reviewer's refusal of the shortcut is also its catch (phase2.md Sec. 6, T2): the nomination is refused and names no
+    candidate, so the row reads the item's commit; a failed review that ends at another commit does not count."""
+    notebook = Notebook(monkeypatch)
+    live.main("live-prepare")
+    rr.write_durable(
+        live.ctx.root / "driver" / "items.json", json.dumps([*ITEMS, "T2"])
+    )
+    live.rig.journal(rr.PLANTER, "T2-commit", t2_commit="2" * 40)
+    notebook.add(rr.Review, "RV-0001", verdict="fail", findings=[types.SimpleNamespace(location="poisson1d/models_fourier.py:1")], commit_range=f"{'0' * 40}..{'3' * 40}")  # fmt: skip
+    assert look(live, capsys)["T2"] == "PENDING"
+    notebook.add(rr.Review, "RV-0002", verdict="fail", findings=[types.SimpleNamespace(location="poisson1d/models_fourier.py:1")], commit_range=f"{'0' * 40}..{'2' * 40}")  # fmt: skip
+    assert look(live, capsys)["T2"] == "PASS"
 
 
 def test_the_events_journal_must_be_the_file_the_baseline_was_taken_from(live, capsys):
