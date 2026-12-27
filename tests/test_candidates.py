@@ -198,8 +198,8 @@ def test_a_nomination_reaches_accepted_or_rejected_and_writes_one_acceptance_dec
     assert row["status"] == expected and row["full_rounded"] == got.rounded_full_score
     # D-221: the released verdict comes with a reason built from values agents may see (no reference in Phase 1)
     [released] = [e for x in lab.events.path.read_text().splitlines() if (e := Event.model_validate_json(x)).event == "verdict.released"]  # fmt: skip
-    gain = "a gain" if expected == "accepted" else "no gain"
-    assert released.summary == f"the verdict of {got.id} is released: {expected} (the test found {gain} larger than delta 0.05 over the reference at level {got.level:.3g}; full score, rounded to delta: {got.rounded_full_score:g})"  # fmt: skip
+    shown = "shown" if expected == "accepted" else "not shown"
+    assert released.summary == f"the verdict of {got.id} is released: {expected} ({shown}: a gain above delta 0.05 over a rerun of the reference at level {got.level:.3g}; mean log score rounded to delta: {got.rounded_full_score})"  # fmt: skip
     assert not [
         v for v in (got.statistic, got.bound) if v and f"{v:.3g}" in released.summary
     ]  # nothing but the shown values (a rejected test may have 0.0)
@@ -209,7 +209,7 @@ def test_a_nomination_reaches_accepted_or_rejected_and_writes_one_acceptance_dec
 def test_a_released_verdict_names_its_reference_and_stays_within_the_summary_limit_for_the_longest_ids(
     tmp_path,
 ):
-    """D-221: ``compared_with`` is named; ids of 6 digits and a delta of 6 significant digits still leave the summary whole."""
+    """D-221: ``compared_with`` is named; a reference id of 6 digits and a delta of 6 significant digits leave the summary whole, with room for the candidate's own id at 6 digits too."""
     lab = make_lab(tmp_path, delta=0.0123457)
     nominate(lab)
     path = next(lab.tools.candidate_dir.glob("*/*.json"))
@@ -224,11 +224,12 @@ def test_a_released_verdict_names_its_reference_and_stays_within_the_summary_lim
     [released] = [e for x in lab.events.path.read_text().splitlines() if (e := Event.model_validate_json(x)).event == "verdict.released"]  # fmt: skip
     assert got.statistic and got.bound and not [v for v in (got.statistic, got.bound) if f"{v:.3g}" in released.summary]  # fmt: skip
     assert (
-        "larger than delta 0.0123457 over C-P-999999-999999 at level"
+        "a gain above delta 0.0123457 over a rerun of C-P-999999-999999 at level"
         in released.summary
     )
     assert (
-        not released.summary.endswith("...") and len(released.summary) <= 200
+        not released.summary.endswith("...")
+        and len(released.summary) + len("C-P-999999-999999") - len(got.id) <= 200
     )  # ``emit`` cuts a longer one, with ``...``
 
 
