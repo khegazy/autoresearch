@@ -1103,13 +1103,18 @@ def write_items(ctx: Ctx, scenario: dict) -> None:
 
 
 def check_approval_split(
-    settings: dict, site: dict, scenario: dict, strict: bool = False
+    settings: dict,
+    site: dict,
+    scenario: dict,
+    strict: bool = False,
+    done: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Phase 2: ``budget.approval.per_batch`` must hold the F3 batch of the planter's ``scenario`` (its ``F3-submit`` step) and let a single trial through (neither above ``per_trial`` nor ``per_batch``); the one trial of each of its ``F3b-submit`` (D-210), ``T1-submit``, ``T2-submit`` and ``T3-submit`` steps, if it has them, must not be held either. ``prepare`` checks its derived settings against the public scenario; ``live_prepare`` the live lab's own against the private one (the template that step names; ``strict``: a name that is not a template of the lab is an error, where the rehearsal's derived lab has the one template, whatever the scenario calls it).
 
     ``Submission.submit_trial`` runs every trial of an approach at the approach's ``trial_steps``, not at the template's ``max_steps``, so both sizes are priced at the ``trial_steps`` of the
     last ``write_approach_note`` step before ``F3-submit`` that saves the variable that step's ``approach`` names (``${approach}``; the lab refuses a note without ``trial_steps``), with the lab's own
     ``Submission.quote`` on the derived templates: a change of ``seconds_per_step``, of the planter's seeds or of its trial length fails here and not at the site run (the F3 (a) row needs the batch held for an approval). The message is kept under 150 characters, which ``live_prepare`` prints of an error (:func:`scrub`), and gives both sizes in node-hours, the range of ``per_batch`` that holds the batch and lets one trial through; the rehearsal's own value is :data:`APPROVAL_PER_BATCH`.
+    A submit step named in ``done`` (the planter's done steps, :func:`live_rebuild_role`) is not priced: it will not run again, and the owner may have moved the approval thresholds since (D-220: ``per_batch`` raised once F3 (a) passed).
 
     Raises
     ------
@@ -1130,6 +1135,8 @@ def check_approval_split(
         ) is None:
             if submit == "F3-submit":
                 raise StageError("the planter's scenario has no F3-submit step")
+            continue
+        if submit in done:
             continue
         step, item = steps[at], submit.removesuffix("-submit")
         name = re.fullmatch(r"\$\{(\w+)\}", str(step["args"].get("approach", "")))
@@ -1964,7 +1971,7 @@ def live_rebuild_role(ctx: Ctx) -> None:
 
     For a live lab whose ``live-prepare`` is done and whose planter program must change (D-190): ``live-prepare`` rewrites the file only with ``--force``, which moves the baseline
     that ``live-check`` counts from. This stage never moves the baseline and does not look for leftover files of the scripted run. It checks the new scenario as ``live-prepare`` does
-    (:func:`check_review_chain`, :func:`check_approval_split` ``strict``), and rewrites the item order (:func:`write_items`) only when the old one is a subsequence of the new scenario's
+    (:func:`check_review_chain`, :func:`check_approval_split` ``strict``, without the submit steps the planter has done), and rewrites the item order (:func:`write_items`) only when the old one is a subsequence of the new scenario's
     (an item added, as F3b was to the running planter, D-210: ``agent.main`` skips the done steps and waits at the new item's ``go-<item>`` step, :func:`go_ready` releases it after the previous item's ``-done``, and ``live-check`` writes the first missing go file).
     A role file is mounted when the agent's container starts, so what to do on the live lab, in this order:
 
@@ -1983,14 +1990,15 @@ def live_rebuild_role(ctx: Ctx) -> None:
         If the scenario folder cannot be built into a role file (:func:`build_private_role_file`: outside the public repository, a scenario for the slot, its output folder mode 700), the new scenario fails the review-chain or approval-split check, an item of the old order is dropped or reordered, an item is inserted before one the planter has started and not finished, or git cannot say whether the file is tracked.
     """
     folder, role, s = ctx.private / "planter", ctx.private / "planter" / "role.md", raw(ctx.private)
+    done = done_steps(ctx, ctx.planter)
     try:
         (scenario,) = (sc for a, sc in load_scenarios(folder=folder).items() if a.split("-")[0] == PLANTER_SLOT)  # fmt: skip
         check_slots(scenario)
         check_review_chain(scenario)
-        check_approval_split(s, yaml.safe_load(Path(s["paths"]["site_file"]).read_text()), scenario, strict=True)
+        check_approval_split(s, yaml.safe_load(Path(s["paths"]["site_file"]).read_text()), scenario, strict=True, done=done)
     except Exception as error:  # a failed check's own sentence (it names steps and items only); any other error by its type: its text may hold a path or a lab.yaml value
         raise StageError(scrub(str(error) if isinstance(error, StageError) else type(error).__name__, "see the planter's scenario", type(error).__name__)) from error  # fmt: skip
-    old, new, done = planter_items(ctx), scenario_items(scenario), done_steps(ctx, ctx.planter)
+    old, new = planter_items(ctx), scenario_items(scenario)
     kept = iter(new)  # ``in`` on an iterator consumes it up to the match: a subsequence test
     if not all(item in kept for item in old):
         raise StageError(f"the new scenario drops or reorders an item of the running one: {old} is not a subsequence of {new}")  # fmt: skip

@@ -4081,6 +4081,12 @@ def test_live_rebuild_role_adds_an_item_to_the_order_and_refuses_a_dropped_or_re
     live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.5))
     with pytest.raises(SystemExit, match=r"must lie between"):
         live.main("live-rebuild-role")
+    live.rig.journal(
+        rr.PLANTER, "F3-submit"
+    )  # D-220: a done F3 batch is not priced again
+    capsys.readouterr()
+    live.main("live-rebuild-role")
+    assert "live-rebuild-role ok" in capsys.readouterr().out
     live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.1))
     add_f3b(live, [1])
     capsys.readouterr()
