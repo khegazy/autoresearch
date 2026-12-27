@@ -4259,3 +4259,17 @@ quiet moment instead.
   `questions_for_professor` stay in the record; the postdoc uses `ask_professor`.
 - **Reverse if:** meetings run past the board's 100-entry limit, or a Phase 3 run shows invitees missing the deadline
   because a long job was running (then the deadline, not the turn order, is the setting to change).
+
+**D-235. Away mode as built: one start check, a held list resumed in order, an unreadable state counting as away (lead, 27 Dec 2026; Phase 3 plan, package AW).**
+- **Why.** Plan L1101 and C-64 set the numbers; the build had to make "paused while away" hold against every way a
+  student starts. Its review found that a lab-wide pause and resume, a usage resume, `replace` and `retire` all started
+  held students, that the owner's `resume <student>` answered ok while doing nothing, that a failed start re-queued at
+  every cycle (one `agent.died` each), and that a corrupt `away.json` locked out `away off`.
+- **What is decided.** `Control.away_blocks(agent)` is the single test on every start path. `away off` resumes every
+  student it held, staggered. The owner's `resume <student>` while away is refused with the reason. One orphan re-queue
+  serves the usage and away cycles; a failed start is reported once and held until the owner resumes it (this also
+  changes the usage cycle, which re-queued every cycle). An unreadable `away.json` counts as away (fail closed); `on`
+  and `off` overwrite it. "Waits for the professor" is one rule, `records.reports_awaiting_professor`, shared with the
+  console's "Needs you" and `lab_state`. The stand-in may use the switch (it plays the professor; row P3-AW needs it).
+  Gated on `lab.phase >= 3`. Deferred: the one-summary record of the away period; reloading `away.*`.
+- **Reverse if:** the owner wants away mode to stop urgent email, or a failed start to be retried on its own.

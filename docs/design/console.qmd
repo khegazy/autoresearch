@@ -144,11 +144,11 @@ The Phase 1 pages:
   pages; `Checkers.count` moves tagged trials out of `counted` (counting only, no score changes).
 - **Agents.** Role, state and stop reason, the time of the latest line of the agent in the proxy
   request log, refusal counts per rule (counts only), and the buttons pause, stop, resume and, for
-  students only, replace.
+  students only, replace. From `lab.phase` 3, an away-mode switch (form `/away`, button `on` or `off`) calls `Control.command("away")`.
 - **Leaderboard.** `TrialTools.ranked` for each problem: rank, candidate, status, the full score
   rounded to `delta`, and the working mean. It never returns the ranking keys.
 - **Digest.** Every digest with the postdoc's commentary, newest first, `?q=` a case-blind text search (printable ASCII, at
-  most 100 characters, `console.FILTERS`), a "mark read" button on each (`digest_read`), and the items whose originator is
+  most 100 characters, `console.FILTERS`), from phase 3 the digests of the owner's last away period (`state/away.json`) listed by id above them, a "mark read" button on each (`digest_read`), and the items whose originator is
   `professor_present`, each with "not mine" (`originator_disowned`).
 - **Findings, Library, Plan and the idea board (D-229).** Each page is built for both consoles with R-SHOW and R-VIEW, in
   `Console.render`; none reads outside the lab's lock, so `Console.wanted` is unchanged. `/findings` (`?problem=`, `?q=`)

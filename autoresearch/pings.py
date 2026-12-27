@@ -149,6 +149,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "meeting.unsealed": ("journal", False, "research"),  # a round's positions were unsealed (all in, or the deadline passed): they are in the meeting's thread, the skeptic's critique follows (``Meetings.step``; ``lab_view.ADDRESSED``)
     "meeting.critiqued": ("journal", False, "research"),  # the critique of a round is in (the skeptic's, or the lab's "not finished"): news for the postdoc and the convener, who write the synthesis (``Meetings.write_critique``)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
+    "away.on": ("journal", False, "research"),  # the owner turned away mode on (``Control.set_away``, Phase 3): journal only; urgent pings go on as routed
+    "away.off": ("journal", False, "research"),  # the owner turned away mode off; the students resume (``Control.away_cycle``)
 }  # fmt: skip
 # Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
 # lab or student (Q-FLOW-3, 19 Dec 2026), of a stalled lab, and of a student with no progress for 6 hours, which the stand-in cannot

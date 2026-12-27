@@ -1451,6 +1451,18 @@ def disowned_items(decisions: list[Decision]) -> set[str]:
     return {d.target for d in decisions if d.kind == "originator_disowned"}
 
 
+def reports_awaiting_professor(
+    reports: Iterable[Report], decisions: list[Decision]
+) -> list[Report]:
+    """Return the reports whose latest mark is the postdoc's acceptance: they wait for the professor ("Needs you", the postdoc's ``lab_state``, away mode)."""
+    return [
+        r
+        for r in reports
+        if getattr(current_mark(decisions, r.id), "value", None)
+        == "accepted_by_postdoc"
+    ]
+
+
 def approach_ended(report: Report, mark: Decision) -> bool:
     """Say whether ``mark`` on ``report`` ended its approach (D-050): the professor rejected it, or approved a closing report.
 
