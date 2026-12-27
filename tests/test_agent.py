@@ -408,6 +408,7 @@ def test_podman_env_is_minimal(tmp_path):
     assert podman_env(tmp_path) == {
         "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SCRATCH": str(tmp_path),
         "USER": pwd.getpwuid(os.getuid()).pw_name,
+        "UMOUNT_WAIT_RETRIES": "43200", "UMOUNT_WAIT_DELAY": "60",
     }  # fmt: skip
 
 
