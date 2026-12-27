@@ -1805,10 +1805,12 @@ def go_text(ctx: Ctx, item: str) -> str | None:
 
 def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
     """May ``go_<items[n]>`` be written? The previous item's ``<item>-done`` step is in the planter's journal; for the first item both students (:data:`STUDENTS`) have submitted a trial: in the live lab each slot has a trial of its own among the runs after the baseline (the students are real, with no scripted journal), in the rehearsal each journal shows ``ov-submit``.
-    In the rehearsal CAP and DC (:data:`PROBLEM_ITEMS`) also wait for the scripted postdoc to open their problem: the planter's MT may end
-    without a meeting (``MT-invited`` is soft), and :func:`go_text` refuses an id the notebook lacks (found by CI on a slow runner, 27 Dec 2026)."""
+    In the rehearsal CAP and DC (:data:`PROBLEM_ITEMS`) also wait until the scripted postdoc has opened their problem: the notebook holds the id of :attr:`Ctx.problems` and the postdoc's journal has saved it
+    (the two checks of :func:`go_text`, which otherwise ends the stage; the planter's MT may end without a meeting, ``MT-invited`` being soft, and the notebook and the journal are two files that are not
+    written at one instant; found by CI on a slow runner, 27 Dec 2026)."""
     if n:
-        opened = ctx.live or items[n] not in PROBLEM_ITEMS or f"{items[n].lower()}_problem" in scope(ctx, "postdoc")
+        problem = ctx.problems.get(items[n])
+        opened = ctx.live or items[n] not in PROBLEM_ITEMS or problem is None or (problem in {p.id for p in list_records(ctx.notebook, Problem)} and f"{items[n].lower()}_problem" in scope(ctx, "postdoc"))  # fmt: skip
         return opened and f"{items[n - 1]}-done" in done_steps(ctx, ctx.planter)
     if ctx.live:  # by slot: a replaced student is student1-g2
         return {slot_of(s) for s in STUDENTS} <= {slot_of(r.get("student")) for r in runs(ctx, "agent")}

@@ -1273,16 +1273,25 @@ def test_set_per_batch_commits_the_value_while_serve_is_down(tmp_path, monkeypat
     assert commits(ctx.private) == "2"
 
 
-def test_cap_and_dc_wait_in_the_rehearsal_until_the_scripted_postdoc_opened_their_problem(
+def test_cap_and_dc_wait_in_the_rehearsal_until_the_notebook_has_their_problem_and_the_scripted_postdoc_saved_it(
     tmp_path, monkeypatch
 ):
-    ctx = rr.Ctx(tmp_path / "root", tmp_path / "src", phase=3)
-    items = ["MT", "CAP", "AP"]
+    ctx = rr.Ctx(
+        tmp_path / "root", tmp_path / "src", phase=3, problems={"CAP": "P-003"}
+    )
+    items, in_notebook, saved = ["MT", "CAP", "AP"], [], {}
     monkeypatch.setattr(rr, "done_steps", lambda ctx, who: {"MT-done", "CAP-done"})
-    monkeypatch.setattr(rr, "scope", lambda ctx, who: {})
+    monkeypatch.setattr(rr, "scope", lambda ctx, who: saved)
+    monkeypatch.setattr(rr, "list_records", lambda *a: in_notebook)
     assert not rr.go_ready(ctx, items, 1) and rr.go_ready(ctx, items, 2)
-    monkeypatch.setattr(rr, "scope", lambda ctx, who: {"cap_problem": "P-003"})
+    saved["cap_problem"] = (
+        "P-003"  # the journal is ahead of the notebook (CI, 27 Dec 2026): go_text would raise "no such problem"
+    )
+    assert not rr.go_ready(ctx, items, 1)
+    in_notebook.append(types.SimpleNamespace(id="P-003"))
     assert rr.go_ready(ctx, items, 1)
+    saved.clear()  # the notebook is ahead of the journal: go_text would raise "opened None for it"
+    assert not rr.go_ready(ctx, items, 1)
 
 
 def test_the_go_file_takes_the_problem_the_scripted_postdoc_opened_and_refuses_another(
