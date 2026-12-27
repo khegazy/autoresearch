@@ -1,0 +1,447 @@
+"""Reversal, rejection tags and alert holds (Phase 3 plan package DC2; spec Sec. 3.2, Sec. 4; Plan L294, L531).
+
+``lab3`` of ``test_direction_change`` is P-001 with A-001 (student1-g1) and P-002 with A-002 (student2-g1); the tests add A-003, a refinement
+of student1-g1 that builds on A-001, and A-004 of student2-g1 that builds on A-001. Trials are planted counted, as a lab that ran for a while holds them.
+"""
+
+import pytest
+from autoresearch.checkers import Checkers
+from autoresearch.durable import read_jsonl
+from autoresearch.lab_tools import Refusal
+from autoresearch.records import (
+    Alert,
+    Approach,
+    Finding,
+    Report,
+    Response,
+    append_decision,
+    find_record,
+    read_decisions,
+    record_sha256,
+    write_record,
+)
+from autoresearch.submission import SubmitTrial
+from autoresearch.trial import utc_now
+from pydantic import ValidationError
+
+from helpers import init_project, make_agent, plant_lab, plant_run
+from test_checkers import git
+from test_console import Rig
+from test_direction_change import PHASE_3, lab3
+
+NOW = "2026-12-22T10:00:00Z"
+CASES = {"c1": {"rel_l2": 0.4}}
+
+
+def approach(lab, ident, student, builds_on=(), refines=None, status="agreed"):
+    write_record(lab.notebook, Approach(
+        id=ident, originator=student, created_at=utc_now(), problem="P-001", claim="c", first_decisive_test="t", kill_criterion="k",
+        budget_request={"node_hours_milli": 500, "trials": 4}, method_family="m", component_changed="c", data_used="none", builds_on=list(builds_on),
+        template="poisson", trial_steps=100, status=status, student=student, branch=f"idea/{ident}", refines=refines,
+    ))  # fmt: skip
+
+
+def planted(lab, ident, student, seed=0, state="counted", **record):
+    return plant_run(
+        lab,
+        "agent",
+        seed,
+        state=state,
+        approach=ident,
+        student=student,
+        cases=CASES,
+        **record,
+    )
+
+
+def world(tmp_path, phase=3):
+    """lab3 with A-003 (a refinement of student1-g1 building on A-001) and A-004 (student2-g1, building on A-001), one counted trial each, and A-001's own."""
+    lab = lab3(tmp_path, phase=phase)
+    approach(lab, "A-003", "student1-g1", builds_on=["A-001"], refines="baseline")
+    approach(lab, "A-004", "student2-g1", builds_on=["A-001"])
+    lab.t = {name: planted(lab, ident, student, seed) for seed, (name, ident, student) in enumerate((("a1", "A-001", "student1-g1"), ("a2", "A-002", "student2-g1"), ("a3", "A-003", "student1-g1"), ("a4", "A-004", "student2-g1")))}  # fmt: skip
+    lab.checkers = Checkers(lab.sub, lab.tools, None)
+    return lab
+
+
+def states(lab):
+    return {name: lab.sub.state(t) for name, t in lab.t.items()}
+
+
+def tagged_events(lab):
+    return [e for e in read_jsonl(lab.events.path) if e["event"] == "work.tagged"]
+
+
+def news_for(lab, student):
+    return lab.route(make_agent(student), "GET", "/lab/v1/hooks/post_tool")[1]["text"]
+
+
+def reject_result(lab, report="RP-001"):
+    """The postdoc accepts a report of A-001 and the professor rejects it, through the console's own form; return the rig."""
+    lab.write_report(report)
+    found, body = find_record(lab.notebook, Report, report)
+    append_decision(lab.decisions, kind="mark", by="postdoc", target=report, value="accepted_by_postdoc", verdict="good", record_sha256=record_sha256(found, body))  # fmt: skip
+    rig = Rig(lab.root / "console", "professor", lab=lab)
+    assert rig.login().status_code == 303
+    assert rig.act("/mark", report=report, sha256=record_sha256(found, body), button="reject", reason="the result is wrong").status_code in (200, 303)  # fmt: skip
+    return rig
+
+
+# ---------------------------------------------------------------------------------- the rejection spreads
+
+
+def test_a_rejected_results_descendant_approach_is_tagged_and_its_student_told(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    reject_result(lab)
+    tags = lab.sub.tags()
+    assert tags["built_on_rejected"] == {
+        lab.t["a3"],
+        lab.t["a4"],
+    }  # A-003 and A-004 build on A-001; the rejected approach itself and A-002 do not
+    assert tags["refinement_reversed"] == tags["alert_hold"] == set()
+    [news] = tagged_events(lab)
+    assert (news["subject"], news["data"]["agent"]) == (
+        "A-001",
+        ["student1-g1", "student2-g1"],
+    )
+    assert "work.tagged" in news_for(lab, "student2-g1") and "work.tagged" in news_for(
+        lab, "student1-g1"
+    )  # told after the next tool call
+    lab.checkers.count()
+    assert states(lab) == {
+        "a1": "counted",
+        "a2": "counted",
+        "a3": "reviewed",
+        "a4": "reviewed",
+    }
+
+
+def test_a_later_mark_that_sends_the_report_back_lifts_the_spread(tmp_path):
+    lab = world(tmp_path)
+    reject_result(lab)
+    lab.checkers.count()
+    found, body = find_record(lab.notebook, Report, "RP-001")  # fmt: skip
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="sent_back_by_professor", reason="look again", record_sha256=record_sha256(found, body))  # fmt: skip
+    lab.checkers.count()
+    assert set(states(lab).values()) == {"counted"}
+
+
+def test_a_rejection_tags_nothing_at_phase_2(tmp_path):
+    lab = world(tmp_path, phase=2)
+    reject_result(lab)
+    assert lab.sub.tags() == {} and tagged_events(lab) == []
+    lab.checkers.count()
+    assert set(states(lab).values()) == {"counted"}
+
+
+# ---------------------------------------------------------------------------------- counting, not scoring
+
+
+def test_a_tagged_trial_stops_counting_and_its_candidates_rank_is_unchanged(tmp_path):
+    lab = plant_lab(tmp_path, lab_changes=PHASE_3)
+    lab.checkers = Checkers(lab.sub, lab.tools, None)
+    before = lab.tools.ranked("P-001")
+    mine = [
+        t
+        for t, r in lab.sub.runs.items()
+        if r.kind == "agent" and r.approach == "A-001" and lab.sub.state(t) == "counted"
+    ]
+    other = next(
+        t
+        for t, r in lab.sub.runs.items()
+        if r.kind == "agent" and r.approach == "A-002"
+    )
+    assert mine
+    append_decision(lab.decisions, kind="refinement_reversal", by="professor", target="A-001", value={"node_hours_milli": 1, "trials": 1}, reason="a slip")  # fmt: skip
+    lab.checkers.count()
+    assert {lab.sub.state(t) for t in mine} == {"reviewed"} and lab.sub.state(
+        other
+    ) == "counted"
+    assert all(lab.sub.last[t]["held_by"] == "refinement_reversed" for t in mine)
+    assert (
+        lab.tools.ranked("P-001") == before
+    )  # the score and the verdict are not touched
+    lab.checkers.count()  # a second pass changes nothing: the move back is not undone, and not repeated
+    assert {lab.sub.state(t) for t in mine} == {"reviewed"}
+
+
+def test_an_alert_hold_lifts_when_the_alert_is_cleared_and_the_trials_count_again(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    append_decision(lab.decisions, kind="alert_hold", by="stand_in", target="AL-0001", value={"trials": [lab.t["a1"]]}, reason="suspect")  # fmt: skip
+    lab.checkers.count()
+    assert states(lab)["a1"] == "reviewed"
+    append_decision(lab.decisions, kind="alert_cleared", by="professor", target="AL-0001", reason="a false alarm")  # fmt: skip
+    lab.checkers.count()
+    assert states(lab)["a1"] == "counted" and "held_by" not in lab.sub.last[lab.t["a1"]]
+
+
+def test_a_trial_tagged_while_scored_waits_for_the_tag_and_counts_when_it_is_lifted(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    t = lab.t["a1"]
+    (
+        lab.sub.move([t], "reviewed", review="RV-001"),
+        lab.sub.move([t], "counted", review="RV-001"),
+    )  # already counted: the tag moves it back
+    append_decision(lab.decisions, kind="alert_hold", by="professor", target="AL-0001", value={"trials": [t]}, reason="x")  # fmt: skip
+    lab.checkers.count()
+    assert lab.sub.state(t) == "reviewed"
+
+
+def test_the_decisions_check_their_value_and_their_writer(tmp_path):
+    lab = world(tmp_path)
+    for entry in (
+        {
+            "kind": "alert_hold",
+            "by": "professor",
+            "target": "AL-0001",
+            "value": {"trials": []},
+        },  # no reason
+        {
+            "kind": "alert_hold",
+            "by": "postdoc",
+            "target": "AL-0001",
+            "value": {"trials": []},
+            "reason": "r",
+        },  # not a human
+        {
+            "kind": "refinement_reversal",
+            "by": "professor",
+            "target": "A-003",
+            "value": {"trials": 1},
+            "reason": "r",
+        },  # a key missing
+        {
+            "kind": "refinement_reversal",
+            "by": "professor",
+            "target": "A-003",
+            "value": "all",
+            "reason": "r",
+        },
+    ):
+        with pytest.raises(ValidationError):
+            append_decision(lab.decisions, **entry)
+
+
+# ---------------------------------------------------------------------------------- the alert hold
+
+
+@pytest.fixture
+def alerted(tmp_path):
+    """A lab whose project has ``model.py`` on main, one trial at a commit that changed it and one at a commit that left it as it is, and an open alert on it."""
+    lab = lab3(tmp_path)
+    main = init_project(lab, {"model.py": "x = 1\n", "other.py": "y = 1\n"})
+    project = lab.root / "project"
+    lab.main, commits = main, {}
+    for name, files in (
+        ("changed", {"model.py": "x = 2\n"}),
+        ("same", {"other.py": "y = 2\n"}),
+    ):
+        git(project, "checkout", "-q", "-B", name, main)
+        for file, text in files.items():
+            (project / file).write_text(text)
+        git(project, "add", "-A"), git(project, "commit", "-qm", name)
+        commits[name] = git(project, "rev-parse", "HEAD")
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=utc_now(), scope={"paths": ["model.py"]}, reason="a bug", main_commit=main))  # fmt: skip
+    lab.t = {
+        "changed": planted(lab, "A-001", "student1-g1", 0, commit=commits["changed"]),
+        "same": planted(lab, "A-001", "student1-g1", 1, commit=commits["same"]),
+        "same_s2": planted(lab, "A-002", "student2-g1", 2, commit=commits["same"]),
+        "running": planted(
+            lab, "A-001", "student1-g1", 3, state="running", commit=commits["same"]
+        ),  # not finished: the gate holds it, the tag does not
+        "hidden": plant_run(
+            lab,
+            "full_eval",
+            4,
+            state="counted",
+            approach="A-001",
+            commit=commits["same"],
+        ),
+    }
+    lab.checkers = Checkers(lab.sub, lab.tools, None)
+    return lab
+
+
+def test_an_alert_hold_tags_only_finished_trials_whose_commit_holds_the_suspect_blob(
+    alerted,
+):
+    lab = alerted
+    made = lab.flow.tag_work(
+        "professor", "alert_hold", "AL-0001", "the file is wrong on main"
+    )
+    assert made == {"tagged": sorted([lab.t["same"], lab.t["same_s2"]])}
+    [decision] = (
+        d for d in read_decisions(lab.decisions.path) if d.kind == "alert_hold"
+    )
+    assert (decision.by, decision.target, decision.value) == (
+        "professor",
+        "AL-0001",
+        {"trials": made["tagged"]},
+    )
+    assert lab.sub.tags()["alert_hold"] == set(made["tagged"])
+    lab.checkers.count()
+    assert [
+        lab.sub.state(lab.t[k]) for k in ("changed", "same", "same_s2", "hidden")
+    ] == ["counted", "reviewed", "reviewed", "counted"]
+    [news] = tagged_events(lab)
+    assert news["data"]["agent"] == [
+        "student1-g1",
+        "student2-g1",
+    ] and "work.tagged" in news_for(lab, "student2-g1")
+
+
+def test_an_alert_hold_is_refused_for_a_cleared_alert_and_when_no_finished_trial_holds_the_blob(
+    alerted,
+):
+    lab = alerted
+    for t in ("same", "same_s2"):
+        lab.sub.move(
+            [lab.t[t]], "reviewed", review=None
+        )  # a trial that counted, then left: still finished, so still held by the tag
+    append_decision(
+        lab.decisions,
+        kind="alert_cleared",
+        by="professor",
+        target="AL-0001",
+        reason="fixed",
+    )
+    with pytest.raises(Refusal, match="cleared"):
+        lab.flow.tag_work("professor", "alert_hold", "AL-0001", "r")
+    write_record(lab.notebook, Alert(id="AL-0002", originator="postdoc", created_at=utc_now(), scope={"paths": ["nothing_here.py"]}, reason="x", main_commit=lab.main))  # fmt: skip
+    with pytest.raises(Refusal, match="no finished trial"):
+        lab.flow.tag_work("professor", "alert_hold", "AL-0002", "r")
+    assert [
+        d for d in read_decisions(lab.decisions.path) if d.kind == "alert_hold"
+    ] == []
+
+
+# ---------------------------------------------------------------------------------- the reversal
+
+
+def test_the_reversal_writes_off_exactly_the_refinements_spent_node_hours_and_stops_it(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    live = planted(lab, "A-003", "student1-g1", 7, state="running")
+    finding = Finding(id="F-0001", originator="student1-g1", created_at=NOW, problems=["P-001"], claim="c", category="method_works", evidence_trial_ids=[lab.t["a3"]], responses={"student2-g1": Response(response="use", reason="r", at=NOW)})  # fmt: skip
+    write_record(lab.notebook, finding)
+    assert (
+        lab.sub.spent(kinds={"agent"}, approach="A-003")[0] > 50
+    )  # the counted trial's 0.05 node-hours and the running one's reservation
+    made = lab.flow.tag_work("professor", "refinement_reversal", "A-003", "a bad slip")
+    spent = lab.sub.spent(
+        kinds={"agent"}, approach="A-003"
+    )  # what the stopped approach spent: the counted trial's 50 milli-node-hours, the cancelled one's reservation given back
+    assert spent == (50, 2)
+    [decision] = (
+        d for d in read_decisions(lab.decisions.path) if d.kind == "refinement_reversal"
+    )
+    assert (decision.target, decision.value, decision.reason) == ("A-003", {"node_hours_milli": spent[0], "trials": spent[1]}, "a bad slip")  # fmt: skip
+    assert (
+        lab.sub.spent(kinds={"agent"}, approach="A-003") == spent
+    )  # nothing is refunded: the charge stays, and is now recorded as written off
+    assert made == {"tagged": sorted([lab.t["a3"], live])}
+    assert find_record(lab.notebook, Approach, "A-003")[0].status == "abandoned"
+    assert lab.sub.state(live) == "cancelled"  # a trial not yet finished is stopped
+    with pytest.raises(Refusal) as refused:
+        lab.sub.submit_trial(
+            make_agent("student1-g1"),
+            SubmitTrial(template="poisson", seeds=[0], approach="A-003"),
+        )
+    assert refused.value.code == "approach_not_agreed"
+    [news] = tagged_events(
+        lab
+    )  # the approach's student, and the student whose `use` rests on its finding
+    assert news["subject"] == "A-003" and news["data"]["agent"] == ["student1-g1", "student2-g1"] and "F-0001" in news["summary"]  # fmt: skip
+    lab.checkers.count()
+    assert states(lab)["a3"] == "reviewed" and states(lab)["a1"] == "counted"
+    with pytest.raises(Refusal, match="not a refinement that is still running"):
+        lab.flow.tag_work("professor", "refinement_reversal", "A-003", "again")
+    with pytest.raises(Refusal, match="not a refinement that is still running"):
+        lab.flow.tag_work(
+            "professor", "refinement_reversal", "A-001", "not a refinement"
+        )
+
+
+# ---------------------------------------------------------------------------------- the console
+
+
+def test_the_consoles_forms_reverse_and_hold_with_csrf_for_both_consoles(tmp_path):
+    lab = world(tmp_path)
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=utc_now(), scope={"paths": ["model.py"]}, reason="a bug", main_commit="a" * 40))  # fmt: skip
+    rig = Rig(lab.root / "console", "stand_in", lab=lab)
+    assert rig.login().status_code == 303
+    page = rig.get("/experiments/A-003").text
+    assert 'action="/reverse"' in page and 'value="A-003"' in page
+    assert (
+        'action="/reverse"' not in rig.get("/experiments/A-001").text
+    )  # not a refinement
+    assert 'action="/hold"' in rig.get("/needs").text
+    assert (
+        rig.post("/reverse", {"approach": "A-003", "reason": "no csrf"}).status_code
+        == 403
+    )
+    assert (
+        rig.post(
+            "/reverse", {"csrf": "wrong", "approach": "A-003", "reason": "x"}
+        ).status_code
+        == 403
+    )
+    assert (
+        rig.act("/reverse", approach="A-003").status_code == 400
+    )  # a reason is needed
+    done = rig.act("/reverse", approach="A-003", reason="the slip <b>again</b>")
+    assert done.status_code in (200, 303)
+    [decision] = rig.decisions("refinement_reversal")
+    assert (decision.by, decision.target) == ("stand_in", "A-003")
+    lab.checkers.count()
+    shown = rig.get("/experiments/A-003").text
+    assert (
+        "refinement_reversed" in shown
+        and lab.t["a3"] in shown
+        and 'action="/reverse"' not in shown
+    )
+    assert "refinement_reversed" in rig.get(f"/trials/{lab.t['a3']}").text
+    assert rig.act("/reverse", approach="A-003", reason="twice").status_code == 409
+
+
+def test_at_phase_2_the_forms_are_absent_and_the_posts_are_refused_and_nothing_is_written(
+    tmp_path,
+):
+    lab = world(tmp_path, phase=2)
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=utc_now(), scope={"paths": ["model.py"]}, reason="a bug", main_commit="a" * 40))  # fmt: skip
+    rig = Rig(lab.root / "console", "professor", lab=lab)
+    assert rig.login().status_code == 303
+    assert 'action="/reverse"' not in rig.get("/experiments/A-003").text and 'action="/hold"' not in rig.get("/needs").text  # fmt: skip
+    assert rig.act("/reverse", approach="A-003", reason="x").status_code == 409
+    assert rig.act("/hold", alert="AL-0001", reason="x").status_code == 409
+    assert (
+        rig.decisions("refinement_reversal") == rig.decisions("alert_hold") == []
+        and tagged_events(lab) == []
+    )
+    assert find_record(lab.notebook, Approach, "A-003")[0].status == "agreed"
+    append_decision(lab.decisions, kind="alert_hold", by="professor", target="AL-0001", value={"trials": [lab.t["a1"]]}, reason="x")  # fmt: skip
+    assert lab.sub.tags() == {}
+    lab.checkers.count()
+    assert set(states(lab).values()) == {
+        "counted"
+    }  # a decision of an earlier phase changes no state
+
+
+def test_the_touched_items_include_an_approach_and_the_work_built_on_it(tmp_path):
+    lab = world(tmp_path)
+    approach(lab, "A-005", "student2-g1", builds_on=["A-004"])  # two steps down
+    assert sorted(a.id for a in lab.sub.touched("A-001")) == [
+        "A-001",
+        "A-003",
+        "A-004",
+        "A-005",
+    ]
+    assert [a.id for a in lab.sub.touched("A-002")] == ["A-002"]
+    assert not any(lab.sub.tags().values())  # no decision, no tag

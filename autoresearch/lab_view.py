@@ -113,6 +113,7 @@ ADDRESSED = frozenset(
         "citation.flagged",
         "key_finding.held",
         "finding.asked",
+        "work.tagged",
         "finding.answered",
         "pr.conflict",
         "capability.rejected",

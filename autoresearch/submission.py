@@ -2492,11 +2492,11 @@ class Submission:
         return not held["released"]
 
     def touched(self, *items: str) -> list[Approach]:
-        """Return the approaches that a change to any of ``items`` (``P-``, ``I-`` or ``DIR-`` ids) touches (spec Sec. 10, item 2; D-224).
+        """Return the approaches that a change to any of ``items`` (``P-``, ``I-``, ``DIR-`` or ``A-`` ids) touches (spec Sec. 10, item 2; D-224).
 
         Computed from the lab's own records, not the_lab.api's idea graph: every approach on a problem that is an item or has an item as its
-        direction, and every approach whose ``builds_on`` names an idea card that is an item or has an item as its direction; then, repeated
-        until nothing is added, every approach whose ``builds_on`` names a touched approach.
+        direction, every approach that is an item, and every approach whose ``builds_on`` names an idea card that is an item or has an item as its direction; then, repeated
+        until nothing is added, every approach whose ``builds_on`` names a touched approach. An ``A-`` item is therefore touched itself, with the work built on it.
         """
         wanted = set(items)
         problems = {
@@ -2513,13 +2513,42 @@ class Submission:
         found = {
             a.id
             for a in approaches
-            if a.problem in problems or cards & set(a.builds_on)
+            if a.id in wanted or a.problem in problems or cards & set(a.builds_on)
         }
         while more := {
             a.id for a in approaches if a.id not in found and found & set(a.builds_on)
         }:
             found |= more
         return [a for a in approaches if a.id in found]
+
+    def tags(self) -> dict[str, set[str]]:
+        """Return ``{tag: ids of the agent trials}`` for the blocking tags the professor's decisions set (spec Sec. 4; from phase 3, else none).
+
+        Derived from the decision log at each call, so a restart finds the same tags and nothing is stored twice:
+
+        - ``refinement_reversed``: the trials of an approach with a ``refinement_reversal`` decision (:meth:`FlowTools.tag_work`).
+        - ``alert_hold``: the trials that an ``alert_hold`` decision names, while its alert is not cleared.
+        - ``built_on_rejected``: the trials of the approaches built on an approach whose report the professor's current mark rejects
+          (:meth:`touched`; the rejected approach's own trials are not tagged, its approach has ended).
+        """
+        if self.lab.lab.phase < 3:
+            return {}
+        decisions = read_decisions(self.decisions.path)
+        cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
+        reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
+        rejected = {self.find(Report, d.target)[0].approach for d in decisions if d.kind == "mark" and getattr(current_mark(decisions, d.target), "value", None) == "rejected_by_professor"}  # fmt: skip
+        built = {a.id for r in rejected for a in self.touched(r) if a.id != r}
+        agent = {t: r.approach for t, r in self.runs.items() if r.kind == "agent"}
+        return {
+            "refinement_reversed": {t for t, a in agent.items() if a in reversed_},
+            "alert_hold": {
+                t
+                for d in decisions
+                if d.kind == "alert_hold" and d.target not in cleared
+                for t in d.value["trials"]
+            },
+            "built_on_rejected": {t for t, a in agent.items() if a in built},
+        }
 
     def open_changes(self) -> list[ApprovalRequest]:
         """Return the ``direction_change`` requests the lab has not closed (D-224).

@@ -1300,6 +1300,12 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
     "refinement_skip": {"postdoc"},
+    "refinement_reversal": _HUMAN,
+    "alert_hold": _HUMAN,
+}
+_TAG_VALUES = {  # the keys of the value of the two decisions that set blocking tags: the node-hours (milli) and the number of trials written off, or the trials tagged
+    "refinement_reversal": {"node_hours_milli", "trials"},
+    "alert_hold": {"trials"},
 }
 
 
@@ -1381,6 +1387,13 @@ class Decision(Strict):
                 )
         elif self.kind in ("alert_cleared", "refinement_skip") and not self.reason:
             problems.append(f"{self.kind} needs a reason")
+        elif (
+            self.kind in _TAG_VALUES
+        ):  # the professor's tags (phase 3, spec Sec. 3.4, Sec. 4)
+            if not isinstance(self.value, dict) or set(self.value) != _TAG_VALUES[self.kind]:  # fmt: skip
+                problems.append(f"{self.kind} value is {{{', '.join(sorted(_TAG_VALUES[self.kind]))}}} only")  # fmt: skip
+            if not self.reason:
+                problems.append(f"{self.kind} needs a reason")
         elif self.kind in _VALUE_MODELS:
             try:  # gate 7 reads these values; a malformed one must never reach the log (WP9b review, open point 4)
                 _VALUE_MODELS[self.kind].model_validate(self.value)

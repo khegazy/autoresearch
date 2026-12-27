@@ -375,8 +375,9 @@ a trial's first move into a settled state, so a batch asks for one summary, also
    report names it. Only a nomination, a pull request and an acceptance are refused.
 4. `request_review` returns `{review, status}`, not just the id. The approach is the failed review's (a recheck) or the newest of the
    caller's approaches whose published branch holds the head.
-5. The `counted` move has no blocking-tag test yet: the tags (`capability_rejected`, `under_review`, ...) belong to packages F and G, who
-   add the test where `Checkers.count` moves a trial to `counted`.
+5. The `counted` move has a blocking-tag test: `capability_rejected` (package F) and, from Phase 3, the professor's tags (`refinement_reversed`,
+   `alert_hold`, `built_on_rejected`; `Submission.tags`, D-2xx), which also move a `counted` trial back to `reviewed` (`held_by` names the tag) and
+   back again when it is lifted. `under_review` is the investigator's own move (package G).
 6. `submit_checker_trial` gained the `branch_tip` argument, because the specification says a reviewer may run at a commit of its branch
    and gives no way to name it; the lab names the branch, the reviewer never names a ref.
 7. The test template runs `unittest`, not `pytest`: the trial image has no test framework and the lock file is not changed here.
