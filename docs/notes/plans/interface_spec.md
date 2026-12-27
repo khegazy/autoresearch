@@ -1490,7 +1490,8 @@ call to it is refused with `not_offered`.
 | `write_problem_statement` (P) | The A fields of `problem`, `professor_words` (Section 3.2) | id | It only creates; from Phase 3 an existing problem is edited with `amend_item`. A `pool` above `budget.problem.ceiling` is refused with `invalid`; `extend_pool` is the way beyond it. Test: a new problem with a pool above the ceiling is refused (review R3-8) | 1 |
 | `write_direction`, `write_idea_card` (P) | The A fields of `direction` or `idea_card` | id | As `write_problem_statement` | 3 |
 | `amend_item` (P) | `item: P-id\|DIR-id\|I-id`, `fields` (a mapping of A fields of that kind to new values), `reason` (1 to 600 characters, the request's note when one is filed) | `{applied: [field names], request: AR-id\|null}` | One edit path for problems, directions and idea cards (D-223). Fields that are not locked are applied at once, through the same model and checks as the tool that creates the kind, and the item keeps its originator. Locked fields (Section 10, item 1) of an item that counts as the professor's (Section 3.2) are not applied: after the unlocked fields are written, the tool files one `direction_change` request whose `base` is the item's new `record_sha256` and whose `change` is the locked fields' new values, and returns its id. An approved request is applied by `serve` after the check of Section 7, "Checking an approval"; a changed item closes it as `stale`. Refused with `invalid`: an unknown item, a field that is not an A field of its kind, `pool` (use `extend_pool`), a value equal to the current one, or no field at all. Refused with `pending`, naming the request: a locked-field edit while a `direction_change` request on the same item is open. `professor_words` is not taken: a locked field changes only by the professor's decision in the console | 3 |
-| `write_memo` (P) | The A fields of `memo` | id | Numbers only as placeholders | 3 |
+| `write_memo` (P) | The A fields of `memo` | id | Numbers only as placeholders; the lab fills `period`, `refinements_spent` (milli-node-hours, `Submission.spent` of each refinement's `agent` trials) and `waiting_approvals` (open `direction_change` requests by `subject.target`), and adds every live refinement the postdoc left out (D-232). The digest links the period's memo; "Needs you" shows the newest memo, placeholders filled, until a `digest_read` decision follows it | 3 |
+| `skip_refinement` (P) | `candidate`, `reason` | — | A `refinement_skip` decision; refused for a candidate already refined (D-232) | 3 |
 | `write_digest_commentary` (P) | `digest`, `text` | ok | Numbers only as placeholders; optional | 1 |
 | `write_handoff` (S) | The A fields of `handoff`: the whole updated note, written starting from the current one | `HO-id`; the lab manager then ends the session and starts a fresh agent in the slot, given the problem's handoff note as its first reading | Due at the end of every approach (closed, Bad or rejected) and when a problem is sent back; the student cannot go idle or start a new intent without it. A student whose accepted move (`answer_move`) is to a problem its own problem `waits_on` keeps its session instead (owner, 14 Dec, Q-PLAN-10 (c); R5-30) | 3 |
 | `library_add` (all) | `identifier: doi\|arxiv id\|url`, `bibtex: optional` | `key`, `verified: false` | Duplicate keys merged | 2 |
@@ -1636,7 +1637,12 @@ take this status.
       before the problem's first accepted candidate there are no refinements. An ablation
       (an approach with `ablates` set) runs on the working evaluation only and ends after
       `ablation.max_rounds` rounds; its budget is agreed like any approach's (Q-PLAN-13 (a),
-      R5-33). **Counting rounds** (revision 6; Section 5.5.4; D-124, D-133): a round
+      R5-33). From Phase 3 (D-232): `ablates` names an accepted approach of the same
+      problem; at most one live ablation per approach, its rounds counted over every ablation of
+      that approach, so a refiled ablation does not reset `ablation.max_rounds`; the idea's
+      developer may not run it; its comparison arm is the ablated approach's newest accepted
+      candidate commit (published on `lab/ablation/<A>`), not the current best, and it has no
+      pool share; `nominate_candidate` refuses an ablation. **Counting rounds** (revision 6; Section 5.5.4; D-124, D-133): a round
       is one comparison batch, submitted with `submit_trial(..., comparison: true)`; the lab adds
       the reference arm and counts the distinct `comparison.round` values of the approach's run
       records, at submission. A comparison batch takes no overrides. A comparison past `refinement.max_rounds`, or any trial of the
@@ -1653,6 +1659,11 @@ take this status.
       version is nominated as in Section 5.5.4, item 3. This gate is the "spending cap" of
       the Phase 3 test (Plan L1276): no approval is asked before a refinement runs, the cap is
       `refinement.budget_share` of the pool per refinement, and no digest read renews it (D-228).
+      The student proposes refine or skip with `request_postdoc` reason `refinement` (fields
+      `candidate`, `proposal`, `why`; not judged, so not counted against the allowance), and the
+      postdoc decides with `skip_refinement` (a `refinement_skip` decision by `postdoc`, with a
+      reason). A refinement of an older accepted candidate is compared with the current best,
+      since it aims to become the best (D-232).
       Test: the fourth round is refused at
       `max_rounds` 3. A
       tuned version replaces the accepted version as the current best's reference if its

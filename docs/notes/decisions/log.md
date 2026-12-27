@@ -4190,3 +4190,22 @@ quiet moment instead.
   detail.
 - **Reverse if:** a channel is added whose check cannot run without a lab event (for example a reply-tracking
   channel), or the owner wants check pings kept in the inbox as a record.
+
+**D-232. Refinement of accepted candidates, ablations and the memo, as built (lead, 27 Dec 2026; Phase 3 plan, package R).**
+- **Why.** D-228 extends gate 8a to every refinement; D-051 gives the student's refine-or-skip proposal and the
+  postdoc's `refinement_skip`; R5-33 makes an ablation its own approach; Plan L301 keeps an idea's developer off its
+  ablation; the memo is Plan L1276's daily note to the professor.
+- **What is decided.** `refines` takes `baseline` or a `C-` id (phase 2: `baseline` only); a rejected, unknown, skipped
+  or already-refined candidate is refused. The proposal is a request with reason `refinement` (not judged); the postdoc
+  decides with the new `skip_refinement`. `ablates` names an accepted approach of the same problem; one live ablation
+  per approach, rounds counted across all its ablations (`ablation.max_rounds`, default 2 as in Sec. 2.3); the idea's
+  developer may not run it; its comparison arm is the ablated approach's newest accepted candidate, not the current best;
+  it has no pool share and cannot be nominated. A refinement of an older accepted candidate keeps the current best as
+  its comparison arm, because it aims to become the best and acceptance still goes through the hidden check.
+  `write_memo` (postdoc, phase 3) refuses typed numbers; the lab fills `period`, `refinements_spent` (milli-node-hours,
+  the same `Submission.spent` the gate uses, both arms, hidden runs excluded) and `waiting_approvals`, and lists every
+  live refinement itself. The memo is linked from the digest and shown on "Needs you", placeholders filled, until a
+  digest is read after it. Review fixes: the placeholders, the per-approach ablation cap, the ablation's reference arm,
+  the refinements the postdoc left out. Deferred: the postdoc's "needs no ablation" record (R5-33).
+- **Reverse if:** Phase 3 runs show ablations that need their own pool share, or the professor wants a refinement of
+  an older candidate compared with that candidate rather than with the current best.
