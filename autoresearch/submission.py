@@ -422,10 +422,16 @@ class NoiseRun(Keys):
 
 
 class RefinementLimits(Keys):
-    """``refinement`` (spec Sec. 2.3): the limits of a refinement's rounds; read from Phase 2 for the baseline's start refinement only."""
+    """``refinement`` (spec Sec. 2.3): the limits of a refinement's rounds; read from Phase 2 for the baseline's start refinement, from Phase 3 for every refinement (D-228)."""
 
     max_rounds: int = Field(3, ge=1)
     budget_share: float = Field(0.2, gt=0, le=1)
+
+
+class AblationLimits(Keys):
+    """``ablation`` (spec Sec. 2.3): an ablation ends after this many rounds (from phase 3, D-228)."""
+
+    max_rounds: int = Field(2, ge=1)
 
 
 class Evaluation(Keys):
@@ -543,6 +549,7 @@ class Settings(Keys):
     evaluation: Evaluation = Evaluation()
     digest: DigestConfig = DigestConfig()
     refinement: RefinementLimits = RefinementLimits()
+    ablation: AblationLimits = AblationLimits()
     wandb: Wandb | None = None
     github: GitHub | None = None
     library: LibraryKeys = LibraryKeys()
@@ -1538,10 +1545,14 @@ class Submission:
             raise Refusal(
                 "not_offered", "commit, comparison and minor belong to phase 2"
             )
-        if arguments.comparison and approach.refines is None:
+        if (
+            arguments.comparison
+            and approach.refines is None
+            and approach.ablates is None
+        ):
             raise Refusal(
                 "invalid",
-                f"{approach.id} is not a refinement, so its batches are no comparison",
+                f"{approach.id} is neither a refinement nor an ablation, so its batches are no comparison",
             )
         if arguments.comparison and (
             overrides or len(seeds) != self.lab.acceptance.seeds
@@ -1712,12 +1723,20 @@ class Submission:
         self.check_budgets(
             "agent", problem, agent.lab_id, total, len(seeds) * len(arms)
         )
-        # Gate 8a, the baseline's start refinement (phase 2; spec Sec. 5.3, 5.5.4): a round is one comparison batch, counted at
-        # submission, and a cancelled one is not given back. Once its rounds or ``refinement.budget_share`` of the pool (spent by
-        # its own agent trials, both arms of a comparison included: no hidden run counts, so no hidden time moves this gate) are used, any trial is refused.
-        rounds = {r.comparison.round for r in self.runs.values() if r.approach == approach.id and r.comparison} if approach.refines else set()  # fmt: skip
-        if approach.refines and (len(rounds) >= self.lab.refinement.max_rounds or self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours):  # fmt: skip
-            raise Refusal("budget_refinement", f"{approach.id} has used its {self.lab.refinement.max_rounds} rounds or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}")  # fmt: skip
+        # Gate 8a (spec Sec. 5.3, 5.5.4; D-228): a refinement (the baseline's, and from phase 3 an accepted candidate's) or, from phase 3, an ablation.
+        # A round is one comparison batch, counted at submission, and a cancelled one is not given back. Once its rounds (``refinement.max_rounds``,
+        # ``ablation.max_rounds``) or, for a refinement, ``refinement.budget_share`` of the pool (spent by its own agent trials, both arms of a
+        # comparison included: no hidden run counts, so no hidden time moves this gate) are used, any trial is refused.
+        limit = (
+            self.lab.refinement.max_rounds
+            if approach.refines
+            else self.lab.ablation.max_rounds
+            if approach.ablates
+            else None
+        )
+        rounds = {r.comparison.round for r in self.runs.values() if r.approach == approach.id and r.comparison} if limit else set()  # fmt: skip
+        if limit and (len(rounds) >= limit or (approach.refines and self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours)):  # fmt: skip
+            raise Refusal("budget_refinement", f"{approach.id} has used its {limit} rounds" + (f" or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}" if approach.refines else ""))  # fmt: skip
         # Gate 9: large compute. Above per_trial for a trial, per_batch for the whole job the call ends up in (D-214): a request, the trials wait.
         if large and any(r.requested_by == agent.lab_id and r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # fmt: skip
             raise Refusal(

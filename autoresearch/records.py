@@ -359,9 +359,12 @@ class Approach(Record):
     component_changed: str = own("A")
     data_used: str = own("A")
     builds_on: list[str] = own("A")
-    refines: Literal["baseline"] | None = own(
+    refines: Literal["baseline"] | Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")] | None = own(
         "A", None, late=True
-    )  # from Phase 2: the baseline's start refinement (spec Sec. 5.5.4)
+    )  # from Phase 2: the baseline's start refinement (spec Sec. 5.5.4); from Phase 3 also an accepted candidate's id (D-228)  # fmt: skip
+    ablates: ident("A") | None = own(
+        "A", None, late=True
+    )  # from Phase 3: the accepted approach this approach ablates (spec Sec. 3.3, 5.3 gate 8a)
     template: str = own("A")
     trial_steps: int = own("A", ge=1)
     status: Literal["proposed", "agreed", "abandoned", "student_choice_stands"] = own(
@@ -723,7 +726,7 @@ class Request(Record):
     KIND, PREFIX, PATH = "request", "R", "requests/{id}.md"
     reason: Literal[
         "approach_note", "report_verdict", "blocked", "problem_change", "more_budget",
-        "early_kill", "early_success", "overlap", "alert", "fault",
+        "early_kill", "early_success", "overlap", "alert", "fault", "refinement",
     ] = own("A")  # fmt: skip
     problem: ident("P") = own("A")
     fields: dict[str, Any] = own("A", {})  # per reason (Plan L410-420)
@@ -1294,6 +1297,7 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "review_voided": {"owner"},
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
+    "refinement_skip": {"postdoc"},
 }
 
 
@@ -1313,6 +1317,7 @@ class Decision(Strict):
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
         "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
+        "refinement_skip",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
@@ -1372,8 +1377,8 @@ class Decision(Strict):
                 problems.append(
                     "reference_change value is {commit, source: C-id or PR-<n>} only"
                 )
-        elif self.kind == "alert_cleared" and not self.reason:
-            problems.append("alert_cleared needs a reason")
+        elif self.kind in ("alert_cleared", "refinement_skip") and not self.reason:
+            problems.append(f"{self.kind} needs a reason")
         elif self.kind in _VALUE_MODELS:
             try:  # gate 7 reads these values; a malformed one must never reach the log (WP9b review, open point 4)
                 _VALUE_MODELS[self.kind].model_validate(self.value)

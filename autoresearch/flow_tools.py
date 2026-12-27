@@ -72,6 +72,7 @@ from autoresearch.records import (
     IdeaNote,
     Intent,
     Investigation,
+    Memo,
     Objection,
     PreflightAnswer,
     Problem,
@@ -125,9 +126,9 @@ BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
 REQUEST_FIELDS = {
     "blocked": ("attempts", "searched"), "problem_change": ("change", "evidence"), "more_budget": ("used", "would_buy"),
     "early_kill": ("trials",), "early_success": ("trials",), "overlap": ("own_position", "other_position"),
-    "alert": ("wrong", "affects"),
+    "alert": ("wrong", "affects"), "refinement": ("candidate", "proposal", "why"),
 }  # fmt: skip
-JUDGED = frozenset(REQUEST_FIELDS) - {"alert"}
+JUDGED = frozenset(REQUEST_FIELDS) - {"alert", "refinement"}
 CLOSED_BY_REPLACE = "agent replaced"  # the reason a replaced student's open requests are closed with (Q-FLOW-2)
 # A name that may hold digits: one run of digits, directly after a letter, in a word that starts with a letter (``typed_digits``, D-127).
 NAME = re.compile(
@@ -181,6 +182,17 @@ class WriteHandoff(tool_input(Handoff, "A")):  # type: ignore[misc]
     """The A fields of the handoff note, and the approach whose end it is written for."""
 
     approach: ident("A")
+
+
+class WriteMemo(tool_input(Memo, "A")):  # type: ignore[misc]
+    """The A fields of a refinement memo; the lab adds the period, the node-hours each refinement spent and the approval each waiting change waits on."""
+
+
+class SkipRefinement(Strict):
+    """The postdoc's decision that an accepted candidate needs no refinement (spec Sec. 5.3, gate 8a; D-051)."""
+
+    candidate: str = Field(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")
+    reason: str
 
 
 class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
@@ -733,6 +745,8 @@ class FlowTools:
             Tool("answer_preflight", s, 2, AnswerPreflight, self.answer_preflight),
             Tool("preflight", s | p, 2, Preflight, self.preflight),
             Tool("acknowledge_summary", s, 2, AcknowledgeSummary, self.acknowledge_summary),
+            Tool("write_memo", p, 3, WriteMemo, self.write_memo),
+            Tool("skip_refinement", p, 3, SkipRefinement, self.skip_refinement),
             Tool("comment_idea_note", s | p, 2, CommentIdeaNote, self.comment_idea_note),
             Tool("similar_idea_notes", s | p, 2, SimilarIdeaNotes, self.similar_idea_notes),
             Tool("post_finding", s | p, 2, PostFinding, self.post_finding),
@@ -1350,6 +1364,7 @@ class FlowTools:
         | Audit
         | Review
         | Investigation
+        | Memo
     ](cls: type[R], **fields: object) -> R:
         """Build a record, or refuse with ``invalid`` and the first thing wrong (the checks of the record's own model, such as the five lines of a summary)."""
         try:
@@ -1415,6 +1430,35 @@ class FlowTools:
 
     # ------------------------------------------------------------------------ approaches
 
+    def refinement_open(
+        self,
+        candidate: str,
+        problem: str | None = None,
+        ignore: Iterable[Approach] = (),
+    ) -> Candidate:
+        """Return the accepted candidate ``candidate`` if it may still be refined, else refuse with ``invalid`` (spec Sec. 5.3, gate 8a; D-228).
+
+        The candidate must be an accepted one (a refinement's own candidate, ``C-<P>-R<k>``, is not), of ``problem`` if given, with no
+        ``refinement_skip`` decision and no live approach that already refines it (``ignore`` lists approaches about to be replaced).
+        """
+        found = next(
+            (c for c in self.trials.released_candidates() if c.id == candidate), None
+        )
+        if (
+            found is None
+            or found.kind != "candidate"
+            or found.verdict != "accepted"
+            or problem not in (None, found.problem)
+        ):
+            raise Refusal("invalid", f"{candidate} is not an accepted candidate{f' of {problem}' if problem else ''}, so it has no refinement")  # fmt: skip
+        if any(d.kind == "refinement_skip" and d.target == candidate for d in read_decisions(self.sub.decisions.path)):  # fmt: skip
+            raise Refusal(
+                "invalid", f"the postdoc decided that {candidate} needs no refinement"
+            )
+        if mine := next((o.id for o in list_records(self.sub.notebook, Approach) if o.refines == candidate and o.status != "abandoned" and o not in ignore), None):  # fmt: skip
+            raise Refusal("invalid", f"{candidate} has a refinement already: {mine}")
+        return found
+
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
         """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters.
 
@@ -1452,12 +1496,35 @@ class FlowTools:
                 raise Refusal("gate_preflight", f"{intent.id} opened {used[0]} already: an intent and its pre-flight come before each approach, so post a new intent")  # fmt: skip
         replaced = [old for old in approaches if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
         if (
-            a.refines is not None
+            a.refines == "baseline"
         ):  # the baseline's start refinement (spec Sec. 5.5.4, item 1): from phase 2, one per problem, before its first accepted candidate
             if sub.lab.lab.phase < 2:
                 raise Refusal("invalid", "refines belongs to phase 2")
             if any(c.problem == problem.id and c.verdict == "accepted" for c in self.trials.released_candidates()) or any(o.problem == problem.id and o.refines and o.status != "abandoned" and o not in replaced for o in approaches):  # fmt: skip
                 raise Refusal("invalid", f"{problem.id} has an accepted candidate or an approach that refines its baseline already")  # fmt: skip
+        elif (
+            a.refines is not None or a.ablates is not None
+        ):  # from phase 3: a refinement of an accepted candidate (D-228) or an ablation (spec Sec. 5.3, gate 8a)
+            if sub.lab.lab.phase < 3:
+                raise Refusal(
+                    "invalid",
+                    "refines naming a candidate, and ablates, belong to phase 3",
+                )
+            if a.refines is not None and a.ablates is not None:
+                raise Refusal(
+                    "invalid",
+                    "an approach refines a candidate or ablates an approach, not both",
+                )
+            if a.refines is not None:
+                self.refinement_open(a.refines, problem.id, ignore=replaced)
+            else:
+                target, _ = sub.find(Approach, a.ablates)
+                if target.problem != problem.id or not any(c.approach == target.id and c.verdict == "accepted" for c in self.trials.released_candidates()):  # fmt: skip
+                    raise Refusal("invalid", f"{target.id} is not an accepted approach of {problem.id}, so it has nothing to ablate")  # fmt: skip
+                if (
+                    target.student == agent.lab_id
+                ):  # Plan L301: a fresh agent runs the ablation
+                    raise Refusal("invalid", f"you developed {target.id}, so another student runs its ablation")  # fmt: skip
         number = next_id(sub.notebook, Approach)
         fields = {
             n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
@@ -1658,6 +1725,17 @@ class FlowTools:
                 "invalid",
                 f"every field of {a.reason} ({', '.join(wanted)}) is a non-empty sentence",
             )
+        elif (
+            a.reason == "refinement"
+        ):  # the student's refine-or-skip proposal for an accepted candidate (D-051); the postdoc decides (skip_refinement)
+            if sub.lab.lab.phase < 3:
+                raise Refusal(
+                    "not_offered",
+                    "a refinement of an accepted candidate belongs to phase 3",
+                )
+            if values[1] not in ("refine", "skip"):
+                raise Refusal("invalid", "proposal is refine or skip")
+            self.refinement_open(values[0], a.problem)
         record = self.open_request(
             agent, a.reason, a.problem, a.fields, a.links, a.text
         )
@@ -3018,6 +3096,64 @@ class FlowTools:
         )
         notebook_commit(self.sub.notebook, [path], f"commentary on {digest.id}")
         return {"digest": digest.id}
+
+    def skip_refinement(self, agent: Agent, a: SkipRefinement) -> dict[str, Any]:
+        """Record that an accepted candidate needs no refinement: a ``refinement_skip`` decision, after which no approach may refine it (D-051, D-228)."""
+        self.refinement_open(a.candidate)
+        append_decision(
+            self.sub.decisions,
+            kind="refinement_skip",
+            by="postdoc",
+            target=a.candidate,
+            reason=a.reason,
+        )
+        return {"candidate": a.candidate, "skipped": True}
+
+    def write_memo(self, agent: Agent, a: WriteMemo) -> dict[str, Any]:
+        """Write the refinement memo (Plan L273; spec Sec. 3.3 ``memo``): the postdoc names the refinements underway and the direction changes waiting, the lab fills the rest.
+
+        ``refinements_spent`` is each listed refinement's charge in milli-node-hours, counted from the run records of its own ``agent`` trials
+        (:meth:`~autoresearch.submission.Submission.spent`, the counter gate 8a reads). ``waiting_approvals`` maps each waiting item to the open
+        ``direction_change`` approval request on it. The period starts where the previous memo's ended; the first starts with the oldest refinement.
+        Text is checked for typed digits as in :meth:`write_digest_commentary`.
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for a listed approach that is not a refinement, a waiting item with no open ``direction_change`` request,
+            or a digit typed outside a placeholder.
+        """
+        sub = self.sub
+        approaches = {r.id: r for r in list_records(sub.notebook, Approach)}
+        for item in a.refinements_underway:
+            if getattr(approaches.get(item.approach), "refines", None) is None:
+                raise Refusal("invalid", f"{item.approach} is not a refinement")
+        texts = [
+            *(x.reason for x in a.refinements_underway),
+            *(x.recommendation for x in a.direction_changes_waiting),
+        ]
+        if digits := next(
+            (d for text in texts if (d := self.typed_digits(text))), None
+        ):
+            raise Refusal("invalid", f"write results as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
+        open_requests = {r.subject.target: r.id for r, decision in sub.approvals() if decision is None and r.subject.type == "direction_change"}  # fmt: skip
+        if missing := [
+            x.item for x in a.direction_changes_waiting if x.item not in open_requests
+        ]:
+            raise Refusal(
+                "invalid",
+                f"no open direction_change approval request on {', '.join(missing)}",
+            )
+        now = utc_now()
+        earlier = list_records(sub.notebook, Memo)
+        start = max((m.period.end for m in earlier), default=min((r.created_at for r in approaches.values() if r.refines is not None), default=now))  # fmt: skip
+        record = self.make(
+            Memo, id=next_id(sub.notebook, Memo), originator=agent.lab_id, created_at=now, **a.model_dump(), period={"start": start, "end": now},
+            refinements_spent={x.approach: sub.spent(kinds={"agent"}, approach=x.approach)[0] for x in a.refinements_underway},
+            waiting_approvals={x.item: open_requests[x.item] for x in a.direction_changes_waiting},
+        )  # fmt: skip
+        write_record(sub.notebook, record)
+        return {"memo": record.id}
 
     # ---------------------------------------------------------------------------------- step
 

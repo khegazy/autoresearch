@@ -117,6 +117,7 @@ from autoresearch.records import (
     Direction,
     Handoff,
     Investigation,
+    Memo,
     Problem,
     Question,
     Report,
@@ -858,6 +859,8 @@ class Console:
                 s = request.subject
                 change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
                 out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{by(request.requested_by, request.note)}{self.study_html(request, by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+            for memo in needs["memos"]:
+                out.append(f"<h2>Refinement memo {t(memo.id)}</h2><article>{by(memo.originator, chr(10).join([*(f'{x.approach}: {x.reason}' for x in memo.refinements_underway), *(f'{x.item}: {x.recommendation}' for x in memo.direction_changes_waiting)]))}<p>Node-hours spent by each refinement: {t(', '.join(f'{a} {n / 1000:g}' for a, n in memo.refinements_spent.items()) or 'none')}. Waiting approvals: {t(', '.join(f'{i} ({ar})' for i, ar in memo.waiting_approvals.items()) or 'none')}.</p></article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
@@ -1297,13 +1300,14 @@ class Console:
         return html + f"<h4>Owner-only section</h4><pre>{t(json.dumps(section, indent=1, sort_keys=True, default=str), limit=20000)}</pre>"  # fmt: skip
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
-        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
+        """Return what waits for the professor: open approval requests, the refinement memo written since the last digest read, questions that are not closed, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
         records = self.control.sessions.load()[0]
         held, waiting = self.control.sessions.checker_slots(records)
         hidden = self.sub.hidden_requests() if self.standin else set()
         return {
             "approvals": [r for r, d in self.sub.approvals() if d is None and r.id not in hidden],
+            "memos": [m for m in rec(Memo) if m.created_at > max((d.at for d in decisions if d.kind == "digest_read"), default="")][-1:],  # the newest refinement memo, until the professor marks a digest read after it (spec Sec. 3.3 ``memo``)
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
             "reports": sorted(
@@ -1328,7 +1332,7 @@ class Console:
             {x: r for x, r in sub.runs.items() if r.kind in VISIBLE_KINDS},
         )
         needs = {k: len(v) for k, v in self.needs(rec, decisions).items()}
-        out = [f'<p class="{"err" if any(needs.values()) else "ok"}"><a href="/needs">Needs you</a>: {needs["approvals"]} approvals, {needs["questions"]} questions, {needs["alerts"]} alerts, {needs["reports"]} reports.</p>']  # fmt: skip
+        out = [f'<p class="{"err" if any(needs.values()) else "ok"}"><a href="/needs">Needs you</a>: {needs["approvals"]} approvals, {needs["questions"]} questions, {needs["alerts"]} alerts, {needs["reports"]} reports{f", {needs['memos']} memos" if sub.lab.lab.phase >= 3 else ""}.</p>']  # fmt: skip
         # Key figures (R10): experiments are approaches; "since the current best" counts those begun after the latest accepted verdict was released.
         # an abandoned approach is a note replaced before it ran (D-111): no experiment, neither finished nor begun
         approaches = [a for a in approaches if a.status != "abandoned"]

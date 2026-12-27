@@ -411,6 +411,11 @@ class TrialTools:
             raise Refusal("not_found", f"no approach {arguments.approach}")
         if approach.status not in ("agreed", "student_choice_stands"):
             raise Refusal("approach_not_agreed", f"{approach.id} is {approach.status}; the postdoc has to agree to it first")  # fmt: skip
+        if approach.ablates:
+            raise Refusal(
+                "invalid",
+                f"{approach.id} is an ablation: it runs on the working evaluation only and is not nominated",
+            )
         if sub.agent_state(agent.lab_id) == "paused":
             raise Refusal("paused", "you are paused; wait for the lab to resume you")
         sub.require_summary(agent, approach.id)

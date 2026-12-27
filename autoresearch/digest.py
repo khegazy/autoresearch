@@ -17,6 +17,9 @@ rendering. The five fact groups are those of Section 8:
 4. what waits for the professor, and the items made while he was present (Section 3.2);
 5. policy-refusal and security-event counts per agent and rule.
 
+From ``lab.phase`` 3 the digest links the period's newest refinement memo (``Digest.memo``) and, under ``facts["memo"]``, repeats its figures that the lab
+filled in: the node-hours each refinement spent and the approval each waiting direction change waits on (spec Section 8; D-228).
+
 From ``lab.phase`` 2 a sixth group, ``board``, lists the period's new idea notes and intents by id and author (spec Section 8, phase2 Sec. 2.11),
 a seventh, ``findings``, counts key findings (new, held back, with open questions, retracted) by id, never a claim (package E, D-138),
 and an eighth, ``checks``, lists the period's catches by id: reviews that failed or did not finish and are not voided (with their number of findings), audits that
@@ -51,6 +54,7 @@ from autoresearch.records import (
     Finding,
     IdeaNote,
     Intent,
+    Memo,
     Problem,
     Question,
     Record,
@@ -313,9 +317,15 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
             "reports": {r.id: sorted({f.check for f in r.check_findings}) for r in records if isinstance(r, Report) and in_period(r.created_at) and r.checks == "failed"},
             "citations_flagged": dict(sorted(Counter(who if isinstance(who := e.data.get("agent") or "unknown", str) else who[0] for e in events if e.event == "citation.flagged" and in_period(e.at)).items())),  # by author: ``data.agent`` lists the author first, then the postdoc
         }  # fmt: skip
+    memo = None
+    if (
+        s.phase >= 3
+    ):  # the period's newest refinement memo: its id links it, its figures are the lab's own (spec Sec. 3.3 ``memo``, D-228)
+        memo = max((r for r in records if isinstance(r, Memo) and in_period(r.created_at)), key=lambda r: r.created_at, default=None)  # fmt: skip
+        facts["memo"] = {"refinements_spent": {a: milli / 1000 for a, milli in memo.refinements_spent.items()}, "waiting_approvals": memo.waiting_approvals} if memo else {}  # fmt: skip
     digest = Digest(
         id=f"D-{s.day}", originator="lab_manager", created_at=s.until,
-        period={"start": s.since, "end": s.until}, facts=facts,
+        period={"start": s.since, "end": s.until}, facts=facts, memo=memo and memo.id,
     )  # fmt: skip
     return digest, _text(digest)
 
@@ -385,6 +395,10 @@ def _text(digest: Digest) -> str:
                   f"- Audits not passed: {', '.join(f'{i} of {v['target']} ({v['verdict']}; {v['cells_not_matching']} cells not matching, {v['comparisons_unequal']} comparisons with unequal compute)' for i, v in c['audits'].items()) or 'none'}.",
                   f"- Reports that failed the config check: {', '.join(f'{i} ({', '.join(codes)})' for i, codes in c['reports'].items()) or 'none'}.",
                   f"- Citations flagged, by author: {', '.join(f'{who} {n}' for who, n in c['citations_flagged'].items()) or 'none'}."]  # fmt: skip
+    if f.get("memo"):
+        lines += ["", f"## Refinement memo {digest.memo}", "",
+                  f"- Node-hours spent by each refinement: {', '.join(f'{a} {n}' for a, n in f['memo']['refinements_spent'].items()) or 'none'}.",
+                  f"- Direction changes waiting for approval: {', '.join(f'{i} ({ar})' for i, ar in f['memo']['waiting_approvals'].items()) or 'none'}."]  # fmt: skip
     lines += ["", "## Refusals and security events (counts only)", ""]
     for title, counts in (
         ("Refusals", f["refusals"]),
