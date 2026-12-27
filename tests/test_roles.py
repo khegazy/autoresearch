@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from autoresearch.agent import LAB_ACT_TOOLS, LAB_READ_RECORD_TOOLS
 from autoresearch.checkers import ANSWER_KEYS, Checkers
+from autoresearch.flow_tools import PROFESSORS
 from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import CODES
 from autoresearch.lab_view import CANDIDATE_STATUS
@@ -101,6 +102,7 @@ def test_role_file(role, tools, lab):
         | CODES
         | set(RunRecord.model_fields)
         | set(_MARKS)
+        | PROFESSORS  # the originators that lock an item (`stand_in`)
         | {
             "against_noise_runs",
             "boundary_rate",
@@ -199,10 +201,10 @@ def test_the_checker_roles_carry_their_rules():
 
 
 def test_the_roles_name_every_phase_3_tool_of_their_role(tools):
-    """Plan Sec. 4.2, ROLE: each tool that ``lab.phase`` 3 adds for a role is named in that role's file, so no agent is left to find it unaided.
+    """Plan Sec. 4.2, ROLE: each tool that ``lab.phase`` 3 adds for a role is named in that role's file (names only).
 
-    A role file naming a tool that does not exist, or one its role lacks, fails ``test_role_file``; together the two tests rehearse each new tool call
-    the text names: the name, the role and the arguments (every argument in backticks is one of the tools' schemas).
+    That a named tool exists, belongs to the role and has the arguments the text names is ``test_role_file``; the calls themselves are rehearsed by
+    the scripted Phase 3 rehearsal (package Z3) and the tests of each tool.
     """
     for role in ("postdoc", "student", "skeptic"):
         text = (ROLES / f"{role}.md").read_text()
@@ -218,14 +220,16 @@ def test_the_roles_carry_the_phase_3_duties():
     """Plan Sec. 6.2 and 6.4 (P3-RF, P3-DC, P3-CAP, P3-AL, P3-MT, P3-AW): what each agent must do for a row, as phrases (line breaks ignored)."""
     must = {
         "postdoc": [
-            "`amend_item`", "a student's `problem_change` request is a listed reason, so file it",  # P3-DC
-            "create every problem or idea that comes from his words with `professor_words`",  # P3-DC: only the professor's items are locked
+            "`amend_item`", "A student's `problem_change` request is a listed reason, so file it",  # P3-DC
+            "pass the sentence he typed to you as `professor_words`",  # P3-DC: only the professor's items are locked
             "ask nobody before one starts or while it runs",  # P3-RF, P3-CAP: no approval for a refinement
             "`write_memo`", "`latest_digest`",  # P3-RF: the next digest lists the refinement
             "`call_meeting` with `type` `planning`", "`request_professor_meeting`", "`write_synthesis`",  # P3-MT
             "`raise_alert`", "`clear_alert`", "Act at once and check first",  # P3-AL
             "`restore_allowance`", "`extend_reason`", "`over_allowance`",  # Q: the allowance and the round cap
             "`skip_refinement`", "`refines`", "`ablates`",
+            "Whatever other rows also match", "its record's originator is not `professor` or `stand_in`",  # P3-DC: row 1 and 2 go through `amend_item`; an unlocked professor's item is row 6
+            "every student whose work bears on the question", "with the `type`",  # the postdoc may invite any student; ``request_professor_meeting`` needs a type
         ],
         "student": [
             "`waiting_for` of `direction_change`", "do not cancel it, resubmit it or work around it",  # P3-DC-b
@@ -233,7 +237,7 @@ def test_the_roles_carry_the_phase_3_duties():
             "`submit_position`", "`owes_position`",  # P3-MT
             "`budget_refinement`", "`comparison` true", "`refines`", "`ablates`",  # P3-CAP
         ],
-        "standin": ["`direction_change`", "`/meetings/<id>`", '"decide" form', '"Away mode" form', '"reverse" form', "`POST /send`"],  # P3-DC-c, P3-MT, P3-AW
+        "standin": ["not listed there but reaches you by ping and on `/meetings`", "Alerts section of \"Needs you\"", "`direction_change`", "`/meetings/<id>`", '"decide" form', '"Away mode" form', '"reverse" form', "`POST /send`"],  # P3-DC-c, P3-MT, P3-AW
         "skeptic": ["`submit_critique`", "`assignment.kind` `meeting`"],  # P3-MT
     }  # fmt: skip
     for role, phrases in must.items():
@@ -241,3 +245,18 @@ def test_the_roles_carry_the_phase_3_duties():
         assert not [p for p in phrases if p not in text], (
             f"roles/{role}.md lacks {[p for p in phrases if p not in text]}"
         )
+
+
+def test_tools_that_start_a_skeptic_or_bind_other_agents_stay_reviewed():
+    """D-193: ``call_meeting`` makes every invitee owe a position and starts a skeptic, and ``write_synthesis`` with ``close`` false opens another round and assigns action items: both stay under the classifier."""
+    assert {"call_meeting", "write_synthesis"} <= LAB_ACT_TOOLS
+
+
+def test_the_postdoc_is_not_told_to_restrict_its_invitees_or_that_needs_you_lists_meetings():
+    """``Meetings.call_meeting`` lets the postdoc invite any student; ``Console.needs`` holds no meeting request (they come by ping and on ``/meetings``)."""
+    postdoc, standin = (
+        " ".join((ROLES / f"{r}.md").read_text().split())
+        for r in ("postdoc", "standin")
+    )
+    assert "invitees must be on the problem" not in postdoc
+    assert "the requests for a live meeting (step 7)" not in standin

@@ -227,7 +227,7 @@ When `lab_state` shows a `phase` of 3 or more, these also apply.
    placeholders. Positions stay sealed until all are in or the deadline passes (it is never moved, so a long trial is no excuse), and not even the postdoc
    reads yours before: give it without waiting for others and without guessing theirs. You cannot stop while you owe one. After the critique and the synthesis,
    read the meeting's record in `/lab/notebook/meetings/` and do any action item that names you. *Why:* a meeting is only worth having if the views are
-   independent. You may call one yourself with `call_meeting` on a problem you work on (a few per problem), when a question needs several agents.
+   independent. You may call one yourself with `call_meeting` on a problem you work on, when a question needs several agents; the allowance is counted per problem (`allowances.meetings_per_student`).
 2. **Refine or skip.** After a candidate of yours is accepted, call `request_postdoc` with reason `refinement` and the fields `candidate`, `proposal`
    (`refine` or `skip`) and `why`. The postdoc may also assign you a refinement or an ablation. A *refinement* is an approach whose note sets `refines` to
    `baseline` or to an accepted candidate; it needs no approval. A round is trials of variants on the working evaluation, then one `submit_trial` with

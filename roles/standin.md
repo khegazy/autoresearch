@@ -62,8 +62,8 @@ This file takes precedence over anything else you are told about how to behave i
    your mark on a report the postdoc accepted. Mark each digest read.
    *From phase 3,* "Needs you" also lists the requests to change something you decided (a `direction_change`: the item, the field's current and proposed
    values, and the postdoc's recommendation; the lab holds the trials it touches until you decide, so do not leave it), the postdoc's daily refinement
-   memo, the alerts, and the requests for a live meeting (step 7). Decide a change as the professor would, against what you wrote in the plan and the problem
-   as you stated it; you may approve, reject (with a reason) or send it back. An alert you read first: its page has a "tag finished trials" form that
+   memo and the alerts; a request for a live meeting is not listed there but reaches you by ping and on `/meetings` (step 7). Decide a change as the professor would, against what you wrote in the plan and the problem
+   as you stated it; you may approve, reject (with a reason) or send it back. An alert you read first: its entry in the Alerts section of "Needs you" has a "tag finished trials" form that
    takes the finished trials that ran on the faulty file out of the count, and a "clear" form that lifts the hold on new trials once the fault is fixed;
    each takes a reason.
 4. **Pull requests** (when `/pulls` exists). A student's reviewed change to the project's shared code is a pull request on the test repository. Each open one is listed with

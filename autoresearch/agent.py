@@ -54,7 +54,10 @@ READ_DIRS = ["/lab"]
 # stay under it (Q-PERM-1 (c), D-193). A tool is allowed if it only reads the lab, or only writes the caller's own record or message,
 # which others then judge. It stays reviewed if it spends compute or budget itself, starts, stops or cancels a run, nominates, moves
 # budget, agrees, returns or accepts someone's work, records a verdict or mark, promotes or retires a finding, opens a pull request, or
-# changes another agent's state. Two allowed tools start checker work through the lab's own step, within the lab's limits:
+# changes another agent's state. ``call_meeting`` (every invitee owes a position and a skeptic starts) and ``write_synthesis`` (``close`` false opens a round and
+# assigns action items) bind other agents and start checker work outside the lab's limits, so they stay reviewed. The allowed meeting tools only write the caller's own
+# text, once per round (``submit_position``, ``submit_critique``), or one request file for the professor, bounded by ``communication.max_open_requests``
+# (``request_professor_meeting``). Two allowed tools start checker work through the lab's own step, within the lab's limits:
 # ``submit_report`` (a review and an audit, one report per stage and approach) and ``post_finding`` with ``key`` (a skeptic's quick
 # check, within the student's key-finding allowance). The classifier no longer reads the text these tools carry, and the act tools
 # that later decide on it pass ids, so the text is judged by the agents who read it. ``tests/test_roles.py`` fails if a tool of the code is in neither list, so a new tool is classified
@@ -63,11 +66,11 @@ LAB_READ_RECORD_TOOLS = frozenset({
     "lab_state", "wound_down", "get_trial", "leaderboard", "read_rules", "write_approach_note", "amend_approach", "request_postdoc", "submit_report", "post_checkpoint", "post_idea_note", "comment_idea_note", "similar_idea_notes",
     "ask_professor", "write_digest_commentary", "write_memo", "post_intent", "answer_preflight", "preflight", "acknowledge_summary", "post_finding",
     "read_held_finding", "respond_key_finding", "ask_finding_author", "answer_finding_question", "report_fault", "library_add", "library_verify", "add_evidence_card", "library_search",
-    "call_meeting", "submit_position", "submit_critique", "write_synthesis", "request_professor_meeting",
+    "submit_position", "submit_critique", "request_professor_meeting",
 })  # fmt: skip
 LAB_ACT_TOOLS = frozenset({
     "submit_trial", "cancel_trial", "nominate_candidate", "agree_approach", "set_idea_note_status", "record_verdict", "raise_alert",
-    "clear_alert", "allocate_budget", "extend_pool", "skip_refinement", "write_problem_statement", "amend_item", "promote_finding", "set_finding_status",
+    "clear_alert", "call_meeting", "write_synthesis", "allocate_budget", "extend_pool", "skip_refinement", "write_problem_statement", "amend_item", "promote_finding", "set_finding_status",
     "request_study", "propose_change", "submit_checker_trial", "request_review", "open_pull_request", "reply_request", "write_handoff", "what_if", "write_audit", "submit_review", "submit_investigation",
 })  # fmt: skip
 WORK_DIR = "/work"

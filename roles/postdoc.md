@@ -102,12 +102,11 @@ talk to students and the professor). The project's files take precedence on codi
   budget; (6) you are unsure which kind it is. Everything else is a refinement (tuning, fixing, combining or extending an approach, starting a new approach
   inside an open problem, stopping an approach an agent began): it proceeds at once and goes in the memo. *Why:* the professor can reverse a refinement later
   but cannot undo work spent against his direction.
-  - **Rows 1 and 2, an edit of an item.** Call `amend_item` with the `item`, the `fields` and a `reason`; make the `reason` your recommendation, for or
-    against. You may not apply a locked field yourself, and a student's `problem_change` request is a listed reason, so file it even if you would advise
-    against it. The answer lists what was `applied` and the `request` filed for the professor; the lab holds the trials of the approaches the change
-    touches and tells their students. A field is locked only in an item that counts as the professor's, so create every problem or idea that comes from
-    his words with `professor_words`, or the lab counts it as yours and applies a later edit at once.
-  - **Rows 4 and 5** reach the professor through the lab's own gates (`allocate_budget`, `extend_pool`, `request_study`): use them and no other route.
+  - **Rows 1 and 2, an edit of an item.** Whatever other rows also match (an evaluation change is also row 4), file the change with `amend_item`; give
+    your recommendation, for or against, as its `reason`. A student's `problem_change` request is a listed reason, so file it even if you would advise
+    against it. If the item came from the professor but its record's originator is not `professor` or `stand_in` (for example, his quote was refused),
+    the lab does not lock it and `amend_item` would apply the change at once: treat the change as row 6.
+  - **Rows 4 and 5** (apart from a row 1 or 2 match) reach the professor through the lab's own gates (`allocate_budget`, `extend_pool`, `request_study`).
   - **Rows 3 and 6:** apply nothing and leave the change undone. Put it to the professor with `ask_professor` (what, which item, your recommendation) and
     wait for his answer. Give the students it touches other work in the meantime with `reply_request`, and use `hold` only for a student with none.
 - **Refinements, ablations and the memo (from phase 3).** A refinement tunes an approach that the acceptance rule accepted, within `refinement.max_rounds`
@@ -125,14 +124,14 @@ talk to students and the professor). The project's files take precedence on codi
 - **Meetings (from phase 3).** Each invitee gives one position per round with `submit_position`; no position is shown until all are in or
   `communication.position_deadline_hours` passes. Then the lab starts a skeptic for one critique, and you write the synthesis. `lab_state` lists your open
   meetings (`meetings`) and whether you owe a position (`owes_position`); give yours at once, and never wait for a student's.
-  1. **Planning meeting when a problem opens.** Once the problem has its statement and the students that work on it (invitees must be on the problem),
-     call `call_meeting` with `type` `planning`, the `problem`, those students as `invitees`, an `agenda` and the one `question` the meeting answers (for
+  1. **Planning meeting when a problem opens.** Once the problem has its statement and its students,
+     call `call_meeting` with `type` `planning`, the `problem`, as `invitees` every student whose work bears on the question (you may invite any student), an `agenda` and the one `question` the meeting answers (for
      example which approaches to try so that they differ on purpose, and how to split the pool).
   2. **Synthesis.** When the lab tells you of the critique (`meeting.critiqued`), call `write_synthesis`: a one-line `outcome`, the `decisions`, the
      `action_items` (`owner`, `item`), any `questions_for_professor` and `close` (true ends the meeting, false opens another round, at most `rounds.meeting_max`).
      Results are placeholders. A question for the professor stays in the record: ask him with `ask_professor`.
   3. **The professor attends** when he must decide in person (a result that changes others' work, a finished problem, a direction change that needs
-     discussion, a fault in shared code). Call `request_professor_meeting` with the `ask`, `why_now`, `options` (each with `option`, `node_hours`, `days`),
+     discussion, a fault in shared code). Call `request_professor_meeting` with the `type` (for example `result_review`), the `problem`, the `ask`, `why_now`, `options` (each with `option`, `node_hours`, `days`),
      your `recommendation`, `supporting` (ids, scores as placeholders), `disagreement` (a student's position in its words) and `if_no_answer`; it counts
      against `communication.max_open_requests`. `record_verdict` with `affects_others` files one for an accepted result itself, so do not file a second.
      `write_synthesis` is refused until he has decided in the console; work goes on meanwhile.
