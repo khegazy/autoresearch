@@ -1645,10 +1645,11 @@ def restart_serve(ctx: Ctx, name: str, between: Callable[[], None] | None = None
     """Stop the agents, end ``serve``, run ``between`` (while it is down), start it and resume the agents; once per ``name`` (the markers ``<name>-stop`` and ``<name>-down``), so a rerun goes on from where the last stopped.
 
     The one sequence of :func:`restore` (case 4: ``between`` damages and restores a file, ``stopped`` is its exact check of the stopped agents) and of :func:`land_on_main` (phase 3, rehearsal only: ``serve``'s start adopts the origin's newer ``main``).
-    ``stopped`` defaults to every agent stopped or replaced.
+    ``stopped`` defaults to every agent stopped or replaced. The agents that ran at the stop (kept in the ``<name>-stop`` marker) must run again; one the lab
+    had already ended (a skeptic after its critique, ``stop_reason`` ``submitted``: the site rehearsal of 27 Dec 2026) is not resumed.
     """
     if not marked(ctx, f"{name}-down"):
-        if marker(ctx, f"{name}-stop"):
+        if marker(ctx, f"{name}-stop", running=sorted(a for a, r in agents(ctx).items() if r["state"] == "running")):
             lab_cli(ctx, "stop")
         expect(ctx, f"{name}: the agents stopped", stopped or (lambda: all(r["state"] in ("stopped", "replaced") for r in agents(ctx).values())), 4)  # fmt: skip
         if record := serve_record(ctx, required=False):
@@ -1661,7 +1662,8 @@ def restart_serve(ctx: Ctx, name: str, between: Callable[[], None] | None = None
         lab_cli(ctx, "start")
     expect(ctx, "serve runs again", lambda: serve_record(ctx, required=False), 2)
     lab_cli(ctx, "resume")  # a cold start does not start stopped agents
-    expect(ctx, f"{name}: every agent runs", lambda: all(r["state"] in ("running", "replaced") for r in agents(ctx).values()), 6)
+    ran = (marked(ctx, f"{name}-stop") or {}).get("running")  # None: a dry run, or a marker of an older driver: every agent
+    expect(ctx, f"{name}: every agent that ran at the stop runs", lambda: all(r["state"] in ("running", "replaced") for a, r in agents(ctx).items() if ran is None or a in ran), 6)  # fmt: skip
 
 
 def restore(ctx: Ctx) -> None:
@@ -2019,7 +2021,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     The one definition of the rows, as :func:`phase2_rows`: :func:`phase2` (stage ``phase3``) waits on each predicate, :func:`live_check` evaluates each once. A predicate reads the lab's records and the
     variables of the planter's own steps (``dc_problem``, ``cap_approach``, ``al_file``, ... of ``tests/rehearsal/p3_items.json``); it prints nothing and names no slot. A row that can no longer pass raises :class:`RowFailedError`.
-    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end before it asks for the next (``CAP-wait-<n>``), else the gate could refuse on reservations that the final charges take back below the share; P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
+    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end and its measured charge to arrive (``charge_source`` ``sacct``) before it asks for the next (``CAP-wait-<n>``), else the gate refuses on reservations that the final charges take back below the share (the site rehearsal of 27 Dec 2026: a 2-seed batch reserves ~0.09 node-hours and is charged ~0.01); P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
     away row checks who was stopped between ``away.on`` and ``away.off`` and runs now, not in which order; P4-PG logs in to the stand-in's console only (the owner's password is not the driver's), at the pages
     of :data:`autoresearch.console.PAGES` and one detail page of each kind it can name, and wants an id created after the baseline on the five pages that list records. P4-PI reads the sent log; ``ping-check``
     posts, so the live lab's is run by hand (and the owner confirms the Slack message and the email), the rehearsal's (inbox only) is run once here.

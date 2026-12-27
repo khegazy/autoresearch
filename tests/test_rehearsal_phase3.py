@@ -131,6 +131,9 @@ def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_t
         at = names.index(f"CAP-variant-{n}")
         wait = P3_ITEMS["CAP"][at + 1]
         assert wait["name"] == f"CAP-wait-{n}" and wait["each"] == f"cap_ids_{n}" and wait["when"] == {f"cap_ids_{n}": {"any": True}}  # fmt: skip
+        assert (
+            wait["expect"]["result.charge_source"] == "sacct"
+        )  # gate 8a counts a batch at its reserved size until then (rehearsal of 27 Dec 2026)
         assert P3_ITEMS["CAP"][at]["save"] == {f"cap_ids_{n}": "trials.*.id"}
     compare = next(s for s in P3_ITEMS["CAP"] if s["name"] == "CAP-compare")
     assert (
@@ -1353,6 +1356,55 @@ def test_no_scripted_phase_3_step_waits_long_while_it_changes_state():
             elif "poll_s" in step and not refusal:
                 bad.append((who, step["name"], "poll"))
     assert bad == []
+
+
+def test_a_restart_waits_only_for_the_agents_that_ran_at_the_stop(
+    tmp_path, monkeypatch
+):
+    """A skeptic the lab ended after its critique (``stop_reason`` ``submitted``) is not resumed, so ``restart_serve`` must not wait for it (site rehearsal, 27 Dec 2026)."""
+    ctx = rr.Ctx(tmp_path / "root", tmp_path / "src", phase=3)
+    states = {
+        "postdoc": "running",
+        "student3-g1": "running",
+        "skeptic-M-0001-r1": "stopped",
+    }
+    serve = [{"pid": 1}]
+
+    def lab_cli(ctx, command, *args, check=True):
+        if command == "stop":
+            states.update({a: "stopped" for a in states})
+        elif command == "start":
+            serve[0] = {"pid": 2}
+        elif (
+            command == "resume"
+        ):  # the lab resumes what the owner stopped, not an agent it had ended
+            states.update({a: "running" for a in ("postdoc", "student3-g1")})
+        return ""
+
+    def kill(ctx, argv, **kwargs):
+        serve[0] = None
+        return ""
+
+    monkeypatch.setattr(rr, "lab_cli", lab_cli)
+    monkeypatch.setattr(rr, "run", kill)
+    monkeypatch.setattr(
+        rr, "agents", lambda ctx: {a: {"state": s} for a, s in states.items()}
+    )
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: serve[0])
+    monkeypatch.setattr(
+        rr, "lock_status", lambda state: ("free" if serve[0] is None else "alive", None)
+    )
+    monkeypatch.setattr(
+        rr,
+        "expect",
+        lambda ctx, what, condition, minutes=0, *a, **k: condition()
+        or pytest.fail(what),
+    )
+    rr.restart_serve(ctx, "ap-lower")
+    assert (
+        rr.marked(ctx, "ap-lower-stop")["running"] == ["postdoc", "student3-g1"]
+        and states["skeptic-M-0001-r1"] == "stopped"
+    )
 
 
 def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_path):
