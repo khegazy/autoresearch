@@ -125,6 +125,42 @@ def test_the_scripted_postdoc_gives_p_cap_the_pool_cap_needs():
     assert steps["cap-allocate"]["args"]["node_hours"] == rr.CAP_POOL
 
 
+@pytest.mark.parametrize(
+    "got",
+    [
+        {
+            "state": "failed",
+            "failure": "submit_error",
+            "result": None,
+        },  # sbatch refused: no job, no result.json
+        {
+            "state": "failed",
+            "failure": "submit_lost",
+            "result": {"charge_source": "reserved"},
+        },
+        {
+            "state": "cancelled",
+            "failure": None,
+            "result": None,
+        },  # cancelled before an experiment was made
+        {"state": "rejected", "failure": None, "result": None},
+        {"state": "scored", "failure": None, "result": {"charge_source": "sacct"}},
+    ],
+    ids=[
+        "submit_error",
+        "submit_lost",
+        "cancelled_before_start",
+        "rejected",
+        "measured",
+    ],
+)
+def test_a_cap_wait_ends_once_the_charge_is_final_with_or_without_sacct(got):
+    """Review of a15126e: a trial that never ran is final without a Slurm charge; the wait reads ``get_trial``'s ``charge_final``."""
+    wait = next(s for s in P3_ITEMS["CAP"] if s["name"] == "CAP-wait-1")
+    assert agent.mismatch({**got, "charge_final": True}, wait["expect"]) is None
+    assert agent.mismatch({**got, "charge_final": False}, wait["expect"]) is not None
+
+
 def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_the_wait_of_a_refused_one():
     names = [s["name"] for s in P3_ITEMS["CAP"]]
     for n in range(1, 13):
@@ -132,7 +168,7 @@ def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_t
         wait = P3_ITEMS["CAP"][at + 1]
         assert wait["name"] == f"CAP-wait-{n}" and wait["each"] == f"cap_ids_{n}" and wait["when"] == {f"cap_ids_{n}": {"any": True}}  # fmt: skip
         assert (
-            wait["expect"]["result.charge_source"] == "sacct"
+            wait["expect"]["charge_final"] is True
         )  # gate 8a counts a batch at its reserved size until then (rehearsal of 27 Dec 2026)
         assert P3_ITEMS["CAP"][at]["save"] == {f"cap_ids_{n}": "trials.*.id"}
     compare = next(s for s in P3_ITEMS["CAP"] if s["name"] == "CAP-compare")
@@ -142,11 +178,15 @@ def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_t
 
 
 def test_the_items_take_their_problems_from_the_go_files_and_never_from_a_position_in_lab_state():
-    """The lead writes the id into ``go_CAP`` and ``go_DC`` (``live-check --problem``); AP uses CAP's. ``lab_state``'s ``problems`` lists every problem the planter has a share of or an approach on, in id order: a position in it can be any of them."""
+    """The lead writes the id into ``go_CAP`` and ``go_DC`` (``live-check --problem``); AP, like AL, uses the planter's main problem. ``lab_state``'s ``problems`` lists every problem the planter has a share of or an approach on, in id order: a position in it can be any of them."""
     steps = {s["name"]: s for item in P3_ITEMS.values() for s in item}
     assert steps["go-CAP"]["save"] == {"cap_problem": "text|strip"} and steps["go-DC"]["save"] == {"dc_problem": "text|strip"}  # fmt: skip
     assert not [s["name"] for s in steps.values() if any(k.startswith("problems.") for k in s.get("expect", {})) or any(v.startswith("problems.") for v in s.get("save", {}).values())]  # fmt: skip
-    assert steps["AP-intent"]["args"]["problem"] == "${cap_problem}"
+    assert (
+        steps["AP-intent"]["args"]["problem"]
+        == steps["AP-approach"]["args"]["problem"]
+        == "${problem}"
+    )
     for item, var in (("CAP", "cap_problem"), ("DC", "dc_problem")):
         assert steps[f"{item}-share"]["expect"] == {
             "problems": {"has": {"problem": f"${{{var}}}"}}
@@ -1021,10 +1061,7 @@ def test_live_prepare_says_how_many_trials_p_cap_must_hold(live, capsys):
     ):  # the pricing of the made-up lab need not fit: the lead's part is printed first
         live.main("live-prepare")
     out = capsys.readouterr().out
-    assert (
-        f"{rr.CAP_POOL:g} node-hours, no more, so that CAP reaches its share, and 34 trials"
-        in out
-    )
+    assert re.search(r"equals its pool: [0-9.]+ node-hours, the opening runs' reservation \([0-9.]+\) rounded up to 0\.1, no more, so that CAP reaches its share, and [0-9]+ trials", out)  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------ the problem of CAP and DC
@@ -1405,6 +1442,24 @@ def test_a_restart_waits_only_for_the_agents_that_ran_at_the_stop(
         rr.marked(ctx, "ap-lower-stop")["running"] == ["postdoc", "student3-g1"]
         and states["skeptic-M-0001-r1"] == "stopped"
     )
+
+
+def test_a_console_read_that_times_out_polls_again_and_a_post_still_fails(monkeypatch):
+    """Site rehearsal try 7 (27 Dec 2026): the stand-in's ``AP-seen`` (a read of ``/needs``) ended on one 30 s socket timeout."""
+    monkeypatch.setattr(
+        agent,
+        "console",
+        lambda ctx, step: (_ for _ in ()).throw(TimeoutError("timed out")),
+    )
+    read = {
+        "name": "AP-seen",
+        "console": "/needs",
+        "poll_s": 30,
+        "expect": {"status": 200},
+    }
+    assert agent.act(None, read)["status"] == 0
+    with pytest.raises(TimeoutError):
+        agent.act(None, {**read, "post": [{"action": "approve"}]})
 
 
 def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_path):

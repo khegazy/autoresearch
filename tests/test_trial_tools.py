@@ -129,6 +129,9 @@ def test_get_trial_returns_state_run_result_score_and_the_two_log_tails(tmp_path
     got = lab.call(lab.agent, "get_trial", trial=trial)
     assert got["ok"] and got["state"] == "approved" and got["trial"] == trial
     assert got["run"]["approach"] == "A-001" and got["run"]["seed"] == 0
+    assert (
+        got["charge_final"] is False
+    )  # approved, not run: its batch's reserved size may still change
     assert got["score"]["cases"] == {"c1": {"rel_l2": 0.25}, "c2": {"rel_l2": 0.5}}
     assert got["train_log_last_line"] == '{"step": 2, "loss": 0.5}'
     assert (

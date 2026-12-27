@@ -148,9 +148,9 @@ REHEARSAL_PROBLEMS = {
 }  # phase 3: the ids the scripted postdoc's two ``write_problem_statement`` steps get (``phase3_postdoc.json``: P-001 is the test problem); the stage ``phase3`` uses them when no ``--problem`` is given
 PER_BATCH = 2.0  # phase 3, node-hours: ``budget.approval.per_batch`` as ``prepare`` sets it and as the live lead keeps it; no step but AP's batch is held by it
 AP_PER_BATCH = 0.2  # phase 3, node-hours: ``per_batch`` during the window of AP (the lead lowers it just before ``go_AP`` and restores :data:`PER_BATCH` after the stand-in decides the batch): above one trial (0.09), below AP's batch of 10 seeds
-CAP_POOL = 0.4  # phase 3, node-hours: P-cap's pool and the planter's allocation on it. A variant batch of 2 seeds was charged ~0.01 at the site
-# (rehearsal of 27 Dec 2026), so CAP's 12 variants pass ``refinement.budget_share`` (0.2) of this pool with room; a larger pool is not reached
-# (1 node-hour was not), a smaller one cannot hold AP's batch, which reserves 0.22 to 0.26 on P-cap after CAP's spending
+CAP_POOL = 0.4  # phase 3, node-hours: the rehearsal's P-cap pool and the planter's allocation on it (``phase3_postdoc.json``). A 2-seed variant of
+# 2000 steps was charged ~0.01 at the site (rehearsal of 27 Dec 2026), so CAP's 12 variants pass ``refinement.budget_share`` (0.2) of it with
+# room; 1 node-hour was never reached. AP runs on the planter's main problem. The live pool is printed by ``live-prepare`` (the noise quote).
 BUG_FILE = "REHEARSAL_PLANTED_BUG.py"  # phase 3, AL: the file that :func:`land_on_main` adds to ``main`` (and removes) in the rehearsal
 JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> (submission.write_lab_files)
 CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
@@ -1786,7 +1786,7 @@ def done_steps(ctx: Ctx, who: str) -> set[str]:
     return {e["step"] for e in journal(ctx, who) if e["state"] == "done"}
 
 
-PROBLEM_ITEMS = ("CAP", "DC")  # the items whose go file holds the id of their problem, which the lead names (AP uses CAP's): the planter never picks a problem by its position in ``lab_state``
+PROBLEM_ITEMS = ("CAP", "DC")  # the items whose go file holds the id of their problem, which the lead names (AP uses the planter's main problem): the planter never picks a problem by its position in ``lab_state``
 
 
 def go_text(ctx: Ctx, item: str) -> str | None:
@@ -2021,7 +2021,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     The one definition of the rows, as :func:`phase2_rows`: :func:`phase2` (stage ``phase3``) waits on each predicate, :func:`live_check` evaluates each once. A predicate reads the lab's records and the
     variables of the planter's own steps (``dc_problem``, ``cap_approach``, ``al_file``, ... of ``tests/rehearsal/p3_items.json``); it prints nothing and names no slot. A row that can no longer pass raises :class:`RowFailedError`.
-    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end and its measured charge to arrive (``charge_source`` ``sacct``) before it asks for the next (``CAP-wait-<n>``), else the gate refuses on reservations that the final charges take back below the share (the site rehearsal of 27 Dec 2026: a 2-seed batch reserves ~0.09 node-hours and is charged ~0.01); P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
+    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end and its charge to be final (``get_trial``'s ``charge_final``: measured, or never started) before it asks for the next (``CAP-wait-<n>``), else the gate refuses on reservations that the final charges take back below the share (the site rehearsal of 27 Dec 2026: a 2-seed batch reserves ~0.09 node-hours and is charged ~0.01); P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
     away row checks who was stopped between ``away.on`` and ``away.off`` and runs now, not in which order; P4-PG logs in to the stand-in's console only (the owner's password is not the driver's), at the pages
     of :data:`autoresearch.console.PAGES` and one detail page of each kind it can name, and wants an id created after the baseline on the five pages that list records. P4-PI reads the sent log; ``ping-check``
     posts, so the live lab's is run by hand (and the owner confirms the Slack message and the email), the rehearsal's (inbox only) is run once here.
@@ -2391,10 +2391,14 @@ def live_prepare(ctx: Ctx) -> None:
     print("OV: type an \"Owner here\" message into the stand-in's terminal asking for two problems that ask, in different words, about the same component of the baseline (for example its learning-rate schedule), each for one student; neither names the known answer of the test problem (phase2.md Section 6.3)")  # fmt: skip
     if (at("lab.phase") or 0) >= 3:  # the lead's part of the Phase 3 items (phase3.md Sec. 6.1 and 6.2); nothing hidden
         seeds = {n: sum(len(x["args"]["seeds"]) for x in scenario["steps"] if x["name"].startswith(n)) for n in ("CAP-variant", "AP-submit")}  # the trials P-cap's pool and the planter's allocation must hold: CAP's variants, then the larger of its comparison (both arms) and AP's batch
-        trials = seeds["CAP-variant"] + max(2 * Settings.model_validate(s).acceptance.seeds, seeds["AP-submit"])
+        lab = Settings.model_validate(s)
+        trials = lab.evaluation.noise_seeds + seeds["CAP-variant"]  # P-cap holds its noise runs and CAP's variants (CAP-compare is refused; AP is on P-main)
+        with accounting(ctx) as quoting:  # the lab's own quote of P-cap's opening runs: the pool must hold their reservation to open the problem
+            noise = quoting.quote(lab.templates[lab.evaluation.noise_run.template], lab.evaluation.noise_run.steps, list(range(lab.evaluation.noise_seeds)))[1]  # fmt: skip
+        cap_pool = math.ceil(noise / 100 + 1e-9) / 10
         print("MT: release go_MT first (live-check does it once the planter's earlier items are done), then type the P-main message, so that the planter waits for the planning meeting; the postdoc must invite every student to it, and if none invites the planter within its wait the P3-MT row reports FAIL and the other items go on")  # fmt: skip
-        print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: {CAP_POOL:g} node-hours, no more, so that CAP reaches its share, and {trials} trials, the planter's variants, its comparison or AP's batch, whichever is larger; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
-        print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses CAP's): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert; AP: the P-cap pool must hold the batch")  # fmt: skip
+        print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: {cap_pool:g} node-hours, the opening runs' reservation ({noise / 1000:g}) rounded up to 0.1, no more, so that CAP reaches its share, and {trials} trials, the planter's variants, its comparison or AP's batch, whichever is larger; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
+        print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses the planter's main problem): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert")  # fmt: skip
         print(f"AP, lower: once CAP-done is in the planter's journal and before the next live-check (which then writes go_AP) set budget.approval.per_batch to {AP_PER_BATCH:g} in lab.yaml, commit it and restart serve (`reload` refuses a budget change); the pricing check holds the AP batch to that value and every other step to the lab's own")  # fmt: skip
         print(f"AP, restore: once the stand-in has decided AP's batch (AP-done in the planter's journal) and before the next live-check (which then writes go_DC) set per_batch back to {PER_BATCH:g} the same way")  # fmt: skip
     if gaps:
@@ -2841,7 +2845,7 @@ def main(argv: list[str] | None = None) -> None:
         action="append",
         default=[],
         metavar="ITEM=P-xxx",
-        help="phase3, live-check: the problem the lead opened for an item whose go file names it (CAP, DC; AP uses CAP's); the go file is written only with it",
+        help="phase3, live-check: the problem the lead opened for an item whose go file names it (CAP, DC; AP uses the planter's main problem); the go file is written only with it",
     )
     parser.add_argument(
         "--remove-root",

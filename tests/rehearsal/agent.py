@@ -604,7 +604,19 @@ def act(ctx: Context, step: dict, retry_on: tuple[type[OSError], ...] = ()) -> d
         )
         return {"status": status, **json.loads(text)}
     if "console" in step:
-        return console(ctx, step)
+        try:
+            return console(ctx, step)
+        except (
+            TimeoutError,
+            ConnectionError,
+        ) as error:  # a page slower than the 30 s socket timeout (site rehearsal, 27 Dec 2026): a read polls again
+            if changes_state(step):
+                raise
+            return {
+                "status": 0,
+                "n": 0,
+                "text": f"{type(error).__name__} reading the console",
+            }
     return ctx.scope
 
 
