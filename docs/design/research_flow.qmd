@@ -604,6 +604,31 @@ From `lab.phase: 2` a result that other students should not miss can be pushed t
 
 Delivery needs no new mechanism: the hook text already carries at most 8 KiB of the oldest undelivered items with a line saying how many wait, and only the ack moves the cursor.
 
+### Requests to the postdoc from Phase 3
+
+Three limits apply from `lab.phase` 3 (package Q; spec Sections 2.3 and 5.2; Plan L402, L426-429; C-45; D-225).
+
+- **Word limit.** A request form (the text and the words of its fields) is at most `communication.request_max_words`, 200 by default; a longer one is refused with `too_long`.
+- **Allowance.** A student's allowance on a problem is `allowances.unwarranted_requests` (3) less its requests there that the postdoc marked `unwarranted`, plus the units the postdoc gave back with `reply_request`'s `restore_allowance` (an `allowance_restore` decision). A judged request made at zero allowance is stored with status `over_allowance`, not refused; the postdoc is not woken for it and sees it in `lab_state`. Its first reply from the postdoc sets it `answered`.
+- **Rounds.** A round is a student message and the postdoc's reply, counted from the journal. The postdoc's answer to the last round (`rounds.per_request`, 4) closes the request and stands. In that reply the postdoc may instead give `extend_reason`, which files a `round_extension` approval request; the owner's assent adds `per_request` rounds, at most `rounds.max_extensions` (2) times. A request that ends after every extension is marked `unresolved` and named in the digest.
+
+## Meetings (Phase 3)
+
+A meeting is a planning discussion in which nobody sees another's view before giving their own (`autoresearch/meetings.py`; D-226, D-227). A student may call
+`allowances.meetings_per_student` meetings on a problem; the postdoc may call any. A round has four steps.
+
+1. **Positions.** Each invitee, the convener and the postdoc call `submit_position` once. The text is kept in `state/sealed/<M-id>.json` and nowhere
+   else, so no tool, hook, page or thread shows it. The lab's `lab_state` tells the others only who has submitted. An invitee that owes a position cannot stop
+   (the Stop gate), until the deadline.
+2. **Unsealing.** When every position is in, or `communication.position_deadline_hours` has passed, the lab posts the positions into the meeting's thread and
+   copies them into the meeting record. The deadline never moves for a long-running job; a missing position is recorded as "no position".
+3. **Critique.** The lab starts one skeptic, `skeptic-<M-id>-r<round>`, as a checker assignment of kind `meeting`; it calls `submit_critique` once. If it reaches
+   a limit the lab writes "not finished" and the meeting goes on.
+4. **Synthesis.** The postdoc's `write_synthesis` writes each decision and action item to the thread's board (an entry over 1000 characters is split into numbered
+   parts), then closes the meeting or opens the next round, up to `rounds.meeting_max`; a request for a round past that is refused with `round_cap`.
+
+The thread is an ordinary private `discussion` thread opened by `lab_manager`; the record's `thread_id` is the only link, and agents cannot write in it.
+
 ## Confidence
 
 - **Sure of:** the Phase 1 parts listed under "What is built today", which the design pages

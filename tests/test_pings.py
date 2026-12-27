@@ -191,6 +191,7 @@ SPEC_EVENTS = {
     "audit.refused",  # a report's audit cannot start (package D, D-136; spec Sec. 8)
     "audit.start_failed",  # a skeptic could not be made for another reason: news for the owner, once for each target (D-192)
     "key_finding.released", "key_finding.held", "finding.retracted", "finding.asked", "finding.answered",  # key findings (package E, D-138; spec Sec. 8)
+    "meeting.opened", "meeting.unsealed", "meeting.critiqued",  # meetings (phase 3, M1, D-226): news for the invitees, journal only
 }  # fmt: skip
 
 
