@@ -411,6 +411,9 @@ def test_podman_env_is_minimal(tmp_path):
         "USER": pwd.getpwuid(os.getuid()).pw_name,
         "PODMANHPC_MOUNT_PROGRAM": str(Path(trial.__file__).resolve().with_name("squash_mount.sh")),
     }  # fmt: skip
+    assert "PODMANHPC_MOUNT_PROGRAM" not in podman_env(
+        tmp_path, step=True
+    )  # a Slurm step keeps the site's (D-218)
 
 
 def test_the_tool_servers_start_limit_is_shorter_than_the_idle_wait():

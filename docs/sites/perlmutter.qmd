@@ -50,7 +50,7 @@ container tool on Perlmutter that hides the shared filesystems; Shifter does not
   `squashfuse_ll` mount per container on the image's layer folder, and the unmount step it leaves removes only the top
   one, which is busy while any container started later runs. On a node where containers overlap all day the mounts of
   ended containers stay. The lab sets `PODMANHPC_MOUNT_PROGRAM` to its own `squash_mount.sh`, which mounts a layer once
-  and reuses it.
+  and reuses it, on a login node only: a trial's Slurm step keeps the site's, whose mounts end with the step.
 
 ## 3. The agent container
 
