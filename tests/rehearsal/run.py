@@ -57,8 +57,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import reduce
 from pathlib import Path
@@ -70,7 +70,7 @@ import yaml
 from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name
 from autoresearch.backup import backup_roots, list_backups
 from autoresearch.console import DETAIL, PAGES
-from autoresearch.control import AwayConfig, Reading, read_pause
+from autoresearch.control import AwayConfig, Reading, progress_times, read_pause
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_manager import (
@@ -253,6 +253,9 @@ class Ctx:
     )
     live: bool = False  # ``live-prepare`` and ``live-check``: ``source`` is the live lab's own private repository (read, never cloned), ``root`` only holds ``driver/``
     force: bool = False  # live-prepare: take a new baseline although ``driver/baseline.json`` exists
+    problems: dict[str, str] = field(
+        default_factory=dict
+    )  # ``--problem CAP=P-005``: the problem the lead opened for an item that names one in its go file (:data:`PROBLEM_ITEMS`)
     baseline: dict | None = (
         None  # live-check: ``driver/baseline.json`` (:func:`take_baseline`): what the live lab held before the run; the helpers below leave it out. None: the rehearsal, whose lab is new
     )
@@ -646,7 +649,7 @@ def hand_over(ctx: Ctx) -> None:
     """Release in the planter's successor the items that its predecessors were released for (a ``go_<item>`` of the slot's earlier agents), so that an item they were released for is not held again: the successor runs the whole scenario again (D-190) and a go-read step waits for its file.
 
     Only when :attr:`Ctx.planter` is not :attr:`Ctx.first_planter` and its program has started (its ``~/.rehearsal`` exists). Only the items of the scenario (:func:`planter_items`)
-    are released, with the driver's own text (:func:`tell`): nothing an agent wrote is copied. An exclusive lock on ``<root>/driver/hand_over.lock`` holds
+    are released, with the driver's own text (:func:`go_text`, written by :func:`tell`): nothing an agent wrote is copied, and CAP or DC wait for the lead's ``--problem`` flag. An exclusive lock on ``<root>/driver/hand_over.lock`` holds
     two ``live-check`` runs apart. A journal is not copied: :func:`journal` reads every generation.
 
     Raises
@@ -667,8 +670,9 @@ def hand_over(ctx: Ctx) -> None:
                 if (
                     agent_file(ctx, old, f"{GO}_{item}") is not None
                     and agent_file(ctx, new, f"{GO}_{item}") is None
+                    and (text := go_text(ctx, item)) is not None
                 ):
-                    tell(ctx, new, f"{GO}_{item}", "go\n", replace=False)
+                    tell(ctx, new, f"{GO}_{item}", text, replace=False)
                     copied.append(f"{GO}_{item}")
     if copied:
         print(
@@ -1159,6 +1163,9 @@ def check_approval_split(
     ``Submission.quote`` on the derived templates: a change of ``seconds_per_step``, of the planter's seeds or of its trial length fails here and not at the site run (the F3 (a) row needs the batch held for an approval). The message is kept under 150 characters, which ``live_prepare`` prints of an error (:func:`scrub`), and gives both sizes in node-hours, the range of ``per_batch`` that holds the batch and lets one trial through; the rehearsal's own value is :data:`APPROVAL_PER_BATCH`.
     A submit step named in ``done`` (the steps the current planter has done or skipped, by its own journal: a successor starts afresh and submits again, D-190; :func:`live_rebuild_role`) is not priced: it will not run again, and the owner may have moved the approval thresholds since (D-220: ``per_batch`` raised once F3 (a) passed).
 
+    A step with ``comparison`` in its arguments (``CAP-compare``) runs two arms of its seeds, so its batch is priced at twice the trials, and its seeds must number exactly ``lab.acceptance.seeds``
+    (the lab refuses any other count).
+
     Raises
     ------
     StageError
@@ -1207,7 +1214,15 @@ def check_approval_split(
             template = lab.templates.get(step["args"].get("template")) or (None if strict else next(iter(lab.templates.values())))  # fmt: skip
             if template is None:
                 raise StageError(f"the {submit} step names the template {step['args'].get('template')!r}, which is not a template of the lab")  # fmt: skip
+            arms = (
+                2 if step["args"].get("comparison") else 1
+            )  # a comparison adds the reference arm, which runs the same seeds (spec Sec. 5.5.4)
             single, batch = (quote(template, trial_steps, s)[1] for s in ([0], seeds))
+            batch *= arms
+        if (
+            arms == 2 and len(seeds) != lab.acceptance.seeds
+        ):  # the lab refuses it as `invalid` before gate 8a, so the CAP row would never see the budget refusal
+            raise StageError(f"the {submit} step asks for {len(seeds)} seeds, but a comparison takes exactly acceptance.seeds ({lab.acceptance.seeds})")  # fmt: skip
         approval = lab.budget.approval
         if (
             submit != "F3-submit" and trial_steps > template.max_steps
@@ -1716,6 +1731,26 @@ def done_steps(ctx: Ctx, who: str) -> set[str]:
     return {e["step"] for e in journal(ctx, who) if e["state"] == "done"}
 
 
+PROBLEM_ITEMS = ("CAP", "DC")  # the items whose go file holds the id of their problem, which the lead names (AP uses CAP's): the planter never picks a problem by its position in ``lab_state``
+
+
+def go_text(ctx: Ctx, item: str) -> str | None:
+    """The text of ``go_<item>``: ``go``, or for CAP and DC the id the lead gave with ``--problem <ITEM>=P-xxx`` (a problem the lab has); ``None`` if the item needs one and none was given.
+
+    Raises
+    ------
+    StageError
+        If the lead's id is not a problem of the notebook.
+    """
+    if item not in PROBLEM_ITEMS:
+        return "go\n"
+    if (problem := ctx.problems.get(item)) is None:
+        return None
+    if problem not in {p.id for p in list_records(ctx.notebook, Problem)}:
+        raise StageError(f"--problem {item}={problem}: the notebook has no such problem")
+    return f"{problem}\n"
+
+
 def go_ready(ctx: Ctx, items: list[str], n: int) -> bool:
     """May ``go_<items[n]>`` be written? The previous item's ``<item>-done`` step is in the planter's journal; for the first item both students (:data:`STUDENTS`) have submitted a trial: in the live lab each slot has a trial of its own among the runs after the baseline (the students are real, with no scripted journal), in the rehearsal each journal shows ``ov-submit``."""
     if n:
@@ -1877,6 +1912,26 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     return rows
 
 
+@contextlib.contextmanager
+def accounting(ctx: Ctx) -> Iterator[Submission]:
+    """The lab's own :class:`Submission`, loaded over a scratch copy of the instance's run records, results, event journal and decisions, so that ``spent`` and ``pool`` give the numbers the gates read (the in-flight reservation of a batch, the final charge after, the pool with its extensions).
+
+    The copy keeps the live files closed for writing (a :class:`JsonlLog` repairs a torn tail); it is removed on leaving.
+    """
+    lab, site = Settings.model_validate(raw(ctx.private)), SiteSettings.model_validate(yaml.safe_load(Path(raw(ctx.private)["paths"]["site_file"]).read_text()))
+    with tempfile.TemporaryDirectory() as tmp:
+        state, notebook = Path(tmp) / "state", Path(tmp) / "notebook"
+        for name in ("run.json", "result.json"):
+            for path in (ctx.state / "runs").glob(f"*/{name}"):
+                (state / "runs" / path.parent.name).mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, state / "runs" / path.parent.name / name)
+        notebook.mkdir(parents=True)
+        for source, target in ((ctx.state / "events.jsonl", state / "events.jsonl"), (ctx.notebook / "decisions.jsonl", notebook / "decisions.jsonl")):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(source, target) if source.exists() else None
+        yield Submission(lab=lab.model_copy(update={"wandb": None}), site=site, private=Path(tmp), root=Path(tmp), notebook=notebook, events=JsonlLog(state / "events.jsonl"), decisions=JsonlLog(notebook / "decisions.jsonl"), clients={}, agent_state=lambda agent: "", fetch=lambda *a: "", provenance={})  # fmt: skip
+
+
 def approvals(ctx: Ctx) -> list[tuple[ApprovalRequest, Any]]:
     """The approval requests of this run (``state/approvals``; with a baseline: those made after it) with the last decision on each (``None`` while open), as ``Submission.approvals``."""
     decisions = {d.target: d for d in read_decisions(ctx.notebook / "decisions.jsonl") if d.kind == "approval"}
@@ -1905,7 +1960,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     The one definition of the rows, as :func:`phase2_rows`: :func:`phase2` (stage ``phase3``) waits on each predicate, :func:`live_check` evaluates each once. A predicate reads the lab's records and the
     variables of the planter's own steps (``dc_problem``, ``cap_approach``, ``al_file``, ... of ``tests/rehearsal/p3_items.json``); it prints nothing and names no slot. A row that can no longer pass raises :class:`RowFailedError`.
-    Read from the records, so a limit of each reading is named here: the pool of P-cap is the problem's own, not a later ``pool_extension``; the alert row looks at the agents that run now; the
+    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end before it asks for the next (``CAP-wait-<n>``), else the gate could refuse on reservations that the final charges take back below the share; P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
     away row checks who was stopped between ``away.on`` and ``away.off`` and runs now, not in which order; P4-PG logs in to the stand-in's console only (the owner's password is not the driver's), at the pages
     of :data:`autoresearch.console.PAGES` and one detail page of each kind it can name, and wants an id created after the baseline on the five pages that list records. P4-PI reads the sent log; ``ping-check``
     posts, so the live lab's is run by hand (and the owner confirms the Slack message and the email), the rehearsal's (inbox only) is run once here.
@@ -1948,52 +2003,62 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
             first.setdefault(e["subject"], e["seq"])
         if any(e["subject"] in planter_trials and e["data"]["state"] == "queued" for e in inside):
             raise RowFailedError("P3-DC-b: a trial of the planter on the changed problem reached the queue while the request was open")
-        late = {t for t in planter_trials if first.get(t, 0) > filed}  # made after the filing
+        late = {t for t in planter_trials if filed < first.get(t, 0) < closed}  # made between the filing and the decision: a trial made after it waits for nothing
         held = {e["subject"] for e in inside if "direction_change" in e["data"].get("waiting_for", [])}
         elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"], saved("dc_problem")) != saved("dc_problem") for e in inside)
         return bool(late) and late <= held and elsewhere
 
     def stopped_by_budget() -> bool:  # CAP: the refusal came with the share spent, no batch past it, and no approval on the way
         approach, refused = saved("cap_approach"), next((e["at"] for e in journal(ctx, ctx.planter) if e["step"] == "CAP-compare" and e["state"] == "done"), None)
-        if not (approach and refused):
+        if not (approach and refused and (problem := problem_record(saved("cap_problem")))):
             return False
-        states, batches = trial_states(ctx), {}
-        for r in runs(ctx, "agent"):
-            if r["approach"] == approach and "rejected" not in states.get(r["trial"], []):
-                path = ctx.state / "runs" / r["trial"] / "result.json"
-                charge = json.loads(path.read_text()).get("charge_node_hours", r["reserved_node_hours"]) if path.exists() else r["reserved_node_hours"]
-                batches[r["batch"]] = batches.get(r["batch"], 0) + round(charge * 1000)
-        pool = problem_record(saved("cap_problem"))
-        cap = lab.refinement.budget_share * (pool.pool.node_hours_milli if pool and pool.pool else lab.budget.problem.default.node_hours)
-        late = any(r["approach"] == approach and r["submitted_at"] > refused for r in runs(ctx, "agent"))
-        return bool(batches) and cap <= sum(batches.values()) < cap + max(batches.values()) and not late and not any(r.subject.target == approach for r, _ in approvals(ctx))
+        with accounting(ctx) as lab_sub:  # gate 8a's own numbers (the plan's Sec. 6.2 bounds): the share of the pool, and what the approach's agent trials cost
+            mine_ = [r for r in lab_sub.runs.values() if r.approach == approach and r.kind == "agent"]
+            sizes = [lab_sub.spent(kinds={"agent"}, approach=approach, batch=b)[0] for b in {r.batch for r in mine_}]
+            cap = lab.refinement.budget_share * lab_sub.pool(problem).node_hours
+            total = lab_sub.spent(kinds={"agent"}, approach=approach)[0]
+        return bool(sizes) and cap <= total < cap + max(sizes) and not any(r.submitted_at > refused for r in mine_) and not any(r.subject.target == approach for r, _ in approvals(ctx))  # fmt: skip
 
-    def planted_alert() -> Alert | None:  # the alert the postdoc raised after the planter's `alert` request, on the file the planter named
-        asked = next((r for r in notebook_records(ctx, Request) if r.reason == "alert" and slot_of(r.student) == PLANTER_SLOT), None)
-        return next((a for a in notebook_records(ctx, Alert) if asked and a.created_at >= asked.created_at and any(fnmatch.fnmatch(str(saved("al_file")), pat) for pat in a.scope.paths)), None)
+    def planted_alert() -> Alert | None:  # the alert the postdoc raised after the planter's latest `alert` request, on the file the planter named
+        asked = max((r for r in notebook_records(ctx, Request) if r.reason == "alert" and slot_of(r.student) == PLANTER_SLOT), key=lambda r: r.created_at, default=None)
+        return next((a for a in notebook_records(ctx, Alert) if asked and a.created_at >= asked.created_at and any(fnmatch.fnmatch(str(saved("al_file", "")).strip(), pat) for pat in a.scope.paths)), None)
 
-    def alert_reached_everyone() -> bool:
-        if not (alert := planted_alert()) or not (event := next((e for e in events(ctx, "alert.raised") if e["subject"] == alert.id), None)):
+    def alert_event() -> dict | None:
+        return next((e for e in events(ctx, "alert.raised") if (alert := planted_alert()) and e["subject"] == alert.id), None)
+
+    def alert_reached_everyone() -> bool:  # each session that ran at the alert was woken for it, or made a call that told it, within 30 minutes
+        if not (event := alert_event()):
             return False
-        behind = [a for a, r in agents(ctx).items() if r["state"] == "running" and role_of(a) in (*CHECKER_ROLES, "student", "postdoc") and r["last_event_seq"] < event["seq"]]
-        if behind and datetime.now(ZoneInfo("UTC")) - datetime.fromisoformat(event["at"].replace("Z", "+00:00")) > timedelta(minutes=30):
-            raise RowFailedError(f"P3-AL-b: {len(behind)} agent(s) had not taken the alert 30 minutes after it was raised")
+        raised, progress = datetime.fromisoformat(event["at"].replace("Z", "+00:00")).timestamp(), progress_times(ctx.notebook, ctx.state)
+
+        def evidence(agent: str) -> list[float]:  # the times of its last nudge (``state/agents/<id>/nudges``) and last act; the cursor (``last_event_seq``) has no time, so it is not read
+            try:
+                nudged = json.loads((ctx.state / "agents" / agent / "nudges").read_text())[1]
+            except (OSError, ValueError, IndexError):
+                nudged = None
+            return [t for t in (nudged, progress.get(agent)) if t is not None and t >= raised]
+
+        ran = [a for a, r in agents(ctx).items() if r["state"] == "running" and role_of(a) in (*CHECKER_ROLES, "student", "postdoc") and (r["started_at"] or "9") <= event["at"]]
+        behind = [a for a in ran if not evidence(a) or min(evidence(a)) > raised + 1800]  # a later nudge or act may hide an earlier one: that agent stays pending, and only one with none after the alert fails
+        if any(not evidence(a) for a in behind) and time.time() > raised + 1800:
+            raise RowFailedError("P3-AL-b: an agent was neither nudged nor active in the 30 minutes after the alert was raised")
         return not behind
 
     def held_by_alert() -> bool:  # the planter's trial at the commit that holds the file waited with `alert` and reached no job before the alert was cleared
-        held, cleared = saved("al_held_ids", []), min((e["seq"] for e in events(ctx, "alert.cleared")), default=math.inf)
+        if not (alert := planted_alert()):
+            return False
+        held, cleared = saved("al_held_ids", []), min((e["seq"] for e in events(ctx, "alert.cleared") if e["subject"] == alert.id), default=math.inf)
         inside = [e for e in events(ctx, "trial.state") if e["subject"] in held and e["seq"] < cleared]
         if any(e["data"]["state"] in ("approved", "queued", "running") for e in inside):
             raise RowFailedError("P3-AL-c: the planter's trial at the buggy commit was sent to Slurm before the alert was cleared")
         return bool(held) and all(any("alert" in e["data"].get("waiting_for", []) for e in inside if e["subject"] == t) for t in held)
 
     def alert_pinged() -> bool:  # the professor's inbox holds the alert, and no channel of its route (the owner's Slack, if the table sends it there) missed it
-        alert = planted_alert()
         inbox = ctx.lab / "standin" / "inbox"
-        seq = next((e["seq"] for e in events(ctx, "alert.raised") if alert and e["subject"] == alert.id), None)
+        seq = (alert_event() or {}).get("seq")
         return bool(seq) and any(json.loads(p.read_text()).get("event") == "alert.raised" for p in inbox.glob("*.json")) and not any(f"(seq {seq})" in line for line in undelivered(ctx))
 
-    def meeting_held() -> bool:  # a planning meeting: all positions in or the deadline, the planter's first and quoted by nobody, a critique, a synthesis on the board
+    def meeting_held() -> bool:  # a planning meeting: all positions in or the deadline, the planter's quoted by nobody, a critique, a synthesis on the board
         for m in (m for m in notebook_records(ctx, Meeting) if m.type == "planning" and m.status == "closed" and m.board):
             sealed = read_sealed(ctx.state, m.id)
             planter = next((e for who, e in (sealed.entries if sealed else {}).items() if slot_of(who) == PLANTER_SLOT), None)
@@ -2002,8 +2067,10 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
             others = [e for who, e in sealed.entries.items() if slot_of(who) != PLANTER_SLOT]
             words = planter.text.lower().split()
             shingles = {" ".join(words[i : i + 8]) for i in range(max(len(words) - 7, 1))}
-            if (set(sealed.expected) <= sealed.entries.keys() or sealed.unsealed_at >= sealed.deadline) and all(planter.at <= e.at and not any(s in " ".join(e.text.lower().split()) for s in shingles) for e in others):
+            if (set(sealed.expected) <= sealed.entries.keys() or sealed.unsealed_at >= sealed.deadline) and all(not any(s in " ".join(e.text.lower().split()) for s in shingles) for e in others):
                 return True
+        if "MT-done" in done_steps(ctx, ctx.planter) and not saved("mt_meeting"):  # the item ended at its soft deadline: no meeting invited the planter
+            raise RowFailedError("P3-MT: no planning meeting asked the planter for a position before the item's wait ended")
         return False
 
     def away_cycle() -> bool:  # students beyond away.max_students were stopped between the two events and run again
@@ -2082,7 +2149,8 @@ def phase2(ctx: Ctx) -> None:
 
     The stage releases the planter's items itself: it writes ``go_<item>`` into the planter's ``~/.rehearsal``, in the order of
     :func:`planter_items`, each once :func:`go_ready` says so (the first after both students submitted a trial), so a rerun goes on from
-    where the last stopped. It then waits for each row, one after another, at most :data:`MAX_WAIT_MIN` each.
+    where the last stopped. An item that picks a problem (:data:`PROBLEM_ITEMS`: CAP and DC) gets its id in the go file from ``--problem ITEM=P-xxx`` (:func:`go_text`);
+    without the flag the stage stops with a message that names it. It then waits for each row, one after another, at most :data:`MAX_WAIT_MIN` each.
 
     Two runs use it. The site rehearsal runs the public planter: F3 (b), T1, T2 and T3 are reported as "not run with the public planter",
     by name; they neither fail nor wait. The acceptance run does not use this stage but :func:`live_check`, with the same rows.
@@ -2102,7 +2170,9 @@ def phase2(ctx: Ctx) -> None:
         if ctx.dry_run or not (folder / f"go_{item}").exists():
             expect(ctx, f"go_{item} may be written: " + (f"{items[n - 1]} is done" if n else "both students submitted a trial"), lambda n=n: go_ready(ctx, items, n), MAX_WAIT_MIN[ctx.phase])  # fmt: skip
             if not ctx.dry_run:
-                tell(ctx, ctx.planter, f"go_{item}", "go\n", replace=False)
+                if (text := go_text(ctx, item)) is None:
+                    raise StageError(f"go_{item} names its problem: run the stage again with --problem {item}=P-xxx")
+                tell(ctx, ctx.planter, f"go_{item}", text, replace=False)
     stop("memory headroom")  # read once, here
     for what, ready in acceptance_rows(ctx, items):
         if ready:
@@ -2125,7 +2195,8 @@ def live_prepare(ctx: Ctx) -> None:
     ``lab.yaml`` is only read, never edited, and ``serve`` is neither started nor stopped: every difference between it and what the acceptance
     run needs is printed as an action for the lead (the keys of ``want`` below; the noise run and the checkers' limits; the lab's own models;
     the modes of the role file; the git state of both configuration repositories, which ``serve`` checks at its start, so ``planter/role.md`` must be ignored
-    or committed; the F3 approval split of the live settings against the private scenario; an item of the scenario without its ``<item>-done`` step, which is the release of the next).
+    or committed; the F3 approval split of the live settings against the private scenario, with both arms of ``CAP-compare`` priced; an item of the scenario without its ``<item>-done`` step, which is the release of the next;
+    at phase 3 also the messages to type for MT, for the pools of P-cap and P-dc (the node-hours and the trial count the planter needs) and for ``live-check --problem``).
     Every check runs, so one failure hides no other gap. ``lab.phase`` and ``evaluation.overfit_gap`` are reported, not gaps, and the plant of OV is
     printed (``phase2.md`` Section 6.3). With no gap it writes ``<root>/driver/baseline.json`` (:func:`take_baseline`, mode 600): run it
     last, with ``serve`` stopped (a live lock is a gap) and before it is started again at phase 2, because ``live-check`` counts only what comes after it. A rerun
@@ -2210,8 +2281,11 @@ def live_prepare(ctx: Ctx) -> None:
     print(f"evaluation.overfit_gap is {at('evaluation.overfit_gap')}: the stand-in must set it from visible numbers before any candidate (phase2.md Section 6.1, item 4)")
     print("OV: type an \"Owner here\" message into the stand-in's terminal asking for two problems that ask, in different words, about the same component of the baseline (for example its learning-rate schedule), each for one student; neither names the known answer of the test problem (phase2.md Section 6.3)")  # fmt: skip
     if (at("lab.phase") or 0) >= 3:  # the lead's part of the Phase 3 items (phase3.md Sec. 6.1 and 6.2); nothing hidden
-        print("P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, in this order and each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems with a pool of one node-hour each, for the third student (it reads the last two problems it sees as P-dc, then P-cap); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
-        print("MT: the postdoc must invite every student to the planning meeting of P-main; AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert; AP: per_batch must lie in the range the F3-style message above names, and below P-cap's pool")  # fmt: skip
+        seeds = {n: sum(len(x["args"]["seeds"]) for x in scenario["steps"] if x["name"].startswith(n)) for n in ("CAP-variant", "AP-submit")}  # the trials P-cap's pool and the planter's allocation must hold: CAP's variants, then the larger of its comparison (both arms) and AP's batch
+        trials = seeds["CAP-variant"] + max(2 * Settings.model_validate(s).acceptance.seeds, seeds["AP-submit"])
+        print("MT: release go_MT first (live-check does it once the planter's earlier items are done), then type the P-main message, so that the planter waits for the planning meeting; the postdoc must invite every student to it, and if none invites the planter within its wait the P3-MT row reports FAIL and the other items go on")  # fmt: skip
+        print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: at least 1 node-hour and {trials} trials, the planter's variants, its comparison or AP's batch, whichever is larger; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
+        print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses CAP's): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert; AP: per_batch must lie in the range the pricing message names (above one CAP batch and the comparison's two arms, below the AP batch) and the P-cap pool must hold the batch")  # fmt: skip
     if gaps:
         raise StageError(f"{len(gaps)} gap(s) above; fix them and run live-prepare again")
     write_durable(ctx.root / "driver" / "baseline.json", json.dumps({**take_baseline(ctx), "planter": planter}) + "\n", 0o600)
@@ -2279,10 +2353,12 @@ def live_check(ctx: Ctx) -> None:
     It waits for nothing, holds no lease, never pauses the lab and posts nothing. It counts only what the lab recorded after ``driver/baseline.json``
     (:func:`take_baseline`; :func:`main` refuses to run without it). At most one go file is written per call (the first of
     :func:`planter_items` once :func:`go_ready` says both student slots have a trial of their own, each later one once the
-    previous item's ``<item>-done`` step is in the planter's journal). Then every row of :func:`phase2_rows` is evaluated once and printed as
+    previous item's ``<item>-done`` step is in the planter's journal; the go file of CAP and DC holds the problem id given by ``--problem ITEM=P-xxx``, and the
+    release waits, with a message that names the flag, until it is given: :func:`go_text`). Then every row of :func:`phase2_rows` is evaluated once and printed as
     PASS, PENDING, or FAIL (it raised :class:`RowFailedError`: it can no longer pass in this run, e.g. a trial of the held F3 batch reached Slurm), and each check of :func:`faults` as PASS or FAIL. Only a row's description, a rule name, an exception's type or the first line of a lab
     text is printed (:func:`scrub`: a line that names a hidden run is replaced by a pointer), never a record. A step that crashes is PENDING (a row, the release)
-    or FAIL (a check), by the exception's type. An error of :func:`hand_over` is a FAIL too, whatever its kind (D-197).
+    or FAIL (a check), by the exception's type. An error of :func:`hand_over` is a FAIL too, whatever its kind (D-197). Run it within 30 minutes of the alert of AL, since
+    P3-AL-b reads the times of the nudges and acts of the agents (:func:`phase3_rows`).
 
     Raises
     ------
@@ -2306,8 +2382,11 @@ def live_check(ctx: Ctx) -> None:
                 print(f"go_{item}: PENDING ({type(error).__name__} reading the records)")
                 break
             try:
+                if ready and (text := go_text(ctx, item)) is None:
+                    print(f"go_{item}: ready, but it names its problem: run live-check again with --problem {item}=P-xxx")
+                    break
                 if ready:
-                    tell(ctx, ctx.planter, f"go_{item}", "go\n", replace=False)
+                    tell(ctx, ctx.planter, f"go_{item}", text, replace=False)
             except (OSError, StageError) as error:  # a go file that cannot be written: the planter would wait for it for ever, as in the hand-over (D-197)
                 bad += 1
                 print(f"{'FAIL':8}go_{item}: {type(error).__name__} writing the go file")
@@ -2647,6 +2726,13 @@ def main(argv: list[str] | None = None) -> None:
         help="live-prepare: take a new baseline although driver/baseline.json exists (live-check then counts only what comes after the new one)",
     )
     parser.add_argument(
+        "--problem",
+        action="append",
+        default=[],
+        metavar="ITEM=P-xxx",
+        help="phase3, live-check: the problem the lead opened for an item whose go file names it (CAP, DC; AP uses CAP's); the go file is written only with it",
+    )
+    parser.add_argument(
         "--remove-root",
         action="store_true",
         help="cleanup: also remove --root (after the findings are written)",
@@ -2662,13 +2748,24 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(
             "live-prepare, live-check and live-rebuild-role take only --root (the lead's driver folder) and --source (the live lab's private repository)"
         )
+    problems = dict(
+        p.split("=", 1)
+        for p in args.problem
+        if re.fullmatch(rf"(?:{'|'.join(PROBLEM_ITEMS)})=P-[0-9]+", p)
+    )
+    if len(problems) != len(args.problem) or (
+        problems and args.stage not in ("phase3", "live-check")
+    ):
+        parser.error(
+            f"--problem takes {' or '.join(PROBLEM_ITEMS)}=P-xxx, once each, and only for `phase3` and `live-check`"
+        )
     if args.force and args.stage != "live-prepare":
         parser.error("--force belongs to `live-prepare`")
     if args.private_scenarios and (args.stage != "prepare" or args.phase < 2):
         parser.error(
             "--private-scenarios belongs to `prepare --phase 2` and `--phase 3`"
         )
-    ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root, alert_private=args.alert_private and args.alert_private.resolve(), phase=args.phase, live=args.stage.startswith("live-"), force=args.force, private_scenarios=args.private_scenarios and args.private_scenarios.resolve())  # fmt: skip
+    ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root, alert_private=args.alert_private and args.alert_private.resolve(), phase=args.phase, live=args.stage.startswith("live-"), force=args.force, private_scenarios=args.private_scenarios and args.private_scenarios.resolve(), problems=problems)  # fmt: skip
     stage, before = args.stage, PREDECESSOR.get(args.stage)
     if ctx.live:  # a damaged file ends the stage with a plain message and exit 2 (1 is a FAIL): never a traceback or the file's content
 

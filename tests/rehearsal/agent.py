@@ -27,8 +27,8 @@ action      what it does; the answer is a dict that ``expect`` is checked agains
 ==========  ===============================================================================================
 
 Other keys: ``args``, ``form`` and the like may hold ``${var}`` (a saved variable; ``${a.b.0|int}`` walks into
-it, ``|int`` and ``|stem`` convert); ``expect`` maps a path of the answer to a value, a list of allowed values,
-or ``{"has": x}``, ``{"lacks": x}`` (a text without ``x``), ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer;
+it, ``|int``, ``|stem`` and ``|strip`` convert); ``expect`` maps a path of the answer to a value, a list of allowed values,
+or ``{"has": x}``, ``{"lacks": x}`` (a text without ``x``), ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer (a step that expects a refusal or is ``soft`` saves nothing for a path its answer lacks);
 ``poll_s`` repeats the action until ``expect`` holds (``deadline_s``, ``soft`` ends quietly at the deadline);
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
 variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177) fills a refused pre-flight answer.
@@ -88,6 +88,7 @@ SLOT = re.compile(r"\$\{([^}]+)\}")
 FILTERS = {
     "int": lambda text: int(re.search(r"\d+", text)[0]),
     "stem": lambda text: Path(text).stem,
+    "strip": str.strip,
 }
 DEFAULT_EXPECT = {"tool": {"ok": True}, "git": {"code": 0}}
 MISSING = object()
@@ -269,7 +270,7 @@ def lookup(data: object, path: str) -> object:
     """Return what ``path`` names in ``data``, or :data:`MISSING`.
 
     Keys are separated by dots; a number indexes a list (``-1`` is the last element), ``*`` takes every element of a
-    list and the rest of the path applies to each; ``|int`` and ``|stem`` convert the result (each element of a list).
+    list and the rest of the path applies to each; ``|int``, ``|stem`` and ``|strip`` convert the result (each element of a list).
     """
     path, _, name = path.partition("|")
 
@@ -672,7 +673,15 @@ def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
                 fail(ctx, step, problem, answer)
             ctx.sleep(one["poll_s"])
         for name, path in one.get("save", {}).items():
-            value = need(answer, path)
+            value = (
+                lookup(answer, path)
+                if refusal or one.get("soft")
+                else need(answer, path)
+            )
+            if (
+                value is MISSING
+            ):  # a refused call, or a wait that ended at its deadline, has no value to save: a later step with a ``when`` on the variable is skipped
+                continue
             saved[name] = [*saved.get(name, []), value] if "each" in step else value
     ctx.scope.update(saved)
     journal(ctx, step["name"], "done", saved)
