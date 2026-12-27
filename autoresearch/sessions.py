@@ -1246,9 +1246,13 @@ class Sessions:
     def _launch(self, name: str, argv: list[str]) -> None:
         """Run the container as the command of a new tmux session; return when the container runs.
 
-        The command is ``env -i <cleaned environment> podman-hpc run ...``: tmux would
+        The command is ``env -i sh -c 'trap "" HUP; exec env -i "$@"' sh <cleaned environment> podman-hpc run ...``: tmux would
         otherwise hand the container tool its own environment (podman-hpc mounts host
-        folders from ``MOUNT_*`` variables; ``docs/sites/perlmutter.qmd`` section 3).
+        folders from ``MOUNT_*`` variables; ``docs/sites/perlmutter.qmd`` section 3). The client starts with
+        SIGHUP ignored, which its children keep: podman-hpc's step that unmounts the image once the container
+        ends runs in the pane's process group, and the SIGHUP sent when the client (the session's leader)
+        exits killed it before a busy mount could be removed (D-216; the agent's ``--sig-proxy=false`` keeps
+        podman from catching the signal again).
         ``remain-on-exit`` keeps a dead pane, so its text (the podman error) can be read
         before the session is removed. A failure whose text contains :data:`TRANSIENT_START_FAILURE` is
         tried again, up to :data:`START_ATTEMPTS` times in all.
@@ -1256,7 +1260,7 @@ class Sessions:
         env = [
             f"{key}={value}" for key, value in podman_env(self.podman_scratch).items()
         ]
-        command = ["/usr/bin/env", "-i", *env, self.podman, *argv[1:]]
+        command = ["/usr/bin/env", "-i", "/bin/sh", "-c", 'trap "" HUP; exec /usr/bin/env -i "$@"', "sh", *env, self.podman, *argv[1:]]  # fmt: skip
         for attempt in range(1, START_ATTEMPTS + 1):
             run_tmux(
                 self.sockets, "new-session", "-d", "-s", name, "--", *command,

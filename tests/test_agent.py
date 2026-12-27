@@ -63,7 +63,7 @@ def test_exact_argument_list(lab):
     mcp = claude_part(argv)[5]
     assert mcp.startswith("--mcp-config=")
     assert argv == [
-        "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty",
+        "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty", "--sig-proxy=false",
         "--name", "lab-agent-student1-g1", NETWORK,
         "--userns=keep-id:uid=1000,gid=1000", "--cap-drop=all",
         "--security-opt=no-new-privileges",

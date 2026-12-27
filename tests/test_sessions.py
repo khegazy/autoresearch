@@ -951,6 +951,13 @@ def test_start_runs_the_container_in_a_tmux_session_with_a_cleaned_environment(
         "/usr/bin/env",
         "-i",
     ]  # tmux never hands over its own environment
+    shell = tmux_new.index("/bin/sh")
+    assert tmux_new[shell : shell + 4] == [
+        "/bin/sh",
+        "-c",
+        'trap "" HUP; exec /usr/bin/env -i "$@"',
+        "sh",
+    ]  # D-216
     assert (
         tmux_new[tmux_new.index("-s") + 1] == f"test-lab--{STUDENT}"
         and "-d" in tmux_new
