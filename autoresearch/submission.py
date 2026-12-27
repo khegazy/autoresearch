@@ -2700,7 +2700,9 @@ class Submission:
                     holds.append("pack")
                 if not holds and alerted(trials[0]):
                     holds.append("alert")
-                if not holds and changing_holds(trials[0]):
+                if not holds and any(
+                    changing_holds(t) for t in trials
+                ):  # a packed job may hold trials of several approaches
                     holds.append("direction_change")
                 if not holds:
                     slots.append((run.student, qos))

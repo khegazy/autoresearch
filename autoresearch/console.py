@@ -125,6 +125,7 @@ from autoresearch.records import (
     append_decision,
     approach_ended,
     current_mark,
+    disowned_items,
     list_records,
     notebook_commit,
     read_decisions,
@@ -945,7 +946,7 @@ class Console:
                 out.append(f"<h2>{t(latest.id)}</h2>{t(sub.find(Digest, latest.id)[1], True)}{t(commentary.read_text(), True) if commentary.exists() else ''}{form('/digest_read', {'digest': latest.id}, '', ('mark read',))}")  # fmt: skip
             else:
                 out.append("<p>No digest has been written yet.</p>")
-            disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
+            disowned = disowned_items(decisions)
             out.append("<h2>Items the postdoc made from your words</h2>")
             for r in (r for cls in KINDS.values() for r in list_records(sub.notebook, cls) if r.originator == "professor_present" and r.id not in disowned):  # fmt: skip
                 out.append(f"<article>{t(r.kind)} {t(r.id)}{f", from your words: <q>{t(r.professor_words)}</q>" if getattr(r, "professor_words", None) else ""}{form('/disown', {'item': r.id}, '', ('not mine',))}</article>")  # fmt: skip

@@ -3,7 +3,10 @@
 P-001 of ``make_submission`` is the professor's problem with approach A-001 of student1-g1; the tests add P-002 (the postdoc's) with A-002 of student2-g1.
 """
 
+from datetime import timedelta
+
 import pytest
+from autoresearch import flow_tools as flow_module
 from autoresearch.durable import read_jsonl
 from autoresearch.records import (
     Approach,
@@ -114,14 +117,14 @@ def test_a_locked_edit_of_a_professors_problem_files_a_request_and_leaves_the_re
 
 def test_an_unlocked_field_applies_at_once_and_the_item_keeps_its_originator(tmp_path):
     lab = lab3(tmp_path)
-    assert amend(lab, question="a better question") == {
+    assert amend(lab, baseline="a better baseline") == {
         "ok": True,
-        "applied": ["question"],
+        "applied": ["baseline"],
         "request": None,
     }
     record, _ = problem(lab)
-    assert (record.question, record.originator, record.success_test) == (
-        "a better question",
+    assert (record.baseline, record.originator, record.success_test) == (
+        "a better baseline",
         "professor",
         "s",
     )
@@ -132,8 +135,8 @@ def test_unlocked_fields_are_written_and_the_request_is_pinned_to_the_item_with_
     tmp_path,
 ):
     lab = lab3(tmp_path)
-    got = amend(lab, question="a better question", success_test=NEW_TEST)
-    assert got["applied"] == ["question"] and got["request"] == "AR-0001"
+    got = amend(lab, baseline="a better baseline", success_test=NEW_TEST)
+    assert got["applied"] == ["baseline"] and got["request"] == "AR-0001"
     record, body = problem(lab)
     assert record.success_test == "s" and lab.sub.approvals()[0][
         0
@@ -232,12 +235,12 @@ def test_amend_item_refuses_what_the_spec_names_and_writes_nothing(
 def test_a_second_locked_edit_while_a_request_is_open_is_pending_and_names_it(tmp_path):
     lab = lab3(tmp_path)
     amend(lab, success_test=NEW_TEST)
-    assert "AR-0001" in refused(lab, POSTDOC, "amend_item", "pending", item="P-001", fields={"success_test": "other", "question": "q3"}, reason="r")  # fmt: skip
+    assert "AR-0001" in refused(lab, POSTDOC, "amend_item", "pending", item="P-001", fields={"success_test": "other", "baseline": "b3"}, reason="r")  # fmt: skip
     assert (
-        problem(lab)[0].question == "q" and len(lab.sub.approvals()) == 1
+        problem(lab)[0].baseline == "b" and len(lab.sub.approvals()) == 1
     )  # nothing of the refused call was written
-    assert amend(lab, question="q3")["applied"] == [
-        "question"
+    assert amend(lab, baseline="b3")["applied"] == [
+        "baseline"
     ]  # an unlocked field is not held back by it
 
 
@@ -312,24 +315,49 @@ def test_a_rejection_releases_the_hold_and_keeps_the_field(tmp_path):
     )  # the next edit may ask again
 
 
-def test_an_approval_after_the_record_changed_closes_as_stale_and_applies_nothing(
+def test_an_approval_after_the_record_changed_closes_as_stale_and_is_replaced_by_a_request_that_holds_the_same_trials(
     tmp_path,
 ):
     lab = lab3(tmp_path)
     amend(lab, success_test=NEW_TEST)
     held = trial(lab)
     amend(
-        lab, question="changed meanwhile"
+        lab, baseline="changed meanwhile"
     )  # an unlocked edit: the item's hash is no longer the request's base
     decide(lab, "AR-0001")
     step(lab)
-    assert (
-        problem(lab)[0].success_test == "s"
-        and closing(lab) == ["stale"]
-        and lab.sub.state(held) == "approved"
-    )
-    [(_, decision)] = lab.sub.approvals()
-    assert decision.value == "stale" and decision.by == "lab_manager"
+    assert problem(lab)[0].success_test == "s" and closing(lab) == ["stale"]
+    [(_, stale), (again, open_)] = lab.sub.approvals()
+    assert (stale.value, stale.by, open_) == ("stale", "lab_manager", None)
+    assert again.subject.change == {"success_test": NEW_TEST} and again.subject.base == record_sha256(*problem(lab)) and again.requested_by == "postdoc"  # fmt: skip
+    assert lab.sub.state(held) == "pending" and lab.sub.last[held]["waiting_for"] == [
+        "direction_change"
+    ]
+    assert "went stale" in events_of(lab, "approval.decided")[-1]["summary"]
+    decide(lab, again.id)  # the replacement is decided like any other
+    step(lab)
+    assert problem(lab)[0].success_test == NEW_TEST and closing(lab) == ["stale", "applied"] and lab.sub.state(held) == "approved"  # fmt: skip
+
+
+def test_a_crash_between_applying_a_change_and_closing_it_is_repaired_as_applied(
+    tmp_path, monkeypatch
+):
+    lab = lab3(tmp_path)
+    amend(lab, success_test=NEW_TEST)
+    decide(lab, "AR-0001")
+    real = flow_module.append_decision
+
+    def crash(log, kind, **fields):
+        if kind == "direction_decision":
+            raise OSError("serve died")
+        return real(log, kind=kind, **fields)
+
+    monkeypatch.setattr(flow_module, "append_decision", crash)
+    with pytest.raises(OSError):
+        lab.flow.apply_approved()
+    monkeypatch.setattr(flow_module, "append_decision", real)
+    lab.flow.apply_approved()
+    assert problem(lab)[0].success_test == NEW_TEST and closing(lab) == ["applied"] and len(lab.sub.approvals()) == 1  # fmt: skip
 
 
 def test_at_phase_2_nothing_is_held_and_nothing_is_applied_from_a_direction_change_request(
@@ -524,3 +552,147 @@ def test_at_phase_2_a_cut_of_the_share_is_applied_at_once(tmp_path):
         "approval" not in allocate(lab, 0)
         and lab.sub.allocations("P-001")["student1-g1"]["node_hours_milli"] == 0
     )
+
+
+# ------------------------------------------------------------------------------ review findings of 9bb09e7
+
+
+def professors_direction(lab):
+    write_record(
+        lab.notebook,
+        Direction(
+            id="DIR-01",
+            originator="professor",
+            created_at=utc_now(),
+            title="t",
+            goal="g",
+        ),
+    )
+
+
+def test_a_packed_batch_of_a_touched_and_an_untouched_approach_is_held_as_a_whole(
+    tmp_path, monkeypatch
+):
+    """One student's two approaches on the same commit share a job (the packing key is not the approach), so gate 10 reads every trial of it."""
+    lab = lab3(tmp_path)
+    object.__setattr__(lab.sub.lab.packing, "wait_minutes", 10)
+    write_record(
+        lab.notebook,
+        find_record(lab.notebook, Approach, "A-001")[0].model_copy(
+            update={"id": "A-006", "problem": "P-002"}
+        ),
+    )
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target="student1-g1", value={"problem": "P-002", "node_hours_milli": 4000, "trials": 50})  # fmt: skip
+    untouched = trial(lab, approach="A-006")
+    amend(lab, success_test=NEW_TEST)
+    touched = trial(lab, approach="A-001")
+    assert lab.sub.runs[untouched].batch == lab.sub.runs[touched].batch, (
+        "precondition: the two approaches packed into one job"
+    )
+    later = lab.sub.clock() + timedelta(minutes=30)
+    monkeypatch.setattr(lab.sub, "clock", lambda: later)
+    lab.sub.promote()
+    assert (
+        lab.sub.state(touched) == "pending"
+        and "direction_change" in lab.sub.last[touched]["waiting_for"]
+    )
+
+
+def test_the_share_baseline_counts_an_allocation_the_professor_approved_and_the_lab_applied_after(
+    tmp_path,
+):
+    lab = cut_lab(tmp_path)
+    request = allocate(lab, 9)[
+        "approval"
+    ]  # above per_student (8): the professor approves it
+    decide(lab, request)
+    step(lab)
+    assert lab.sub.allocations("P-001")["student1-g1"]["node_hours_milli"] == 9000
+    assert "approval" in allocate(lab, 5)  # 0.44 below the 9 he approved
+
+
+def test_relinking_an_item_into_or_out_of_a_professors_direction_is_asked_and_waits_while_a_change_to_the_direction_is_open(
+    tmp_path,
+):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    assert amend(lab, "P-002", direction="DIR-01") == {
+        "ok": True,
+        "applied": [],
+        "request": "AR-0001",
+    }  # P-002 is the postdoc's, DIR-01 his
+    assert find_record(lab.notebook, Problem, "P-002")[0].direction is None
+    decide(lab, "AR-0001")
+    step(lab)
+    assert find_record(lab.notebook, Problem, "P-002")[0].direction == "DIR-01"
+    amend(lab, "DIR-01", goal="a new goal")  # AR-0002 holds every approach of P-002
+    assert lab.sub.last[trial(lab, "student2-g1", "A-002")]["waiting_for"] == [
+        "direction_change"
+    ]
+    assert "AR-0002" in refused(
+        lab,
+        POSTDOC,
+        "amend_item",
+        "pending",
+        item="P-002",
+        fields={"direction": None},
+        reason="r",
+    )
+    assert find_record(lab.notebook, Problem, "P-002")[0].direction == "DIR-01"
+
+
+def test_a_professors_problem_cannot_be_moved_to_another_direction_unasked(tmp_path):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    assert amend(lab, "P-001", direction="DIR-01")["request"] == "AR-0001"
+
+
+def test_relinking_out_of_a_professors_direction_cannot_zero_the_stored_share(tmp_path):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    amend(lab, "P-002", direction="DIR-01")
+    decide(lab, "AR-0001")
+    step(lab)
+    append_decision(
+        lab.decisions,
+        kind="direction_decision",
+        by="professor",
+        target="P-002",
+        value="go on",
+    )
+    assert (
+        amend(lab, "P-002", direction=None)["request"] == "AR-0002"
+    )  # asked, not applied
+    assert find_record(lab.notebook, Problem, "P-002")[0].direction == "DIR-01"
+    assert "approval" in lab.call(
+        POSTDOC,
+        "allocate_budget",
+        problem="P-002",
+        student="student2-g1",
+        node_hours=0,
+        trials=50,
+    )
+
+
+@pytest.mark.parametrize(("trials", "files"), [(37, True), (38, False)])
+def test_a_cut_of_the_professors_trials_alone_is_asked_when_it_is_above_the_setting(
+    tmp_path, trials, files
+):
+    """50 trials cut to 37 is a cut of 0.26, to 38 one of 0.24; the node-hours stay (owner's ruling of 27 Dec)."""
+    got = cut_lab(tmp_path).call(
+        POSTDOC,
+        "allocate_budget",
+        problem="P-001",
+        student="student1-g1",
+        node_hours=5,
+        trials=trials,
+    )
+    assert ("approval" in got) is files
+
+
+def test_the_question_of_a_professors_problem_is_locked_and_the_postdocs_is_not(
+    tmp_path,
+):
+    lab = lab3(tmp_path)
+    assert amend(lab, question="a different question entirely")["request"] == "AR-0001"
+    assert amend(lab, "P-002", question="mine to change")["applied"] == ["question"]

@@ -1425,6 +1425,11 @@ def current_mark(decisions: list[Decision], target: str) -> Decision | None:
     return marks[-1] if marks else None
 
 
+def disowned_items(decisions: list[Decision]) -> set[str]:
+    """Return the ids of the items the professor disowned (``originator_disowned`` entries, spec Sec. 3.2): they count as the postdoc's."""
+    return {d.target for d in decisions if d.kind == "originator_disowned"}
+
+
 def approach_ended(report: Report, mark: Decision) -> bool:
     """Say whether ``mark`` on ``report`` ended its approach (D-050): the professor rejected it, or approved a closing report.
 

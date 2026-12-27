@@ -58,6 +58,7 @@ from autoresearch.records import (
     Review,
     RunRecord,
     current_mark,
+    disowned_items,
     list_records,
     read_decisions,
     write_record,
@@ -250,7 +251,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
     # 4. What waits for the professor.
     closed = {d.target for d in decisions if d.kind == "approval"}
     cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
-    disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
+    disowned = disowned_items(decisions)
     waiting = {
         "approval_requests": [a.id for a in s.approval_requests if a.id not in closed],
         "questions": [
