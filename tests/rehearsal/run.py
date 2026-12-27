@@ -192,8 +192,8 @@ LEASE_POLL_S = 60.0  # the lease looks at its deadline and at the lab this often
 MAX_WAIT_MIN = {
     1: 20,
     2: 60,
-    3: 60,
-}  # by phase (3: Phase 2's, not measured): no wait is longer, in minutes (plan Section 6.4): rerun the stage to wait on. Phase 2: the early reviews run one after another, each with a review-test job of its own, and a debug job can queue about 18 minutes when the owner has other debug jobs (J6b, 24 Dec 2026)
+    3: 150,
+}  # by phase (3: the CAP item's variants wait for each batch to end, about 9 minutes each in the debug queue, up to 10 of them: CAP outlasted 60 minutes in the site rehearsal of 27 Dec 2026; below LEASE_HOURS): no wait is longer, in minutes (plan Section 6.4): rerun the stage to wait on. Phase 2: the early reviews run one after another, each with a review-test job of its own, and a debug job can queue about 18 minutes when the owner has other debug jobs (J6b, 24 Dec 2026)
 MAX_JOBS = {
     1: 9,
     2: 24,
