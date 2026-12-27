@@ -1703,18 +1703,43 @@ def test_the_check_sends_one_marked_event_for_each_audience_and_urgency(env):
     )
 
 
-def test_the_check_names_the_inbox_file_and_never_overwrites_a_real_one(env):
+def test_the_check_names_the_inbox_file_then_deletes_it_and_leaves_real_ones(env):
     p = env.pinger(env.standin_config(), standin=True)
     env.ev(
         "approval.needed", "AR-0001", "a real event"
     )  # seq 1: file 0000000001-approval.needed.json
     p.step()
     lines, ok = p.send_check()
-    assert ok and "professor/inbox wrote 1000000002-" in lines[1] + lines[0] + "".join(lines)  # fmt: skip
-    names = sorted(f.name for f in env.inbox.glob("*.json"))
-    assert names[0] == "0000000001-approval.needed.json" and len(names) == 3 and names[-1].startswith("10000000")  # fmt: skip
-    assert json.loads((env.inbox / names[0]).read_text())["summary"] == "a real event"
+    assert (
+        ok and "professor/inbox wrote 1000000001-" in lines[0]
+    )  # the answer names the file
+    assert [f.name for f in env.inbox.glob("*.json")] == [
+        "0000000001-approval.needed.json"
+    ]  # no check file stays: it would sort as the newest ping and wake the stand-in
     assert lines[2].startswith("owner normal") and "owner/slack HTTP 200" in lines[2]
+
+
+def test_the_check_fails_when_a_configured_channel_is_never_exercised(env):
+    """Every event routed non-urgent: owner.urgent (slack) is configured but nothing is sent on it."""
+    cfg = env.config(
+        audiences={"professor": Channels(normal=["email"], urgent=["email"]), "owner": Channels(normal=["email"], urgent=["slack"])},
+        routes={name: {"urgent": False} for name in EVENTS},
+    )  # fmt: skip
+    lines, ok = env.pinger(cfg).send_check()
+    assert not ok and "owner/slack: not exercised" in lines
+
+
+def test_a_failed_send_logs_the_oserror_without_the_file_name(env, caplog):
+    p = env.pinger(env.config(), sendmail=str(env.sendmail.parent / "no-such-sendmail"))
+    env.ev("approval.needed", "AR-0001", "x")
+    p.step()
+    assert (
+        p.answers["professor/email"]
+        == "FileNotFoundError: No such file or directory (errno 2)"
+    )
+    assert (
+        "no-such-sendmail" not in caplog.text and "owner@example.org" not in caplog.text
+    )
 
 
 def test_the_check_reports_each_failed_send_with_its_answer_only(env):
@@ -1797,7 +1822,9 @@ def test_ping_check_prints_channels_and_answers_never_the_webhook_or_the_address
     assert "ping sent on owner/slack: HTTP 200" in caplog.text and "ping sent on professor/inbox: wrote 1000000" in caplog.text  # fmt: skip
     shown = out.out + out.err + caplog.text
     assert env.slack.url not in shown and "owner@example.org" not in shown and "/services/" not in shown  # fmt: skip
-    assert len(env.texts()) == 2 and (lab.scratch / "standin" / "inbox").is_dir()
+    assert len(env.texts()) == 2 and not list(
+        (lab.scratch / "standin" / "inbox").glob("*.json")
+    )
     assert not (lab.state / "events.jsonl").exists() and not (lab.state / "pings_sent.json").exists()  # fmt: skip
 
 

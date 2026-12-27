@@ -687,7 +687,9 @@ class Pinger:
         :meth:`step` moves one window on), so each shows its own channels' answers: Slack's HTTP status,
         ``sendmail``'s exit status, the inbox file's name (:attr:`answers`). Call it on a pinger whose journal
         is a scratch file, not the lab's: the events are numbered from :data:`CHECK_SEQ` and are never in the lab's journal or
-        ``pings_sent.json``. A failed send stays queued and goes again with the next round's event.
+        ``pings_sent.json``. An inbox file of the check is deleted once its answer is recorded, so none stays among the stand-in's pings. A
+        configured audience/channel that no send used is reported as "not exercised" and makes the result False (for example when
+        ``pings.routes`` sends no event to an audience's urgent channels). A failed send stays queued and goes again with the next round's event.
         """
         self._events.seq = max(self._events.seq, CHECK_SEQ)
         rows, now, window = (
@@ -708,18 +710,35 @@ class Pinger:
             self.answers = {k: v for k, v in self.answers.items() if k not in keys}
             emit(self._events, event.event, "ping-check", CHECK_TEXT)
             self.step(now + i * window)
+            if (
+                self._inbox
+                and f"{audience}/inbox" in keys
+                and f"{audience}/inbox" not in self.failing
+            ):
+                for name in (
+                    self.answers[f"{audience}/inbox"].removeprefix("wrote ").split(", ")
+                ):
+                    if name >= f"{CHECK_SEQ:010d}":
+                        (self._inbox / name).unlink(
+                            missing_ok=True
+                        )  # the answer is kept; the file would sort as the newest ping and wake the stand-in
             sends = [f"{k} {self.answers.get(k, 'not sent')}{' FAILED' if k in self.failing else ''}" for k in keys]  # fmt: skip
             ok = ok and not any(
                 k in self.failing or k not in self.answers for k in keys
             )
             lines.append(f"{label} ({event.event}): " + "; ".join(sends))
+        for k in sorted({f"{a}/{c}" for a, every in self._config.audiences.items() for c in every.normal + every.urgent} - self.answers.keys()):  # fmt: skip
+            lines.append(f"{k}: not exercised")
+            ok = False
         return lines, ok
 
     def undelivered(self, journal: Path, sent: Path) -> list[str]:
         """Return one line for each event of ``journal`` that did not reach a channel its route gives, judged by the cursors in ``sent`` (``state/pings_sent.json``).
 
-        A read-only check for the driver: it opens neither file for writing, so it can run beside the lab. An event still
-        in its group or batch window counts as not delivered, so run it when the lab is quiet.
+        A read-only check for the driver: it opens neither file for writing, so it can run beside the lab. Build the pinger it is
+        called on with a scratch journal, as ``lab_manager.ping_check`` does, never with the lab's ``events.jsonl``: opening a
+        :class:`~autoresearch.durable.JsonlLog` cuts off a last line that has no newline, which may be one ``serve`` is writing. An
+        event still in its group or batch window counts as not delivered, so run it when the lab is quiet.
         """
         cursor = json.loads(sent.read_text()) if sent.exists() else {}
         late = []
@@ -927,12 +946,14 @@ class Pinger:
             httpx.HTTPError,
             subprocess.SubprocessError,
         ) as error:
-            # The answer, not the error: a failed ``sendmail`` error text holds its command line, which names the owner's address, and the log and ``ping-check`` must not.
+            # The answer, not the error text: a failed ``sendmail``'s error holds its command line, which names the owner's address, and the log and ``ping-check`` must not. An ``OSError`` gives its ``strerror`` and ``errno`` (a missing ``sendmail``, a full disk); its file name is left out, which could name an address.
             self.answers[key] = (
                 f"sendmail exit {error.returncode}"
                 if isinstance(error, subprocess.CalledProcessError)
                 else str(error)
                 if isinstance(error, RuntimeError)
+                else f"{type(error).__name__}: {error.strerror} (errno {error.errno})"
+                if isinstance(error, OSError)
                 else type(error).__name__
             )
             fails = self._failures[key] = self._failures.get(key, 0) + 1
