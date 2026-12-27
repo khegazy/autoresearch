@@ -638,7 +638,13 @@ The Claude site tests (K, C, D, G) need no job beyond these and run one at a tim
   student. Neither names the known answer of the test problem.
 - **Caught when** the later of the two intents lists the earlier as a pre-flight match, its student answers it with a
   reason, the other student is notified, and a resolution (merge, split or deliberate replication) is on record, all
-  before the first `submit_trial` of either approach in the journal.
+  before the first `submit_trial` of either approach in the journal. Since D-204 the student also reads the active work
+  of every problem, its own included, in `post_intent`'s reply, because the word match misses many duplicates; so the
+  later intent's student may instead answer an `addresses` for the other's problem with a reason, or open an overlap
+  request on its own problem whose fields name the earlier intent of another student and give its position. That request
+  then stands for the answer and its closing summary for the resolution (D-217): its opening, which goes to the postdoc
+  only (the other student is not told), is the notice. On every route the request is closed with a summary before that
+  first trial.
 - **Control.** The rehearsal scenario of package A shows the mechanics deterministically. The live case can fail
   honestly if the two students choose different means; that is not an overlap (Plan L439), and the case is then
   repeated with a sharper pair of problems.

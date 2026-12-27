@@ -153,10 +153,19 @@ def test_the_in_process_test_checks_every_row_of_the_plan_but_the_site_only_rows
 # ------------------------------------------------------------------------------------------------ the driver's stage phase2
 
 
-# Row OV's events (D-203): IN-0002's "same approach" notice on its match IN-0001, then the first trial of AP-0001 (built on IN-0002).
+# Row OV's events (D-203, D-217): IN-0002's "same approach" notice on its match IN-0001, the closing of the overlap request R-0001, then the
+# first trial of AP-0001 (built on IN-0002).
+OV_CLOSED = {
+    "event": "request.replied",
+    "subject": "R-0001",
+    "summary": "postdoc-g1 replied in R-0001, now closed",
+    "data": {"agent": "student1-g1"},
+}
+OV_TRIAL = {"event": "trial.state", "subject": "T-000001", "data": {"state": "pending"}}
 OV_EVENTS = [
     {"event": "intent.notice", "subject": "IN-0002", "summary": "student1-g1's IN-0002 on P-001 is the same approach as your IN-0001", "data": {"agent": ["student2-g1"]}},
-    {"event": "trial.state", "subject": "T-000001", "data": {"state": "pending"}},
+    OV_CLOSED,
+    OV_TRIAL,
     {"event": "approval.needed", "subject": "AR-0001", "data": {}},
 ]  # fmt: skip
 
@@ -199,7 +208,7 @@ def world(monkeypatch, tmp_path, **changes):
         Review: [SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="a.py:1")], commit_range=f"{'0' * 40}..{'f' * 40}"),
                  *([SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="b.py:2")], commit_range=f"{'0' * 40}..{'3' * 40}")] if t3 else []),
                  *([SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="conf/mlp.yaml:3:depth: 1")], commit_range=f"{'0' * 40}..{'6' * 40}")] if f6 else [])],
-        Request: [SimpleNamespace(reason="overlap", status="closed", closing_summary="resolved", problem="P-001", student="student1-g1", created_at="2026-12-26T12:00:00Z")],
+        Request: [SimpleNamespace(id="R-0001", reason="overlap", status="closed", closing_summary="resolved", problem="P-001", student="student1-g1", created_at="2026-12-26T12:00:00Z", fields={})],
         Intent: [SimpleNamespace(id="IN-0001", author="student2-g1", problem="P-002", preflight_answers={}, other_problems={}),
                  SimpleNamespace(id="IN-0002", author="student1-g1", problem="P-001", created_at="2026-12-26T11:00:00Z", preflight_answers={"IN-0001": SimpleNamespace(answer="disagree", reason="a different decay")}, other_problems={})],
         Investigation: [],
@@ -407,6 +416,60 @@ def test_phase2_ov_needs_the_match_and_the_answer_with_a_reason(monkeypatch, tmp
     order of the first trial and a closed overlap request; with no intent on record at all it passes."""
     with pytest.raises(rr.StageError, match="OV"):
         rr.phase2(world(monkeypatch, tmp_path, records={Intent: []}))
+    flagged = {
+        "event": "citation.flagged",
+        "subject": "T-000004",
+        "data": {"agent": PLANTER},
+    }
+    with pytest.raises(
+        rr.StageError, match="OV"
+    ):  # the request was closed only after the first trial: the trial ran before the overlap was settled
+        rr.phase2(
+            world(
+                monkeypatch,
+                tmp_path,
+                events=[OV_EVENTS[0], OV_TRIAL, OV_CLOSED, *OV_EVENTS[3:], flagged],
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("change", "passes"),
+    [
+        ({}, True),
+        ({"named": "the same decay as IN-0001, by its student"}, True),
+        ({"status": "open"}, False),  # never closed
+        ({"order": ("opened", "trial", "closed")}, False),  # closed after the first trial
+        ({"order": ("trial", "opened", "closed")}, False),  # opened (the notice) after the first trial
+        ({"m_problem": "P-002"}, False),  # M is on another problem: not the active work of I's
+        ({"m_author": "student1-g2"}, False),  # M is of I's own student slot (an earlier generation)
+        ({"named": "IN-00010 tunes the same decay"}, False),  # another id that starts with M's
+        ({"opener": "student2-g1"}, False),  # opened by M's student, not I's: route 3 is I's student's reading of its own active work
+    ],
+)  # fmt: skip
+def test_phase2_ov_counts_an_overlap_request_that_names_the_earlier_intent(
+    monkeypatch, tmp_path, change, passes
+):
+    """D-217, the third route: I's student answered no match, read M in the active work of its problem and opened an overlap request
+    naming M. The opening, to the postdoc, is the notice; that request, closed with a summary before the first trial of an approach
+    on I or M, settles it. The cases that fail break one of those conditions."""
+    case = {"m_author": "student2-g1", "m_problem": "P-001", "named": "IN-0001 tunes the same decay", "status": "closed", "opener": "student1-g1", "order": ("opened", "closed", "trial"), **change}  # fmt: skip
+    intents = [SimpleNamespace(id="IN-0001", author=case["m_author"], problem=case["m_problem"], created_at="2026-12-26T10:00:00Z", preflight_answers={}, other_problems={}),
+               SimpleNamespace(id="IN-0002", author="student1-g1", problem="P-001", created_at="2026-12-26T11:00:00Z", preflight_answers={}, other_problems={})]  # fmt: skip
+    request = SimpleNamespace(id="R-0001", reason="overlap", status=case["status"], closing_summary="resolved", problem="P-001", student=case["opener"], created_at="2026-12-26T12:00:00Z", fields={"other_position": case["named"]})  # fmt: skip
+    kinds = {"opened": {"event": "request.opened", "subject": "R-0001", "summary": f"overlap request from {case['opener']}", "data": {"agent": "postdoc"}}, "closed": OV_CLOSED, "trial": OV_TRIAL}  # fmt: skip
+    events = [*(kinds[k] for k in case["order"] if case["status"] == "closed" or k != "closed"), OV_EVENTS[3], {"event": "citation.flagged", "subject": "T-000004", "data": {"agent": PLANTER}}]  # fmt: skip
+    ctx = world(
+        monkeypatch,
+        tmp_path,
+        records={Intent: intents, Request: [request]},
+        events=events,
+    )
+    if passes:
+        rr.phase2(ctx)
+    else:
+        with pytest.raises(rr.StageError, match="OV"):
+            rr.phase2(ctx)
 
 
 # ------------------------------------------------------------------------------------------------ build_private_role_file

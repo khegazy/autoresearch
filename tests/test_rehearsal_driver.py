@@ -2924,6 +2924,7 @@ OV_NOTICE = "student2-g1's IN-0012 on P-001 is the same approach as your IN-0011
 
 
 ADDRESSES_NOTICE = "student2-g1 says IN-0012 addresses P-001"  # the summary of ``FlowTools.answer_preflight`` for an "addresses" answer
+OV_CLOSED = "postdoc-g1 replied in RQ-0002, now closed"  # the summary of ``FlowTools.reply_request`` closing the overlap request
 
 
 def add_overlap(
@@ -2967,11 +2968,15 @@ def add_overlap(
 def ov_passes(
     live, monkeypatch, capsys, events, problem="P-001", earlier="P-001", **overlap
 ):
-    """Whether live-check passes row OV after the baseline, with these ``(name, subject, summary[, data])`` events (in order) and trials T-000030 of the planter's own approach A-0099 and T-000031 of the overlap's approach A-0012."""
+    """Whether live-check passes row OV after the baseline, with these ``(name, subject, summary[, data])`` events (in order) and trials T-000030 of the planter's own approach A-0099 and T-000031 of the overlap's approach A-0012.
+
+    The overlap request is closed (its ``request.replied`` event) before these events, so before any trial (D-217).
+    """
     notebook = Notebook(monkeypatch)
     live.main("live-prepare")
     live.rig.journal(rr.PLANTER, "start")
     add_overlap(notebook, problem, earlier, **overlap)
+    live.rig.event("request.replied", "RQ-0002", OV_CLOSED)
     write_run(live.ctx, 30, rr.PLANTER, approach="A-0099")
     write_run(live.ctx, 31, "student2-g1", approach="A-0012")
     for name, subject, summary, *data in events:
@@ -3169,6 +3174,7 @@ def test_the_history_of_the_lab_before_the_baseline_releases_nothing_and_satisfi
     rig.event("trial.state", "T-000020", state="pending")
     add_overlap(notebook)
     rig.event("intent.notice", "IN-0012", OV_NOTICE)
+    rig.event("request.replied", "RQ-0002", OV_CLOSED)
     write_run(ctx, 24, "student1-g2", approach="A-0011")
     rig.event("trial.state", "T-000024", state="pending")
     capsys.readouterr()
