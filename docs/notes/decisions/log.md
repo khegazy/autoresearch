@@ -4208,3 +4208,35 @@ quiet moment instead.
   reuses the open extension instead of being refused as a duplicate.
 - **Reverse if:** Phase 3 runs show the postdoc restoring units through the console rather than by reply, or students
   needing to file on a problem they do not work on (for example an `overlap` request about another student's problem).
+
+**D-234. Meetings as built: sealed positions, the skeptic as a checker assignment, every agent text as prose (lead, 27 Dec 2026; Phase 3 plan, package M1).**
+- **Why.** D-226 and D-227 fix the turn order and the thread; the build had to choose where the state lives, how a
+  crash is survived, and who sees what. Its review found that meeting text could speak in the lab's voice, a student
+  could call a meeting on a problem it does not work on, and a crash mid-synthesis could gate invitees on a position
+  they could no longer give.
+- **What is decided.** `autoresearch/meetings.py` (`Meetings`: `call_meeting`, `submit_position`, `submit_critique`,
+  `write_synthesis`, `step`), mirroring `Investigator`. A position lives only in `state/sealed/<M-id>.json` until
+  unsealing; the record's `status` (positions, critique, synthesis, closed) is the commit point of each step, and
+  `owed_positions` counts a meeting only while its record is at `positions` for the sealed file's round. Every agent
+  free-text field is `Prose` (no line in the lab's voice) and is checked with the caller's own identity. A student may
+  call a meeting only on a problem it works on. The meeting thread is opened through `FlowTools.open_thread`. Board
+  entries are written once even on a retry. The skeptic `skeptic-<M-id>-r<round>` is a checker assignment of kind
+  `meeting`; a start that keeps failing is reported once. New settings `rounds.meeting_max` and
+  `allowances.meetings_per_student`; journal-only events `meeting.opened`, `meeting.unsealed`, `meeting.critiqued`.
+  `questions_for_professor` stay in the record; the postdoc uses `ask_professor`.
+- **Reverse if:** meetings run past the board's 100-entry limit, or a Phase 3 run shows invitees missing the deadline
+  because a long job was running (then the deadline, not the turn order, is the setting to change).
+
+**D-235. Away mode as built: one start check, a held list resumed in order, an unreadable state counting as away (lead, 27 Dec 2026; Phase 3 plan, package AW).**
+- **Why.** Plan L1101 and C-64 set the numbers; the build had to make "paused while away" hold against every way a
+  student starts. Its review found that a lab-wide pause and resume, a usage resume, `replace` and `retire` all started
+  held students, that the owner's `resume <student>` answered ok while doing nothing, that a failed start re-queued at
+  every cycle (one `agent.died` each), and that a corrupt `away.json` locked out `away off`.
+- **What is decided.** `Control.away_blocks(agent)` is the single test on every start path. `away off` resumes every
+  student it held, staggered. The owner's `resume <student>` while away is refused with the reason. One orphan re-queue
+  serves the usage and away cycles; a failed start is reported once and held until the owner resumes it (this also
+  changes the usage cycle, which re-queued every cycle). An unreadable `away.json` counts as away (fail closed); `on`
+  and `off` overwrite it. "Waits for the professor" is one rule, `records.reports_awaiting_professor`, shared with the
+  console's "Needs you" and `lab_state`. The stand-in may use the switch (it plays the professor; row P3-AW needs it).
+  Gated on `lab.phase >= 3`. Deferred: the one-summary record of the away period; reloading `away.*`.
+- **Reverse if:** the owner wants away mode to stop urgent email, or a failed start to be retried on its own.
