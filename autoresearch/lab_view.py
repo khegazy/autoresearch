@@ -439,7 +439,7 @@ class LabView:
 
         holds = (
             any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)
-            or any(r.student == me and r.status in ("open", "held") for r in list_records(sub.notebook, Request))
+            or any(r.student == me and r.status in ("open", "held", "over_allowance") for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
@@ -567,7 +567,7 @@ class LabView:
                 sub.hidden_requests()
             )  # the postdoc is not told of a hidden request
             out |= {
-                "requests": [{"request": r.id, "student": r.student, "reason": r.reason, "judged": r.judged, "status": r.status} for r in requests if r.status in ("open", "held")],
+                "requests": [{"request": r.id, "student": r.student, "reason": r.reason, "judged": r.judged, "status": r.status} for r in requests if r.status in ("open", "held", "over_allowance")],
                 # a successor with no share rests until it gets one: listed apart, since the table below grows with every replaced
                 # student and on the live run of 21 Dec 2026 the postdoc missed one there (D-110)
                 # running only, with no problem at all (``problems_of``: no share and no approach of its own); one whose share was
@@ -718,7 +718,10 @@ class LabView:
             ),
             None,
         )
-        asked = next((r for r in requests if r.status in ("open", "held")), None)
+        asked = next(
+            (r for r in requests if r.status in ("open", "held", "over_allowance")),
+            None,
+        )
         large = next(
             (
                 r
@@ -809,7 +812,7 @@ class LabView:
         out = {
             "problems": [self.problem_view(p, student) for p in problems],
             "approaches": entries,
-            "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held", "answered")],  # answered: the postdoc replied, the student acts (D-105)
+            "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held", "over_allowance", "answered")],  # answered: the postdoc replied, the student acts (D-105)
             "approvals_waiting": [r.id for r in approvals],
             "report_marks": {r: m and m.value for r, m in marks.items()},
             # What the marker asked for: a report sent back or returned is revised from it (spec Sec. 3.2, ``reason``; D-082).

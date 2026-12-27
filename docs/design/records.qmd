@@ -151,6 +151,19 @@ reads it and sends. The code keeps no queue of its own, so a crash cannot lose o
    never loses one. At cold start, events older than 24 hours are sent as one summary per
    channel.
 
+**Channel check (`autoresearch ping-check <private repo>`, phase 4 package PG).** `Pinger.route_table()` lists, for every
+event of `EVENTS` that pings (and one row for each case where `data` changes the route: a closing report, an `agent.died`
+that is a `crash_loop`, and a `pings.channel_failed` for each channel of each audience), the `audience/channel` pairs it
+would use under the current `pings.audiences` and `pings.routes` (`Pinger.keys`, which `step` uses too). `Pinger.send_check()`
+then sends one event for each audience and urgency, marked `[ping-check]`, through the real channels. It runs on a journal in
+a scratch folder, so the lab's `events.jsonl`, `pings_sent.json` and a running `serve` are untouched; its events are numbered
+from `CHECK_SEQ` (10^9), so a stand-in inbox file of the check never overwrites a real one. Every send is logged with the
+channel's answer (`Pinger.answers`: `HTTP 200`, `sendmail exit 0`, or the inbox file's name); a failure is logged by its answer,
+not its error text, because a failed `sendmail`'s error holds the owner's address. The command prints channel names and
+answers only, never the webhook or an address. `Pinger.undelivered(journal, sent)` is the driver's read-only comparison of the
+run's real events with `pings_sent.json`: it lists each event whose route names a channel whose cursor is behind it.
+`serve` and the command build the pinger with one function, `lab_manager.build_pinger`.
+
 **Refusals.** `RefusalMonitor` is the callback the proxy calls once per refused request,
 `on_refusal(agent, rule, detail)`, with the refusal's own rule, from a worker thread (it
 holds a lock). Every attack refusal (rules `auth`, `framing`, `fetch_attack`) is a
@@ -203,7 +216,7 @@ Nothing leaves the node. Time is a fake clock. Counts after the adversarial revi
 | --- | --- | --- |
 | `tests/test_show.py` | 105 | every medium against the attack cases of S6 (forged headings, newline in a field, raw HTML, links, bare URL and `@here` in Slack, bidirectional controls in an approval subject, escape sequences); slugs; e-mail headers |
 | `tests/test_records.py` | 257 | every kind round-trips; a student cannot set a field it does not own; unknown fields refused; hash determinism and a pinned value, reordered keys, floats refused; crash between write and commit; unfinished last line; concurrent writers; stale lock and live lock |
-| `tests/test_pings.py` | 144 | routing table; grouping and batching with a fake clock; retry backoff and `pings.channel_failed`; cursor and crash resume; 24-hour summary; hidden never reaches agents; fake `sendmail` and fake Slack |
+| `tests/test_pings.py` | 144 | routing table; grouping and batching with a fake clock; retry backoff and `pings.channel_failed`; cursor and crash resume; 24-hour summary; hidden never reaches agents; fake `sendmail` and fake Slack; the route table against Section 8, the stand-in never on Slack or email, the synthetic sends and `ping-check` (package PG) |
 | `tests/test_digest.py` | 15 | the fact list, hidden events excluded, determinism |
 | `tests/test_durable.py` | 14 | adds `read_jsonl` cases |
 
