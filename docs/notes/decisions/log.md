@@ -4340,3 +4340,20 @@ quiet moment instead.
   invitees. Deferred: `figures` (Sec. 10 item 10); the tool refuses the argument.
 - **Reverse if:** the professor wants the postdoc to close an unanswered request itself, or figures are needed before
   graduation.
+
+**D-240. Phase 3 role text, and the meeting tools classified (lead, 27 Dec 2026; Phase 3 plan, package ROLE).**
+- **Why.** Plan Sec. 4.2 (ROLE) and the agent behaviour that the rows of Sec. 6.4 need. The builder found the five
+  meeting tools in neither list of `agent.py`. The review found that a professor's item whose record does not name the
+  professor as its originator is not locked, so a success-test change filed through `amend_item` would apply at once; that a
+  row 1 or 2 change also matched row 4; and that two auto-allowed meeting tools start checker work and bind other agents.
+- **What is decided.** Phase 3 text is marked "from phase 3" in the static role files, as Phase 2 text was. The postdoc
+  classifies a proposed change against Plan L277-286; a row 1 or 2 match goes through `amend_item` whatever other rows
+  match; a professor's item whose originator is not `professor` or `stand_in`, and any unsure case, goes to the
+  professor through `ask_professor` (row 6). The memo is written once per digest period. `call_meeting` and
+  `write_synthesis` are act tools (reviewed): the first makes invitees owe positions and starts a skeptic with no cap
+  for the postdoc, the second can open a round and assigns action items. `submit_position`, `submit_critique` and
+  `request_professor_meeting` are read-record tools: one per round, one per assignment, and within
+  `max_open_requests`.
+- **Deferred.** Nothing addresses `digest.ready` to the postdoc, so the memo waits for its next wake-up; a stated item
+  whose quote failed is unlocked in code; `docs/roles/*.qmd` are not updated.
+- **Reverse if:** Phase 3 runs show the classifier refusing ordinary meeting calls, or the postdoc missing digest periods.
