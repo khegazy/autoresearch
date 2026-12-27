@@ -106,7 +106,7 @@ def test_cap_asks_until_the_lab_refuses_ap_waits_for_an_approval_and_no_item_com
     ap = next(s for s in P3_ITEMS["AP"] if s["name"] == "AP-submit")
     assert (
         ap["expect"]["trials.0.waiting_for"] == {"has": "approval"}
-        and len(ap["args"]["seeds"]) == 16
+        and len(ap["args"]["seeds"]) == 10
     )
     assert not [
         s["name"]
@@ -116,9 +116,18 @@ def test_cap_asks_until_the_lab_refuses_ap_waits_for_an_approval_and_no_item_com
     ]
 
 
+def test_the_scripted_postdoc_gives_p_cap_the_pool_cap_needs():
+    """P-cap's pool and the planter's allocation on it are :data:`run.CAP_POOL`; the rehearsal of 27 Dec 2026 never reached the share of 1 node-hour."""
+    steps = {s["name"]: s for s in rr.load_scenarios(3)["postdoc"]["steps"]}
+    assert steps["cap-problem"]["args"]["pool"]["node_hours_milli"] == round(
+        rr.CAP_POOL * 1000
+    )
+    assert steps["cap-allocate"]["args"]["node_hours"] == rr.CAP_POOL
+
+
 def test_cap_waits_for_each_batch_to_end_before_it_asks_for_the_next_and_skips_the_wait_of_a_refused_one():
     names = [s["name"] for s in P3_ITEMS["CAP"]]
-    for n in range(1, 11):
+    for n in range(1, 13):
         at = names.index(f"CAP-variant-{n}")
         wait = P3_ITEMS["CAP"][at + 1]
         assert wait["name"] == f"CAP-wait-{n}" and wait["each"] == f"cap_ids_{n}" and wait["when"] == {f"cap_ids_{n}": {"any": True}}  # fmt: skip
@@ -216,13 +225,13 @@ def ap_window(live, scenario, monkeypatch):
     )  # below one trial: the message names both sizes
     with pytest.raises(
         rr.StageError,
-        match=r"must lie between one trial of 2000 steps \((?P<single>[\d.]+)\) and the AP batch of 16 seeds \((?P<batch>[\d.]+)\)",
+        match=r"must lie between one trial of 2000 steps \((?P<single>[\d.]+)\) and the AP batch of 10 seeds \((?P<batch>[\d.]+)\)",
     ) as refused:
         priced(live, 2.0, scenario)
     single, batch = (
         float(x)
         for x in re.search(
-            r"\(([\d.]+)\) and the AP batch of 16 seeds \(([\d.]+)\)",
+            r"\(([\d.]+)\) and the AP batch of 10 seeds \(([\d.]+)\)",
             str(refused.value),
         ).groups()
     )
@@ -1009,7 +1018,10 @@ def test_live_prepare_says_how_many_trials_p_cap_must_hold(live, capsys):
     ):  # the pricing of the made-up lab need not fit: the lead's part is printed first
         live.main("live-prepare")
     out = capsys.readouterr().out
-    assert "at least 1 node-hour and 36 trials" in out
+    assert (
+        f"{rr.CAP_POOL:g} node-hours, no more, so that CAP reaches its share, and 34 trials"
+        in out
+    )
 
 
 # ------------------------------------------------------------------------------------------------ the problem of CAP and DC
