@@ -1089,7 +1089,7 @@ class FlowTools:
         a time (spec Sec. 5.1), so of two intents posted together the second finds the first on the board.
         """
         sub, me = self.sub, agent.lab_id
-        self.refuse_if_leaving(agent)
+        sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
         if problem.id not in {p.id for p in self.view.problems_of(me)}:
             raise Refusal("invalid", f"{problem.id} is not a problem you work on")
@@ -1415,16 +1415,6 @@ class FlowTools:
 
     # ------------------------------------------------------------------------ approaches
 
-    def refuse_if_leaving(self, agent: Agent) -> None:
-        """Refuse (``invalid``) a new intent or approach note from a student that is leaving; its successor proposes the next one.
-
-        A student is leaving once it wrote its handoff note (the marker of ``write_handoff``, D-084) or once its record is
-        ``replaced``, which the replace sets before the student's wind-down turn (D-219): an intent posted then is hidden
-        from every pre-flight (the ``active`` lists leave out a replaced owner's work) and its share has gone to the successor.
-        """
-        if (self.sub.state_dir / "agents" / agent.lab_id / "handoff").exists() or self.sub.agent_state(agent.lab_id) == "replaced":  # fmt: skip
-            raise Refusal("invalid", "you are being replaced by a fresh student, who posts the next intent and proposes the next approach; write your handoff note if you have not, then stop")  # fmt: skip
-
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
         """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters.
 
@@ -1434,7 +1424,7 @@ class FlowTools:
         request names them: an objection stands until the postdoc agrees, and is not erased by a reworded note.
         """
         sub = self.sub
-        self.refuse_if_leaving(agent)
+        sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
@@ -1582,6 +1572,7 @@ class FlowTools:
 
     def amend_approach(self, agent: Agent, a: AmendApproach) -> dict[str, Any]:
         """Append an amendment to an own approach; one that touches the success test, the evaluation or the pool is refused: it needs the postdoc."""
+        self.sub.refuse_if_leaving(agent)  # the successor inherits the approach (D-219)
         approach = self.mine(agent, Approach, a.approach)
         if a.touches:
             raise Refusal("invalid", f"a change of {', '.join(a.touches)} needs the postdoc: call request_postdoc with reason problem_change")  # fmt: skip

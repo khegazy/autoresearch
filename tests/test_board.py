@@ -698,6 +698,36 @@ def test_a_leaving_student_posts_no_intent_and_no_approach_note(tmp_path, leavin
         **APPROACH,
         intent=posted["intent"],
     )
+    assert "being replaced" in refused(lab, lab.agent, "amend_approach", "invalid", approach="A-001", text="one more seed", reason="r")  # fmt: skip
+    assert "being replaced" in refused(lab, lab.agent, "submit_trial", "invalid", template="poisson", seeds=[0], approach="A-001")  # fmt: skip  # a trial in flight would put off the replacement
+
+
+def test_a_leaving_students_successor_and_peers_are_not_refused(tmp_path):
+    """The handoff marker and the ``replaced`` record of student1-g1 are its own: its successor student1-g2 (a new id) and a peer post as usual (review of D-219)."""
+    lab = lab2(tmp_path, agent_state={"student1-g1": "replaced"})
+    marker = lab.sub.state_dir / "agents" / "student1-g1" / "handoff"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("problems/P-001/handoff.md")
+    successor = make_agent("student1-g2")
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target="student1-g2", value={"problem": "P-001", "node_hours_milli": 5000, "trials": 50})  # fmt: skip
+    posted = intent(lab, successor, **OTHER)
+    assert (
+        posted.get("intent")
+        and lab.call(successor, "answer_preflight", **answers(posted))["ok"]
+    ), posted
+    assert intent(lab, PEER, **OTHER).get("intent")
+
+
+def test_a_student_replaced_before_its_approach_ended_is_not_told_only_to_write_a_handoff(
+    tmp_path,
+):
+    """An owner's replace of a student whose approach has not ended sets ``replaced``, and ``write_handoff`` refuses for that approach:
+    the refusal says the handoff is for an ended approach and names ``wound_down`` (review of D-219)."""
+    lab = lab2(tmp_path, agent_state={"student1-g1": "replaced"})
+    reason = refused(
+        lab, lab.agent, "post_intent", "invalid", problem="P-001", links=[], **OTHER
+    )
+    assert "If your approach has ended" in reason and "wound_down" in reason
 
 
 def test_a_revised_note_keeps_its_intent_but_a_second_approach_after_an_agreed_one_needs_a_new_intent(
