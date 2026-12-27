@@ -367,13 +367,24 @@ class Communication(Keys):
     key_finding_response_hours: float = Field(
         24, gt=0, allow_inf_nan=False
     )  # from phase 2: the seal deadline of the responses to a key finding
+    request_max_words: int = Field(
+        200, ge=1
+    )  # from phase 3: the most words in a request form, its text and fields together (spec Sec. 2.3, Plan L426)
 
 
 class Allowances(Keys):
-    """``allowances`` (Sec. 2.3), the two of phase 2: per student and problem, the key findings the postdoc may judge unwarranted before a new one is posted as ordinary (C-17); per student and key finding, the questions it may ask."""
+    """``allowances`` (Sec. 2.3): per student and problem, the key findings (phase 2, C-17) and the requests (phase 3, Plan L427) the postdoc may judge unwarranted before a new one is posted as ordinary or held; per student and key finding, the questions it may ask."""
 
+    unwarranted_requests: int = Field(3, ge=0)
     unwarranted_key_findings: int = Field(3, ge=0)
     questions_per_finding: int = Field(2, ge=1)
+
+
+class Rounds(Keys):
+    """``rounds`` (Sec. 2.3, phase 3): a request closes after ``per_request`` rounds (a round is a student's message and the postdoc's reply); each extension the owner approves adds that many, at most ``max_extensions`` times (C-45)."""
+
+    per_request: int = Field(4, ge=1)
+    max_extensions: int = Field(2, ge=0)
 
 
 class PrimaryScore(Keys):
@@ -542,6 +553,7 @@ class Settings(Keys):
     project: ProjectKeys
     communication: Communication = Communication()
     allowances: Allowances = Allowances()
+    rounds: Rounds = Rounds()
     checkers: CheckersConfig = CheckersConfig()
     acceptance: Acceptance
     ranking: Ranking = Ranking()

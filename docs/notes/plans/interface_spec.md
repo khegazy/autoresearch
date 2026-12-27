@@ -1509,15 +1509,31 @@ node-hours. `serve` stores the share at each professor decision on the problem (
 relative to that stored value is not applied; it files a `direction_change` request.
 
 **Requests over the allowance** (Plan L427-429; **Proposed**, Phase 3; D-225). A student's allowance on a
-problem is `allowances.unwarranted_requests` less its requests on that problem that the postdoc marked
-`unwarranted`, plus any units an `allowance_restore` decision gave back; nothing else refills it. A judged request
+problem is `allowances.unwarranted_requests` less the number of its requests on that problem that the postdoc
+marked `unwarranted` and did not restore; nothing else refills it, and it never exceeds its setting. The postdoc
+restores a request's unit through `reply_request`'s `restore_allowance` (an `allowance_restore` decision by
+`postdoc`, written after the reply's post, so a retry writes it once); a second restore of one request is refused
+(D-231). A student may file only on a problem it works on (a budget share or an approach), so it cannot leave its
+allowance behind by naming another problem. A judged request
 (`judged: true`) made at zero allowance is stored, never refused, with status `over_allowance`. This status is not
 D-109's `held`: `held` is the postdoc's hold of a student and alone feeds `LabView.held` and the idle ping of
-`student_idle_hours`. The lab does not wake the postdoc for an `over_allowance` request; the postdoc sees it in
+`student_idle_hours`. The lab does not wake the postdoc for an `over_allowance` request: `request.opened` and the
+student's replies in it are journaled with no address, but they count as rounds; the postdoc sees it in
 `lab_state`'s `requests` at its next turn, marked as such, and the digest counts it. The postdoc's first reply
 sets it `answered`, as for an `open` request, and its mark is counted as for any request. The Stop gate treats it
 as `open`, so the student may rest while it waits. Requests with `judged: false` (an `alert`, a budget stop) never
 take this status.
+
+**Rounds of a request** (Plan L402, C-45; **Proposed**, Phase 3; D-231). A round is a student's message and the
+postdoc's reply, counted from the journal. The postdoc's answer to round `rounds.per_request` closes the request
+with that answer standing, unless it carries `extend_reason`: that files a `round_extension` approval for the
+owner (`added_rounds` = `per_request`), at most one open per request and at most `rounds.max_extensions` per
+request; a retry after a failed post reuses the open one. An approved extension adds its rounds if the request
+is still open and unchanged; one approved after the request closed, or after it changed, is `stale`. A rejected
+or stale extension closes the request `unresolved` (the postdoc's last answer stands) and the student is told
+once. A request form over `communication.request_max_words` is refused with `too_long` and writes nothing. The
+digest's `requests` group (phase 3) lists, by id only, the unwarranted marks per student and problem, the
+requests over the allowance, the allowances restored and the requests closed `unresolved` in the period.
 
 ### 5.3 Gates run by `submit_trial`, in order
 
