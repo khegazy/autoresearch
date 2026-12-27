@@ -53,11 +53,78 @@ def test_a_student_who_finishes_a_problem_while_away_stays_paused(three):
     three.waiting = {S1}  # its problem-finishing report waits for the professor
     assert three.control.away_cycle() == [S1]
     assert states(three)[S1] == ("paused", "away") and three.control.queue == []
-    three.control.resume(
-        S2
-    )  # the owner's resume of one away-paused student, and of all of them
+    answer = three.control.command(
+        "resume", {"agent": S1}
+    )  # not "started nobody": the reason is given
+    assert answer["ok"] is False and f"{S1} is held while you are away; run `away off`" in answer["reason"]  # fmt: skip
+    three.control.resume()  # the limit is free now: one student starts, oldest first; the one that waits and the newest do not
+    assert {a for a in (S1, S2, S3) if states(three)[a][0] == "running"} == {S2}
+    assert [a for _, a in three.control.queue] == [S1, S3]
+
+
+def test_a_lab_wide_pause_and_resume_while_away_keeps_the_limit_and_off_resumes_the_held_back(
+    three,
+):
+    three.control.command("away", {"state": "on"})
+    three.waiting = {S1}
+    three.control.away_cycle()
+    three.control.pause()  # rewrites the away pauses as owner_pause
     three.control.resume()
-    assert {states(three)[s] for s in (S1, S2, S3)} == {("paused", "away")}
+    assert {a for a in (S1, S2, S3) if states(three)[a][0] == "running"} == {S2}
+    three.waiting = set()
+    now = three.clock()
+    answer = three.control.command("away", {"state": "off"})
+    assert answer["ok"] and "resuming: student1-g1, student3-g1" in answer["reason"]
+    assert three.control.queue == [
+        (now, S1),
+        (now + STAGGER, S3),
+    ]  # the held-back ones, staggered, in admission order
+    three.control.drain()
+    three.clock.advance(STAGGER)
+    three.control.drain()
+    assert {states(three)[a][0] for a in (S1, S2, S3)} == {"running"}
+
+
+def test_a_successor_of_a_replaced_student_does_not_start_while_away(three):
+    three.control.command("away", {"state": "on"})
+    three.control.replace(
+        S3
+    )  # the limit is reached by student1: the successor waits in the queue
+    assert states(three)["student3-g2"] == ("stopped", "created")
+    assert [a for _, a in three.control.queue] == ["student3-g2"]
+    three.control.command("away", {"state": "off"})
+    assert three.control.drain() == ([S2], [])  # admission order, one every stagger
+    three.clock.advance(STAGGER)
+    assert three.control.drain() == (["student3-g2"], [])
+
+
+def test_a_failed_start_after_away_off_is_reported_once(three, monkeypatch):
+    three.control.command("away", {"state": "on"})
+    real = three.sessions.start
+
+    def start(agent_id, prompt=None):
+        if agent_id == S2:
+            raise RuntimeError("image missing")
+        return real(agent_id, prompt)
+
+    monkeypatch.setattr(three.sessions, "start", start)
+    three.control.command("away", {"state": "off"})
+    for _ in range(3):  # the cycle does not queue the held student again
+        three.control.drain()
+        three.control.away_cycle()
+    assert len([e for e in three.events("agent.died") if e["subject"] == S2]) == 1
+    monkeypatch.setattr(three.sessions, "start", real)
+    three.control.resume(S2)  # the owner asks again
+    assert states(three)[S2][0] == "running"
+
+
+def test_a_corrupt_away_file_counts_as_away_and_off_rewrites_it(three):
+    three.control.command("away", {"state": "on"})
+    write_durable(three.sessions.state / "away.json", "{not json\n")
+    assert three.control.is_away() and "already on" in three.control.command("away", {"state": "on"})["reason"]  # fmt: skip
+    answer = three.control.command("away", {"state": "off"})
+    assert answer["ok"] and read_away(three.sessions.state).until is not None
+    assert states(three)[POSTDOC] == ("running", None) and not three.control.is_away()
 
 
 def test_away_off_resumes_the_students_oldest_first_with_the_stagger(three):
@@ -159,3 +226,9 @@ def test_the_console_switch_and_the_digests_of_the_period(tmp_path):
         '{"since": "2026-12-14T06:00:00Z", "until": null}',
     )
     assert "Digests of your away period" in rig.get("/digest").text and "D-2026-12-14" in rig.get("/digest").text.split("away period")[1]  # fmt: skip
+    write_durable(
+        rig.control.state / "away.json", "{not json\n"
+    )  # an unreadable file: the pages say so and do not fail
+    assert (
+        "Unknown" in rig.get("/agents").text and rig.get("/digest").status_code == 200
+    )

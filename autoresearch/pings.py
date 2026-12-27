@@ -144,6 +144,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "investigation.submitted": ("journal", False, "research"),
     "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receivers, one event with ``data.agent`` a list for each notice text (``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2, D-196)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
+    "away.on": ("journal", False, "research"),  # the owner turned away mode on (``Control.set_away``, Phase 3): journal only; urgent pings go on as routed
+    "away.off": ("journal", False, "research"),  # the owner turned away mode off; the students resume (``Control.away_cycle``)
 }  # fmt: skip
 # Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
 # lab or student (Q-FLOW-3, 19 Dec 2026), of a stalled lab, and of a student with no progress for 6 hours, which the stand-in cannot

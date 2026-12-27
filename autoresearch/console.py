@@ -82,7 +82,7 @@ from starlette.routing import Route
 
 from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
-from autoresearch.control import Control, read_away
+from autoresearch.control import AwayRecord, Control, read_away
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import (
     AUDIT_RANK,
@@ -129,6 +129,7 @@ from autoresearch.records import (
     read_decisions,
     read_state_json,
     record_sha256,
+    reports_awaiting_professor,
     write_record,
 )
 from autoresearch.records import Request as ThreadRequest
@@ -626,6 +627,13 @@ class Console:
         fields = "".join(f'<input type="hidden" name="{k}" value="{self.t(v)}">' for k, v in {"csrf": csrf, **(hidden or {})}.items())  # fmt: skip
         return f'<form method="post" action="{action}">{fields}{inputs}' + "".join(f'<button name="button" value="{b}">{b}</button>' for b in buttons) + "</form>"  # fmt: skip
 
+    def away_period(self) -> tuple[AwayRecord | None, bool]:
+        """Return the owner's latest away period (``state/away.json``) and whether that file is unreadable (then the pages say so and do not fail)."""
+        try:
+            return read_away(self.control.state), False
+        except ValueError:
+            return None, True
+
     def offers(self, page: str) -> bool:
         """Say whether this console has ``page``: the settings form and the pull-request buttons are the stand-in's alone, and the latter only in a lab with ``github`` settings."""
         return (
@@ -922,9 +930,10 @@ class Console:
                 out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(r.state)} {t(r.stop_reason or '')}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td><td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
             out.append("</table>")
             if sub.lab.lab.phase >= 3:
-                away = read_away(self.control.state)
-                here = away is not None and away.until is None
-                out.append(f"<h2>Away mode</h2><p>{f'On since {t(away.since)}: only the oldest students run, and a student that waits for you stays paused.' if here else 'Off.'} Urgent pings go on as before.</p>{form('/away', None, '', ('off',) if here else ('on',))}")  # fmt: skip
+                away, unreadable = self.away_period()
+                here = unreadable or (away is not None and away.until is None)
+                status = "Unknown: state/away.json cannot be read, so the lab treats you as away. Turning away mode off rewrites it." if unreadable else f"On since {t(away.since)}: only the oldest students run, and a student that waits for you stays paused." if here else "Off."  # fmt: skip
+                out.append(f"<h2>Away mode</h2><p>{status} Urgent pings go on as before.</p>{form('/away', None, '', ('off',) if here else ('on',))}")  # fmt: skip
         elif page == "/leaderboard":
             for p in list_records(sub.notebook, Problem):
                 out.append(f"<h2>{t(p.id)}</h2><table><tr><th>rank</th><th>candidate</th><th>approach</th><th>status</th><th>full score (rounded to delta)</th><th>working mean</th></tr>")  # fmt: skip
@@ -938,7 +947,7 @@ class Console:
                 out.append(f"<h2>{t(latest.id)}</h2>{t(sub.find(Digest, latest.id)[1], True)}{t(commentary.read_text(), True) if commentary.exists() else ''}{form('/digest_read', {'digest': latest.id}, '', ('mark read',))}")  # fmt: skip
             else:
                 out.append("<p>No digest has been written yet.</p>")
-            if sub.lab.lab.phase >= 3 and (away := read_away(self.control.state)):
+            if sub.lab.lab.phase >= 3 and (away := self.away_period()[0]):
                 period = [
                     d.id
                     for d in digests
@@ -1319,7 +1328,7 @@ class Console:
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
             "reports": sorted(
-                (r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"),
+                reports_awaiting_professor(rec(Report), decisions),
                 key=lambda r: min((AUDIT_RANK[a.verdict] for a in audits_of(r, rec(Audit))), default=AUDIT_RANK["pass"]),
             ),  # a failed audit first, then ``concerns``, then the rest, each group in notebook order (spec Sec. 5.5.2, item 5)
             "checkers": [(role, stopped, waiting[role]) for role in CHECKER_ROLES if waiting[role] and (stopped := [a for a in held[role] if (records[a].state, records[a].stop_reason) == ("stopped", "owner_stop")])],
