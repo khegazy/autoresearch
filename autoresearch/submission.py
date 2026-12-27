@@ -743,8 +743,11 @@ POOLED = {
     "locked_test",
     "noise",
     "baseline",
-    "boundary_test",
 }  # pay from the problem pool
+LAB_CHECK_KINDS = {
+    "planted",
+    "boundary_test",
+}  # pay from ``budget.lab_checks`` of the problem, which no agent sees (the graduation boundary test, ``graduation.boundary_runs``)
 REVIEW_KINDS = {
     "review_test",
     "skeptic_rerun",
@@ -1454,7 +1457,7 @@ class Submission:
         """Gate 7 (Sec. 5.3): the problem pool, the student's allocation, the site's project budget and the review budget.
 
         Each is compared with the reserved size of this call on top of what is already charged,
-        so a call that fits exactly is accepted. The first that fails refuses. A ``planted`` run is charged to
+        so a call that fits exactly is accepted. The first that fails refuses. A ``planted`` or ``boundary_test`` run (:data:`LAB_CHECK_KINDS`) is charged to
         ``budget.lab_checks`` of its problem instead of the pool (the refusal never reaches an agent).
 
         Raises
@@ -1463,7 +1466,7 @@ class Submission:
             ``budget_problem``, ``budget_student``, ``budget_site`` or ``budget_review`` (a checker's
             ``review_test`` or ``skeptic_rerun``; the review budget is tested after the site's).
         """
-        if kind == "planted" and self.spent(kinds={"planted"}, problem=problem.id)[0] + need_milli > self.lab.budget.lab_checks:  # fmt: skip
+        if kind in LAB_CHECK_KINDS and self.spent(kinds=LAB_CHECK_KINDS, problem=problem.id)[0] + need_milli > self.lab.budget.lab_checks:  # fmt: skip
             raise Refusal(
                 "budget_problem", f"the lab-check budget of {problem.id} is used up"
             )
