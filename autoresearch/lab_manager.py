@@ -88,6 +88,7 @@ from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
 from autoresearch.library import Library
+from autoresearch.meetings import Meetings
 from autoresearch.pings import PingConfig, Pinger, RefusalMonitor, emit
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
 from autoresearch.pulls import Pulls, StudentWorkError, adopt_main
@@ -1523,6 +1524,7 @@ def _lab_tools(
         )  # fmt: skip
         flow = FlowTools(submission, trials, view, messenger, lambda: sessions.professor_typed(submission.events.path if standin else None))  # fmt: skip
         investigator = Investigator(flow, checkers)
+        meetings = Meetings(flow, checkers)
         pulls = (
             Pulls(submission, trials, standin=standin)
             if submission.lab.github
@@ -1537,6 +1539,7 @@ def _lab_tools(
             *flow.tools(),
             *checkers.tools(),
             *investigator.tools(),
+            *meetings.tools(),
             *(submission.library.tools() if submission.library else []),
             *(pulls.tools() if pulls else []),
         ]
@@ -1547,6 +1550,7 @@ def _lab_tools(
                 flow.step,
                 checkers.step,
                 investigator.step,
+                meetings.step,
                 *([pulls.step] if pulls else []),
             ],
             flow.lab_threads,

@@ -72,6 +72,7 @@ from autoresearch.records import (
     IdeaNote,
     Intent,
     Investigation,
+    Meeting,
     Objection,
     PreflightAnswer,
     Problem,
@@ -139,6 +140,7 @@ LAB_ID = re.compile(
     rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
     r"|C-P-[0-9]{3}-(?:[0-9]{2}|R[1-9][0-9]*)|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
 )
+LAB_MANAGER = "lab_manager"  # the lab's own identity in the_lab.api (spec Sec. 6, "Messages the lab writes")
 # The pre-flight matcher (spec Sec. 5.5.8, phase2 Sec. 2.13). One threshold for everything the matcher decides: a record is a match when the
 # mean word overlap of the three structured fields is at least this, and an intent is "the same approach" as one when each of the three is.
 # Measured on the test lab's 46 past approach notes labelled by hand (docs/design/research_flow.qmd, "The board": precision and recall).
@@ -492,7 +494,10 @@ class Messenger:
         """
         self.check(sender, {"text": text, "title": title[:200]})
         try:
-            self.charge(sender)
+            if (
+                sender.lab_id != LAB_MANAGER
+            ):  # the lab's own posts (meetings, D-227) have no per-agent counter
+                self.charge(sender)
         except ProxyRefusal as refusal:
             raise Refusal("rate_limited", refusal.detail) from None
         headers = {"X-Agent-Id": sender.api_id}
@@ -746,12 +751,13 @@ class FlowTools:
         ]  # fmt: skip
 
     def lab_threads(self) -> set[int]:
-        """Return the ids of the lab-managed threads (those of requests, questions and key findings), which the proxy keeps agents out of (``Proxy(lab_threads=...)``)."""
+        """Return the ids of the lab-managed threads (those of requests, questions, key findings and, from phase 3, meetings), which the proxy keeps agents out of (``Proxy(lab_threads=...)``)."""
         if self._threads is None:
             records = [
                 *list_records(self.sub.notebook, Request),
                 *list_records(self.sub.notebook, Question),
                 *list_records(self.sub.notebook, Finding),
+                *list_records(self.sub.notebook, Meeting),  # phase 3 (D-227)
             ]
             self._threads = {int(r.thread_id) for r in records if r.thread_id}
         return set(self._threads)
@@ -1356,6 +1362,7 @@ class FlowTools:
         | Audit
         | Review
         | Investigation
+        | Meeting
     ](cls: type[R], **fields: object) -> R:
         """Build a record, or refuse with ``invalid`` and the first thing wrong (the checks of the record's own model, such as the five lines of a summary)."""
         try:
@@ -1976,7 +1983,13 @@ class FlowTools:
         write_durable(
             sub.state_dir / "held_findings" / f"{f.id}.json", json.dumps(text), 0o600
         )
-        thread = f.thread_id or str(self.open_thread(sender, f.id, f.originator))
+        thread = f.thread_id or str(
+            self.open_thread(
+                sender,
+                f"finding {f.id}",
+                f"Discussion of finding {f.id}, by {f.originator}. Questions to its author and the answers are posted here by the lab.",
+            )
+        )
         held = self.make(Finding, **{**f.model_dump(), "claim": HELD, "not_yet_done": "", "affects": Tags(), "references": [], "claim_released": False, "thread_id": thread})  # fmt: skip
         write_record(sub.notebook, held, "")
         scores = ", ".join(
@@ -2009,17 +2022,17 @@ class FlowTools:
 
         return {"finding": finding_view(sub, f), "audit": shown(json.loads(audit_file.read_text())) if audit_file.exists() else None, "skeptic_check": f.skeptic_check}  # fmt: skip
 
-    def open_thread(self, sender: Agent, finding: str, author: str) -> int:
-        """Open the lab-managed thread of ``finding`` (written by ``author``) as ``sender`` with the lab, the postdoc and every student as members, and keep the proxy from letting agents write in it.
+    def open_thread(
+        self, sender: Agent, title: str, text: str, members: Sequence[str] | None = None
+    ) -> int:
+        """Open a lab-managed thread titled ``title`` with first message ``text`` as ``sender``, and keep the proxy from letting agents write in it.
 
-        The first message says only that the thread exists: a held claim is never posted to the_lab.api, so no member can read it there (spec Sec. 5.5.8, *mine*).
+        ``members`` default to the lab, the postdoc and every student (a key finding's thread); a meeting names its own (D-227). ``sender`` is never a member
+        in its own list. A key finding's first message says only that the thread exists: a held claim is never posted to the_lab.api, so no member can read
+        it there (spec Sec. 5.5.8, *mine*).
         """
-        members = [
-            m
-            for m in dict.fromkeys(["lab_manager", "postdoc", *self.students()])
-            if m != sender.lab_id
-        ]
-        thread = self.messenger.send(sender, f"Discussion of finding {finding}, by {author}. Questions to its author and the answers are posted here by the lab.", members=members, title=f"finding {finding}")  # fmt: skip
+        members = [m for m in dict.fromkeys(members if members is not None else ["lab_manager", "postdoc", *self.students()]) if m != sender.lab_id]  # fmt: skip
+        thread = self.messenger.send(sender, text, members=members, title=title)
         self._threads = None if self._threads is None else self._threads | {thread}
         return thread
 
