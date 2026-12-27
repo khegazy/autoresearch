@@ -1727,13 +1727,16 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         intents = {i.id: i for i in list_records(ctx.notebook, Intent)}  # M (and the approaches on I or M) may be older than the baseline; I and the request may not
         notices = events(ctx, "intent.notice")
 
-        def routes(i: Intent):  # the (M, notice) pairs of I: the students' own judgment of the lab's two offers (D-204)
+        def routes(i: Intent):  # the (M, notice) pairs of I: the students' own judgment of the lab's three offers (D-204, D-217)
             for m, answer in i.preflight_answers.items():  # a match answered with a reason; the summary is that of ``FlowTools.answer_preflight``, and its other notices (addresses, informs, the postdoc's) do not name a match
                 if answer.reason and m in intents and (e := next((e for e in notices if e["subject"] == i.id and e["summary"].endswith(f"is the same approach as your {m}")), None)):
                     yield m, e
             for p, answer in i.other_problems.items():  # an "addresses" answer with a reason, told to the author of an earlier intent of another student on that problem
                 if answer.answer == "addresses" and answer.reason and (e := next((e for e in notices if e["subject"] == i.id and e["summary"].endswith(f"addresses {p}")), None)):
                     yield from ((m.id, e) for m in intents.values() if m.problem == p and m.author != i.author and m.created_at < i.created_at and m.author in addressed_to(e["data"]))
+            for r in notebook_records(ctx, Request):  # the active work of I's own problem, read in ``post_intent``'s reply: I's student opened an overlap request whose fields name M (student.md step 3); its opening is the notice (D-217)
+                if r.reason == "overlap" and r.student == i.author and r.problem == i.problem and r.created_at >= i.created_at and (e := next((e for e in events(ctx, "request.opened") if e["subject"] == r.id), None)):
+                    yield from ((m.id, e) for m in intents.values() if m.problem == i.problem and m.author != i.author and m.created_at < i.created_at and m.id in " ".join(map(str, r.fields.values())))
 
         for i in notebook_records(ctx, Intent):
             for m, notice in routes(i):
