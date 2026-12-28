@@ -42,7 +42,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticUndefined
 
-from autoresearch.durable import JsonlLog, read_jsonl
+from autoresearch.durable import JsonlLog, read_jsonl, read_settled
 from autoresearch.git_fetch import lab_git
 from autoresearch.trial import utc_now, write_durable
 
@@ -1171,6 +1171,11 @@ def write_record(
     return path
 
 
+_RECORDS: dict[
+    Path, Any
+] = {}  # path -> (record, body) of a record file that has not changed (:func:`read_record`)
+
+
 def read_record(root: Path, relative: str) -> tuple[Record, str]:
     """Read and validate a markdown record (spec Sec. 3.3).
 
@@ -1184,7 +1189,7 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
     Returns
     -------
     tuple of (Record, str)
-        The validated record and its body. No code reads state from the body.
+        The validated record and its body (a copy of what is kept while the file is unchanged, :func:`~autoresearch.durable.read_settled`). No code reads state from the body.
 
     Raises
     ------
@@ -1192,25 +1197,29 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
         If the file has no frontmatter, names an unknown ``kind``, has an unknown or
         invalid field, or its ``id`` is not in its path.
     """
-    text = (root / relative).read_text(encoding="utf-8")
-    head, found, body = text.removeprefix("---\n").partition("\n---\n")
-    if not text.startswith("---\n") or not found:
-        raise ValueError(f"{relative}: no frontmatter between --- lines")
-    try:  # a YAML error is no ValueError: the callers that skip a bad record would be stopped by it
-        fields = yaml.safe_load(head)
-    except yaml.YAMLError as error:
-        raise ValueError(f"{relative}: its frontmatter is not YAML ({type(error).__name__})") from error  # fmt: skip
-    if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
-        raise ValueError(f"{relative}: unknown record kind")
-    try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair
-        record = KINDS[fields["kind"]].model_validate(fields)
-    except ValidationError as error:
-        raise ValueError(f"{relative}: {error}") from error
-    # The id is a whole path part: A-001 is not in .../A-0012.md.
-    name = path_name(type(record), record.id)
-    if not re.search(rf"(?:^|[/_]){re.escape(name)}[/_.]", relative):
-        raise ValueError(f"{relative}: its id is {record.id}")
-    return record, body
+
+    def parse() -> tuple[Record, str]:
+        text = (root / relative).read_text(encoding="utf-8")
+        head, found, body = text.removeprefix("---\n").partition("\n---\n")
+        if not text.startswith("---\n") or not found:
+            raise ValueError(f"{relative}: no frontmatter between --- lines")
+        try:  # a YAML error is no ValueError: the callers that skip a bad record would be stopped by it
+            fields = yaml.safe_load(head)
+        except yaml.YAMLError as error:
+            raise ValueError(f"{relative}: its frontmatter is not YAML ({type(error).__name__})") from error  # fmt: skip
+        if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
+            raise ValueError(f"{relative}: unknown record kind")
+        try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair
+            record = KINDS[fields["kind"]].model_validate(fields)
+        except ValidationError as error:
+            raise ValueError(f"{relative}: {error}") from error
+        # The id is a whole path part: A-001 is not in .../A-0012.md.
+        name = path_name(type(record), record.id)
+        if not re.search(rf"(?:^|[/_]){re.escape(name)}[/_.]", relative):
+            raise ValueError(f"{relative}: its id is {record.id}")
+        return record, body
+
+    return read_settled(_RECORDS, root / relative, root / relative, parse)
 
 
 def _git_running(root: Path) -> bool:

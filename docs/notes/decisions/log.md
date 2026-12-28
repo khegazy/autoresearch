@@ -4472,3 +4472,36 @@ quiet moment instead.
   hour, as it already had to for the nudges.
 - **Limit.** A cursor first seen after the half hour leaves the agent pending, not passed: the time it moved is unknown.
 - **Reverse if:** the lab records when it told an agent of an event.
+
+**D-247. The console's pages stop reading every score and notebook file under the lab's lock (builder, 28 Dec 2026).**
+- **Why.** On the live test lab (about 2,450 runs, 18 problems, 75 approaches, 22,900 events) the owner's pages took 467 s
+  (`/`), 191 s (`/experiments`), 18 s (`/timeline`) and 15 s (`/needs`), and `Console.answer` held the lab's lock for the
+  whole render, so every agent tool call waited. Profiling a lab of the same size on the same kind of file system
+  (2,475 runs, 19,800 events, 2 CPUs, a quiet node) showed three costs: `Submission.score_record` listed a folder and read
+  and parsed its files on each of about 5,000 calls for `/` (two for each visible run: `tools.score` and
+  `tools.working_mean`); `read_record` parsed every notebook record again on each of about 100 `list_records` calls; and
+  `Submission.spent` worked out the charges of every batch for each of its 126 calls (a problem, a student and the site
+  each ask for one total), although a call wants one problem's runs. `outputs_kept` walked `state/outputs/` under the lock.
+- **Measured (the same fixture, before and after; seconds under the lock).** `/` 6.4 to 1.6; `/experiments` 6.3 to 1.4;
+  `/needs` 0.01 and `/timeline` 0.01 (not slow here: their live times are file-system latency of the notebook reads and
+  the journal, which this quiet node does not show; `/timeline`'s journal read of 0.6 s is already outside the lock).
+  The first `/` after a start reads every score record, 2.4 s, now outside the lock. The live ratio of 70 between the
+  live and the fixture time is the number of file operations times the latency of a loaded file system, so the fix counts
+  file operations: per `/`, about 10,000 (listings and reads of score files) and 970 notebook reads fall to one `stat`
+  for each score folder and record file that is unchanged.
+- **What.**
+  1. `durable.read_settled` keeps a read for as long as one `stat` of its path (inode, modified time, size) is unchanged;
+     it is used by `Submission.score_record` (the scores folder of a run) and `records.read_record` (the record file).
+     Both are written only by `write_durable` (a rename onto the path, or a file made in the folder), also by another
+     process (the scorer); no writer of the lab changes a file in place. A path changed less than `SETTLE_S` (5 s) ago is
+     never kept, so a second write within one tick of a coarse clock cannot be missed. A caller gets a copy. A file that
+     does not read is not kept.
+  2. `Console.wanted` names the visible runs and the storage line for `/` and `/experiments`, and `Console.read` fills
+     the cache and measures the outputs outside the lock (as it already reads trial files, threads and the journal); the
+     page under the lock finds each score in one `stat`.
+  3. `Submission.spent` works out a batch's charges only when the batch holds a run that matches the call.
+- **Limits.** The page still makes one `stat` for each run and one listing for each `list_records` call under the lock
+  (about 100 for `/`); the student views repeat the same notebook reads. A change made in place to a settled score or
+  record file (nothing in the lab does this) would not show until the file's inode or time changes.
+- **Reverse if:** a writer of score or notebook files is added that changes a file in place, or the file system's
+  modified times stop moving when a file is renamed into a folder.

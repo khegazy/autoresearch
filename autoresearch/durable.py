@@ -9,15 +9,20 @@ commits are in :mod:`autoresearch.records`.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
 import stat
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+SETTLE_S = 5  # a file or folder changed less than this long ago is not cached by :func:`read_settled`
 
 # Longest line the tail repair looks for; a request-log line is under 2 KiB.
 _TAIL_BYTES = 64 * 1024
@@ -212,3 +217,32 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
             raise ValueError(f"{path}: line {number} is not a JSON object")
         records.append(record)
     return records
+
+
+def read_settled[K, T](
+    cache: dict[K, tuple[tuple[int, int, int], T]],
+    key: K,
+    path: Path,
+    read: Callable[[], T],
+) -> T:
+    """Return ``read()``, kept in ``cache[key]`` for as long as ``path`` (a file or a folder) is unchanged; a copy, so no caller can change what is kept.
+
+    The check is one ``stat`` of ``path``: its inode, modified time (ns) and size, which a rename onto the path
+    (:func:`autoresearch.trial.write_durable`, the write rule of every file the lab keeps) or a file made or removed in a folder changes, also when
+    another process does it. A path changed less than :data:`SETTLE_S` ago is never kept, so a second change within one tick of a
+    file system's clock (or under a clock that differs from this node's) cannot be missed. A change made in place, without a rename, is
+    not seen once the path has settled; no writer of the lab changes a file that way.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``path`` does not exist; ``read``'s own errors pass through, and nothing is kept for them.
+    """
+    info = path.stat()
+    stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+    if (hit := cache.get(key)) is not None and hit[0] == stamp:
+        return copy.deepcopy(hit[1])
+    value = read()
+    if time.time_ns() - info.st_mtime_ns > SETTLE_S * 10**9:
+        cache[key] = (stamp, copy.deepcopy(value))
+    return value
