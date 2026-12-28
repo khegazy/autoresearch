@@ -451,7 +451,7 @@ def test_a_successor_runs_the_refinement_it_inherits_and_the_baseline_slot_stays
     assert (
         "A-001" in text
         and "took over" in text
-        and "A-001" in approach.amendments[-1].text
+        and "origin/idea/1" in approach.amendments[-1].text
     )
     assert (
         lab.sub.spent(kinds={"agent"}, approach="A-001") == spent
@@ -490,3 +490,8 @@ def test_a_successor_runs_the_refinement_it_inherits_and_the_baseline_slot_stays
     )
     assert "took over" not in lab.flow.close_replaced("student8-g1", "student8-g2")
     assert lab.sub.find(Approach, "A-001")[0].student == "student8-g1"
+    # one still in its objection window is abandoned, not handed over: its request is closed, so no one would review it
+    write_record(lab.notebook, abandoned.model_copy(update={"status": "proposed", "student": "student8-g3"}), body)  # fmt: skip
+    assert "took over" not in lab.flow.close_replaced("student8-g3", "student8-g4")
+    proposed = lab.sub.find(Approach, "A-001")[0]
+    assert proposed.status == "abandoned" and proposed.student == "student8-g3"

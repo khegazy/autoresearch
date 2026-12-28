@@ -4597,6 +4597,14 @@ quiet moment instead.
 - **Not done.** The successor cannot cancel, nor is it woken for, trials the old student already submitted (`run.student` is the
   old id); it sees them in `trials_in_flight` of its state. The successor's clone is made from the mirror, which (not verified here) may not hold the old student's unpublished `idea/N`
   branch; the first submit on a handed approach needs that branch name in the successor's own clone.
+- **Review (same day, Opus).** No high finding. Medium, fixed: a `proposed` approach was handed over although the replace
+  closes its request, so its objection window could expire into `student_choice_stands` with no one reviewing it; it is now
+  abandoned at the replace. Medium, fixed in the text only: commits the old student never submitted are not on the mirror,
+  so the amendment tells the successor to start from `origin/<branch>`. Medium, not done: the old student's trials still in
+  flight wake only the old id (`run.student`), and a checkpoint owed when they settle falls to the successor, which the gate's
+  refusal then tells. Low, not done: a crash between the rewrites and the `agent.replaced` event gives a retry's notice
+  without the handed ids; a key finding the old student had not answered is owed by no one; the PR author and the console's
+  "written by" name the successor; the test calls `close_replaced` directly rather than through `control.replace`.
 - **Cost.** One notebook rewrite per open approach at a replace.
 - **Reverse if:** a successor should start every approach afresh (then take option (b) of the issue: let the baseline-refinement
   limit skip approaches of replaced students).

@@ -1458,7 +1458,8 @@ class FlowTools:
         when it answered (:meth:`close_request`). A
         student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
         what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
-        Its open approaches (not ``abandoned``, and not ended by a report the professor rejected or approved as closing, D-050) are handed to ``new``:
+        Its open approaches (not ``abandoned``, and not ended by a report the professor rejected or approved as closing, D-050) are handed to ``new``,
+        except a ``proposed`` one, which is abandoned (its request is closed here, so no one would review it):
         ``student`` is set to ``new`` and an amendment says so, so the successor can submit trials on them, amend them, checkpoint and report on
         them, and run a refinement's comparison round, and the one-baseline-refinement limit of :meth:`write_approach_note` still holds the slot
         for it (D-251). The branch, the rounds used and the trials already run stay with the approach; the old student's runs keep its name, so what
@@ -1476,12 +1477,15 @@ class FlowTools:
         closed = f"; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}" if ids else ""  # fmt: skip
         marks = read_decisions(self.sub.decisions.path)
         ended = {r.approach for r in list_records(self.sub.notebook, Report) if (m := current_mark(marks, r.id)) and approach_ended(r, m)}  # fmt: skip
-        handed = [a for a in list_records(self.sub.notebook, Approach) if a.student == old and a.status != "abandoned" and a.id not in ended]  # fmt: skip
-        for a in handed:
-            note = Amendment(at=utc_now(), text=f"{old} was replaced and {a.id} is now {new}'s: its branch {a.branch}, its trials and its rounds used stay with it", reason="the student was replaced")  # fmt: skip
+        open_ = [a for a in list_records(self.sub.notebook, Approach) if a.student == old and a.status != "abandoned" and a.id not in ended]  # fmt: skip
+        handed = [a for a in open_ if a.status != "proposed"]
+        for a in open_:  # a note still in its objection window is abandoned: its request was closed above, so no one would review it (D-251 review)
+            note = Amendment(at=utc_now(), text=f"{old} was replaced and {a.id} is now {new}'s: start from origin/{a.branch}, the branch as its last trial published it; its trials and its rounds used stay with it" if a in handed else f"{old} was replaced before {a.id} was agreed, so it is abandoned", reason="the student was replaced")  # fmt: skip
             self.rewrite(
                 a.model_copy(
                     update={"student": new, "amendments": [*a.amendments, note]}
+                    if a in handed
+                    else {"status": "abandoned", "amendments": [*a.amendments, note]}
                 )
             )
         took = (
