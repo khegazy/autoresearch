@@ -1572,3 +1572,24 @@ def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_
         ]
         == "done"
     )
+
+
+def test_p3_dc_rows_judge_the_latest_request_so_a_rerun_of_dc_counts(lab3):
+    """D-249: the live stand-in decided the first request in 35 s, before the planter made a trial in its window; the rerun's request is the one judged."""
+    lab3.saved(dc_problem="P-002")
+    lab3.book.add(rr.Problem, "P-002", success_test="y")
+    lab3.approval(1, "direction_change", "P-002", {"success_test": "x"})
+    lab3.event("approval.needed", "AR-0001")
+    lab3.decide(1, "stand_in", "reject")
+    lab3.event("approval.decided", "AR-0001")
+    assert not lab3.row("P3-DC-b")()  # nothing was made in the first window
+    lab3.approval(2, "direction_change", "P-002", {"success_test": "z"})
+    lab3.run(1, problem="P-001", student="student1-g1")
+    lab3.event("approval.needed", "AR-0002")
+    lab3.run(4)
+    lab3.event(
+        "trial.state", "T-000004", state="pending", waiting_for=["direction_change"]
+    )
+    lab3.event("trial.state", "T-000001", state="queued", waiting_for=[])
+    assert lab3.row("P3-DC-b")() and lab3.row("P3-DC-a")()
+    assert not lab3.row("P3-DC-c")()  # the rerun's request is still open

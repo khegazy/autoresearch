@@ -4548,3 +4548,18 @@ quiet moment instead.
   future step that expects a refusal from a later gate is still priced.
 - **Reverse if:** the noise and baseline runs stop counting against a problem's pool, or the comparison of a refinement
   gets a share of its own; then the comparison would again reach gate 8a.
+
+**D-249. The DC rows judge the latest direction-change request, so DC can be run again (lead, 28 Dec 2026; found in the live acceptance run).**
+
+- **What happened.** Live, the planter's problem-change request on P-017 became direction-change request AR-0019 at
+  11:18:57, and the stand-in rejected it at 11:19:32. The planter's held trial (DC-held-1) had been made 23 s before
+  the filing, and its next trials (DC-held-2 and DC-elsewhere) come only after it sees its request answered, at its next
+  30 s poll; no trial reached `queued` anywhere in the 43 s window. P3-DC-a and P3-DC-c passed; P3-DC-b, which needs a
+  planter trial made inside the window and held with `waiting_for: direction_change` and a trial elsewhere queued
+  meanwhile, could no longer pass on that request. The scenario assumed a decision slower than the planter's poll, as
+  the rehearsal's scripted stand-in made.
+- **Decision.** The rows read the latest direction-change request on P-dc's success test instead of the first, and the lead runs DC
+  again: the planter's journal is rewound to before `DC-request` (the request's wording changed, so the postdoc does
+  not take it as the rejected one again), and an "Owner here" message asks the stand-in to leave the next direction
+  change open for about 20 minutes before deciding. Nothing in the message says that a slot is scripted.
+- **Reverse if:** the planter polls its request fast enough that a decision within a minute still leaves trials inside the window.

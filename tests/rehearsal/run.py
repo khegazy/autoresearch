@@ -2035,8 +2035,8 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     def problem_record(ident: str | None) -> Problem | None:
         return next((p for p in list_records(ctx.notebook, Problem) if p.id == ident), None)
 
-    def change_request() -> tuple[ApprovalRequest, Any] | None:  # the direction_change request on P-dc's success test
-        return next(((r, d) for r, d in approvals(ctx) if r.subject.type == "direction_change" and r.subject.target == saved("dc_problem") and "success_test" in r.subject.change), None)  # fmt: skip
+    def change_request() -> tuple[ApprovalRequest, Any] | None:  # the latest direction_change request on P-dc's success test: a rerun of DC is judged on its own (D-249)
+        return next(((r, d) for r, d in reversed(approvals(ctx)) if r.subject.type == "direction_change" and r.subject.target == saved("dc_problem") and "success_test" in r.subject.change), None)  # fmt: skip
 
     def applied(request: ApprovalRequest) -> bool:
         return getattr(problem_record(saved("dc_problem")), "success_test", None) == request.subject.change["success_test"]
