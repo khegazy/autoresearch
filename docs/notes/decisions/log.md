@@ -4606,8 +4606,14 @@ quiet moment instead.
 - **DC-b and packed jobs (same day, chain test).** The review's rule above failed the chain run: a student's trial on
   another problem had been packed into one job with the planter's held trial, and a packed job waits as one
   (`Submission.promote`). A held trial on another problem now fails the row only when its approach has no link that
-  `Submission.touched` follows (`builds_on`, `refines` of a candidate, `ablates`) and its job holds no held trial of the
-  changed problem.
+  `Submission.touched` follows and its job holds no held trial that the change reaches. The row asks the lab's own
+  `Submission.touched` (through `accounting`, which now also copies the problems, idea cards, approaches and
+  candidates it reads), not a second copy of the rule.
+- **Review of these changes (same day, Opus).** High, fixed: the first form exempted any approach with any link, even a
+  link to unrelated work; hence `touched`. Medium, not done: P3-AL-a counts only alerts raised after the `main.moved`
+  that names `al_main`, so an alert raised on the bug while it was still an open pull request, or between two moves of
+  main inside one poll of the planter, would be missed; the planted bug reaches main by the owner's merge, which the lab
+  sees only at `main.moved`. Low, not done: `either` adds no default checks (harmless for `get_trial`, the only use).
 
 **D-250. A lab with GitHub settings fetches GitHub's `main` at every poll, not only when one of its pull requests merges (lead, 28 Dec 2026; found preparing AL in the live acceptance run).**
 

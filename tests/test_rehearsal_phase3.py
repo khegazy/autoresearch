@@ -553,13 +553,22 @@ def test_p3_dc_b_fails_when_the_hold_reached_a_trial_on_another_problem(lab3):
         lab3.row("P3-DC-b")()
 
 
-@pytest.mark.parametrize("job, passes", [("B-000004", True), ("B-000006", False)])
-def test_p3_dc_b_accepts_a_trial_on_another_problem_held_only_because_it_shares_a_job_with_a_held_trial(
-    lab3, job, passes
+@pytest.mark.parametrize(
+    "job, touched, passes",
+    [("B-000004", [], True), ("B-000006", [], False), ("B-000006", ["A-001"], True)],
+)
+def test_p3_dc_b_accepts_a_trial_on_another_problem_held_only_when_its_packed_job_or_the_lab_s_touched_rule_explains_it(
+    lab3, monkeypatch, job, touched, passes
 ):
     """Chain run (28 Dec 2026): a packed job waits as one (``Submission.promote``), so a trial on another problem packed with the planter's
-    held trial waits for the direction change too; one in a job of its own must not."""
+    held trial waits for the direction change too, and so does one whose approach the change touches (``Submission.touched``, read from the
+    lab itself, review of D-249); one in a job of its own that the change does not touch must not."""
     dc_window(lab3)
+    monkeypatch.setattr(
+        rr.Submission,
+        "touched",
+        lambda self, *items: [types.SimpleNamespace(id=a) for a in touched],
+    )
     lab3.run(6, problem="P-001", approach="A-001", student="student1-g1", batch=job)
     lab3.event(
         "trial.state", "T-000006", state="pending", waiting_for=["direction_change"]

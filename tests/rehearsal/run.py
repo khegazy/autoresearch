@@ -90,6 +90,7 @@ from autoresearch.records import (
     Audit,
     Candidate,
     Digest,
+    IdeaCard,
     Intent,
     Investigation,
     Meeting,
@@ -99,6 +100,7 @@ from autoresearch.records import (
     Report,
     Request,
     Review,
+    glob_records,
     list_records,
     read_decisions,
     read_state_json,
@@ -1974,7 +1976,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
 @contextlib.contextmanager
 def accounting(ctx: Ctx) -> Iterator[Submission]:
-    """The lab's own :class:`Submission`, loaded over a scratch copy of the instance's run records, results, event journal and decisions, so that ``spent`` and ``pool`` give the numbers the gates read (the in-flight reservation of a batch, the final charge after, the pool with its extensions).
+    """The lab's own :class:`Submission`, loaded over a scratch copy of the instance's run records, results, event journal and decisions (and the problems, idea cards, approaches and candidates that ``touched`` reads), so that ``spent`` and ``pool`` give the numbers the gates read (the in-flight reservation of a batch, the final charge after, the pool with its extensions).
 
     The copy keeps the live files closed for writing (a :class:`JsonlLog` repairs a torn tail); it is removed on leaving.
     """
@@ -1986,6 +1988,10 @@ def accounting(ctx: Ctx) -> Iterator[Submission]:
                 (state / "runs" / path.parent.name).mkdir(parents=True, exist_ok=True)
                 shutil.copy(path, state / "runs" / path.parent.name / name)
         notebook.mkdir(parents=True)
+        for base, target, paths in ((ctx.notebook, notebook, [p for kind in (Problem, IdeaCard, Approach) for p in glob_records(ctx.notebook, kind)]), (ctx.state, state, (ctx.state / "candidates").glob("*/C-*.json"))):  # fmt: skip # what ``touched`` reads
+            for path in paths:
+                (target / path.relative_to(base)).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, target / path.relative_to(base))
         for source, target in ((ctx.state / "events.jsonl", state / "events.jsonl"), (ctx.notebook / "decisions.jsonl", notebook / "decisions.jsonl")):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source, target) if source.exists() else None
@@ -2064,11 +2070,13 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         late = {t for t in planter_trials if filed < first.get(t, 0) < closed}  # made between the filing and the decision: a trial made after it waits for nothing
         held = {e["subject"] for e in inside if "direction_change" in e["data"].get("waiting_for", [])}
         agent_runs = {r["trial"]: r for r in runs(ctx, "agent")}
-        linked = {a.id for a in notebook_records(ctx, Approach) if a.builds_on or a.refines not in (None, "baseline") or a.ablates}
-        held_jobs = {agent_runs[t].get("batch") for t in held if t in agent_runs and problem_of.get(t) == saved("dc_problem")}
-        # the hold reached past the changed problem: legitimate only for an approach linked to work there (Submission.touched) or a trial packed
-        # into one job with a held trial of the changed problem (a packed job waits as one, Submission.promote) (D-249)
-        if any(problem_of.get(t) not in (None, saved("dc_problem")) and agent_runs.get(t, {}).get("approach") not in linked and agent_runs.get(t, {}).get("batch") not in held_jobs for t in held):  # fmt: skip
+        with accounting(ctx) as lab_sub:  # the lab's own rule of what a change to the problem touches (D-224)
+            touched = {a.id for a in lab_sub.touched(saved("dc_problem"))}
+        reached = {t for t in held if problem_of.get(t) == saved("dc_problem") or agent_runs.get(t, {}).get("approach") in touched}
+        held_jobs = {agent_runs[t]["batch"] for t in reached if t in agent_runs}
+        # the hold reached past what the change touches: a trial elsewhere may wait only when its approach is touched (it builds on, refines
+        # or ablates work on the problem) or it is packed into one job with a held trial that is (a packed job waits as one, Submission.promote) (D-249)
+        if any(problem_of.get(t) is not None and t not in reached and agent_runs.get(t, {}).get("batch") not in held_jobs for t in held):  # fmt: skip
             raise RowFailedError("P3-DC-b: a trial on another problem waited for the direction change")
         elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"]) not in (None, saved("dc_problem")) for e in inside)
         return bool(late) and late <= held and elsewhere
