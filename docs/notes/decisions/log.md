@@ -4449,3 +4449,12 @@ quiet moment instead.
   the visible runs; a site whose trials run much faster would need more variants.
 - **Reverse if:** gate 8a counts only final charges (then `charge_final` waits are not needed), or the owner wants AP
   on P-cap (then P-cap's pool must also hold AP's batch, and CAP needs proportionally more variants).
+
+**D-245. The planter's AL-held waits for the alert hold (lead, 28 Dec 2026; PR #136).**
+- **Why.** Site rehearsal try 8 passed CAP, AP and DC and stopped at AL-held, which read `alert` off the answer of its
+  `submit_trial`. The lab names `alert` only when no other hold applies, and a one-seed batch first waits
+  `packing.wait_minutes` (5 at the site, 0 in the chain test) for company, so the answer named `pack`.
+- **What.** `AL-held-submit` submits; `AL-held` polls `get_trial` until `waiting_for` has `alert` (30 minutes at most).
+  The driver still lands the fix only after `AL-held`, so the fix lands once the trial is held by the alert. `PRICED`
+  prices `AL-held-submit`. The private planter has the same split.
+- **Reverse if:** the lab lists every hold that applies, not only the first.

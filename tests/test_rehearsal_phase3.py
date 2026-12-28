@@ -788,6 +788,28 @@ def test_p3_al_c_needs_the_buggy_trial_held_by_the_alert_and_not_sent_before_it_
         lab3.row("P3-AL-c")()
 
 
+def test_al_held_waits_for_the_alert_hold_instead_of_reading_it_off_the_submit():
+    """Site rehearsal try 8 (28 Dec 2026): the lab names ``alert`` only when no other hold applies, and a one-seed batch first waits
+    ``packing.wait_minutes`` for company (``pack``, ``Submission.promote``), so the submit's own answer named ``pack``. The driver lands the fix
+    after ``AL-held``, which must therefore be the wait for the alert hold, not the submit."""
+    al = json.loads((Path(agent.__file__).parent / "p3_items.json").read_text())["AL"]
+    names = [s["name"] for s in al]
+    submit, held = (al[names.index(n)] for n in ("AL-held-submit", "AL-held"))
+    assert submit["tool"] == "submit_trial" and "waiting_for" not in json.dumps(
+        submit["expect"]
+    )
+    assert (
+        held["tool"] == "get_trial"
+        and held["each"] == "al_held_ids"
+        and "poll_s" in held
+    )
+    assert (
+        held["expect"] == {"waiting_for": {"has": "alert"}}
+        and names.index("AL-held") == names.index("AL-held-submit") + 1
+    )
+    assert rr.PRICED.fullmatch("AL-held-submit") and not rr.PRICED.fullmatch("AL-held")
+
+
 def test_p3_al_c_allows_the_job_after_the_alert_was_cleared(lab3):
     alert_lab(lab3)
     lab3.event("trial.state", "T-000009", state="pending", waiting_for=["alert"])

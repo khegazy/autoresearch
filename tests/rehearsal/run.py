@@ -1173,7 +1173,7 @@ def write_items(ctx: Ctx, scenario: dict) -> None:
 
 
 PRICED = re.compile(
-    r"(F3|F3b|T[123]|DC|CAP|AL|AP)-(submit|held|variant|compare)(-\d+)?"
+    r"(F3|F3b|T[123]|DC|CAP|AL|AP)-(submit|held-submit|variant|compare)(-\d+)?"
 )  # the planter's trials of the acceptance items (``check_approval_split``)
 HELD = (
     "F3-submit",
