@@ -278,6 +278,19 @@ class Mail(_Keys):
 
     sendmail: AbsPath
     owner: str
+    accepts: list[
+        str
+    ] = []  # the domains the site's mail system delivers to; empty: any (D-252)
+
+    @model_validator(mode="after")
+    def _deliverable(self) -> Mail:
+        """Refuse an ``owner`` the site's mail system would bounce: ``sendmail`` still exits 0 and the bounce comes later by mail, so no send can tell (D-252)."""
+        domain = self.owner.rpartition("@")[2].lower()
+        if self.accepts and not any(
+            domain == d or domain.endswith("." + d) for d in self.accepts
+        ):
+            raise ValueError(f"mail.owner is not an address at {' or '.join(self.accepts)} (mail.accepts): the site's mail system would bounce it")  # fmt: skip
+        return self
 
 
 class SiteYaml(_Keys):

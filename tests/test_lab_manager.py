@@ -392,7 +392,7 @@ def test_the_example_files_load_through_the_real_models(tmp_path):
     private, sites = pa / "private" / "my-lab", pa / "private" / "sites"
     fill = {
         "pa": pa, "sa": sa, "lab": "my-lab", "gpu-allocation": "acct", "job-python": sa / "python" / "bin" / "python3.12",
-        "your address": "me@example.org", "backup-folder": tmp_path / "backups" / "my-lab", "project-repo": tmp_path / "project",
+        "your address": "me@lbl.gov", "backup-folder": tmp_path / "backups" / "my-lab", "project-repo": tmp_path / "project",
         "evaluator-path": "pkg/score.py", "evaluator-commit": "a" * 40, "case-set": "cases-1", "template-name": "main",
         "package": "pkg", "trial-digest": "b" * 64, "hydra-key": "train.lr", "seconds-per-step": 0.05,
         "agent-digest": "c" * 64, "project-node-hours": 50, "measure-name": "error",
@@ -1683,3 +1683,22 @@ def test_start_makes_only_the_last_backup_folder_and_names_a_missing_parent(lab)
     with pytest.raises(SystemExit) as error:
         lab_manager.main(["start", str(lab.private)])
     assert "make the parent folder" in str(error.value.code)
+
+
+def test_a_mail_owner_outside_the_domains_the_site_delivers_to_is_refused_without_naming_it():
+    """D-252: Perlmutter's mail system bounced the ping-check's mail to a university address (28 Dec 2026) while ``sendmail`` exited 0."""
+    from autoresearch.lab_manager import Mail
+
+    accepts = ["nersc.gov", "lbl.gov"]
+    for owner in ("me@lbl.gov", "me@cs.lbl.gov", "Me@NERSC.GOV"):
+        assert (
+            Mail(sendmail="/usr/sbin/sendmail", owner=owner, accepts=accepts).owner
+            == owner
+        )
+    for owner in ("me@example.edu", "me@notlbl.gov", "me@lbl.gov.example.org"):
+        with pytest.raises(ValueError, match=r"mail\.accepts") as caught:
+            Mail(sendmail="/usr/sbin/sendmail", owner=owner, accepts=accepts)
+        assert owner not in str(caught.value)
+    assert (
+        Mail(sendmail="/usr/sbin/sendmail", owner="me@example.edu").accepts == []
+    )  # left out: any

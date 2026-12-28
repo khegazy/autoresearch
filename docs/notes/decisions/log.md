@@ -4637,3 +4637,12 @@ quiet moment instead.
   when GitHub's `main` moves next.
 - **Cost.** One `git fetch` of `main` every `github.poll_minutes` (5 by default).
 - **Reverse if:** the lab gets a push notification from GitHub (a webhook) instead of polling.
+
+**D-252. The site file names the domains its mail system delivers to, and the lab refuses an owner address outside them (lead, 28 Dec 2026; found by the owner in the live Phase 3 ping check).**
+- **Why.** The ping check's email to the owner's university address was bounced by Perlmutter's mail system, which delivers only to
+  `nersc.gov` and `lbl.gov` addresses. `sendmail` had exited 0, so the lab and `ping-check` reported the send as good, and the bounce
+  came back later by mail. No send can detect this.
+- **What is changed.** `mail.accepts` (a list of domains, default empty, meaning any) in the site file. `lab_manager.Mail` refuses an
+  `owner` whose domain is not one of them or a subdomain of one, without naming the address. `serve` and `ping-check` load the site
+  file, so both refuse it before any agent starts. The example site file and the setup page give Perlmutter's two domains.
+- **Reverse if:** a site's mail system relays to any address (then leave `accepts` out there).
