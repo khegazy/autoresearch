@@ -92,7 +92,7 @@ ACTIONS = {
     "relay",
     "idle",
 }
-KEYS = ACTIONS | {"name", "args", "text", "prepend", "under", "post", "match", "button", "form", "all", "expect", "save", "poll_s", "deadline_s", "soft", "each", "when", "delay_s", "owed"}  # fmt: skip
+KEYS = ACTIONS | {"name", "args", "text", "prepend", "under", "post", "match", "button", "form", "all", "expect", "save", "poll_s", "deadline_s", "soft", "each", "when", "delay_s", "owed", "either"}  # fmt: skip
 # What the variables of a scenario hold, as far as a step's arguments go (ids and values of the right kind).
 SCOPE = {
     "typed": "A line.", "problem": "P-001", "approach": "A-001", "report": "RP-001", "close_report": "RP-003", "commit": "e" * 40,

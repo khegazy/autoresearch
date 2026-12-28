@@ -4595,6 +4595,19 @@ quiet moment instead.
   states seen count now); the broadened `elsewhere` would pass a lab that held every student's trial, so DC-b now fails
   outright when a trial on another problem waited for the direction change. Low, done: a corrupt `aw_stops.json` is a
   named `StageError`. Low, not done: two `live-check`s at once could each rewrite the file (the lead runs one at a time).
+- **P3-AL-a and the planter's wait (same day, live AL run).** The postdoc raised its alert on the planted file at 13:20,
+  before the planter asked for one. P3-AL-a had required the alert to come after the planter's request, so it failed a lab
+  that found the bug by itself. It now requires an alert on the planted file raised after the commit that holds it reached
+  the lab (the `main.moved` that names `al_main`). The same early alert then held the planter's first trial at the bug,
+  which was made before the alert. `AL-wait` waited for that trial to end, so the planter could never reach its request,
+  and the lead lands the fix only after `AL-held`. `AL-wait` now also ends when the trial waits for the alert (the agent's
+  new step key `either`: a second `expect` that also ends a step). In the live run the lead stopped the planter, journalled
+  `AL-wait` as skipped, and resumed it; its later trial at the bug was held by the alert, and P3-AL-b and P3-AL-c passed.
+- **DC-b and packed jobs (same day, chain test).** The review's rule above failed the chain run: a student's trial on
+  another problem had been packed into one job with the planter's held trial, and a packed job waits as one
+  (`Submission.promote`). A held trial on another problem now fails the row only when its approach has no link that
+  `Submission.touched` follows (`builds_on`, `refines` of a candidate, `ablates`) and its job holds no held trial of the
+  changed problem.
 
 **D-250. A lab with GitHub settings fetches GitHub's `main` at every poll, not only when one of its pull requests merges (lead, 28 Dec 2026; found preparing AL in the live acceptance run).**
 

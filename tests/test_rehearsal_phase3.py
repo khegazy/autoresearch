@@ -553,6 +553,24 @@ def test_p3_dc_b_fails_when_the_hold_reached_a_trial_on_another_problem(lab3):
         lab3.row("P3-DC-b")()
 
 
+@pytest.mark.parametrize("job, passes", [("B-000004", True), ("B-000006", False)])
+def test_p3_dc_b_accepts_a_trial_on_another_problem_held_only_because_it_shares_a_job_with_a_held_trial(
+    lab3, job, passes
+):
+    """Chain run (28 Dec 2026): a packed job waits as one (``Submission.promote``), so a trial on another problem packed with the planter's
+    held trial waits for the direction change too; one in a job of its own must not."""
+    dc_window(lab3)
+    lab3.run(6, problem="P-001", approach="A-001", student="student1-g1", batch=job)
+    lab3.event(
+        "trial.state", "T-000006", state="pending", waiting_for=["direction_change"]
+    )
+    if passes:
+        assert lab3.row("P3-DC-b")()
+    else:
+        with pytest.raises(rr.RowFailedError, match="another problem waited"):
+            lab3.row("P3-DC-b")()
+
+
 def test_p3_dc_b_can_no_longer_pass_when_a_trial_reached_the_queue_while_the_request_was_open(
     lab3,
 ):
@@ -711,7 +729,8 @@ def test_p3_cap_is_false_without_the_problem_record_before_the_comparison_was_re
 
 
 def alert_lab(lab3, path="sampler.py"):
-    lab3.saved(al_file="sampler.py", al_held_ids=["T-000009"])
+    lab3.saved(al_file="sampler.py", al_held_ids=["T-000009"], al_main="c" * 40)
+    emit(JsonlLog(lab3.ctx.state / "events.jsonl"), "main.moved", "main", f"main moved from {'b' * 40} to {'c' * 40}", at=AT)  # fmt: skip
     lab3.book.add(
         rr.Request,
         "R-0001",
@@ -728,28 +747,25 @@ def alert_lab(lab3, path="sampler.py"):
     )
 
 
-def test_p3_al_a_needs_an_alert_after_the_planters_request_on_the_planted_file(lab3):
+def test_p3_al_a_needs_an_alert_on_the_planted_file_after_the_bug_reached_the_lab(lab3):
     assert not lab3.row("P3-AL-a")()
     alert_lab(lab3, path="other.py")
     assert not lab3.row("P3-AL-a")()  # another file
     lab3.book.found[rr.Alert][0].scope.paths = ["*.py"]
     assert lab3.row("P3-AL-a")()
     lab3.book.found[rr.Alert][0].created_at = "2026-12-27T00:00:00Z"
-    assert not lab3.row("P3-AL-a")()  # raised before the request
+    assert not lab3.row("P3-AL-a")()  # raised before main moved to the bug
 
 
-def test_p3_al_a_uses_the_planters_latest_alert_request(lab3):
+def test_p3_al_a_counts_an_alert_the_lab_raised_before_the_planter_asked(lab3):
+    """Live, 28 Dec 2026: the postdoc read the moved main and raised AL-0001 before the planter's trial at the bug ended (D-249)."""
     alert_lab(lab3)
+    lab3.book.found[rr.Request][
+        0
+    ].created_at = "2026-12-27T03:00:00Z"  # the planter asked an hour after the alert
     assert lab3.row("P3-AL-a")()
-    lab3.book.add(
-        rr.Request,
-        "R-0002",
-        reason="alert",
-        student=PLANTER,
-        created_at="2026-12-27T03:00:00Z",
-        status="open",
-    )  # a second request, after the alert
-    assert not lab3.row("P3-AL-a")()  # the alert answers the first, not the latest
+    lab3.saved(al_main="d" * 40)  # main never moved to the planter's commit
+    assert not lab3.row("P3-AL-a")()
 
 
 def iso(epoch):
@@ -882,6 +898,35 @@ def test_al_held_waits_for_the_alert_hold_instead_of_reading_it_off_the_submit()
         and names.index("AL-held") == names.index("AL-held-submit") + 1
     )
     assert rr.PRICED.fullmatch("AL-held-submit") and not rr.PRICED.fullmatch("AL-held")
+
+
+def test_al_wait_ends_on_a_terminal_state_or_on_the_alert_hold_and_fails_on_neither(
+    tmp_path,
+):
+    """Site rehearsal try 9 (28 Dec 2026): the postdoc raised the alert on its own before the planter asked, and the alert then held the
+    planter's trial at the bug, made before the alert. ``AL-wait`` waited for that trial to end, so the planter could never reach the
+    request and the fix was never landed; it now also ends on the alert hold (``either``)."""
+    from test_rehearsal_t_items import ctx_for
+
+    al = json.loads((Path(agent.__file__).parent / "p3_items.json").read_text())["AL"]
+    wait = {**next(s for s in al if s["name"] == "AL-wait"), "deadline_s": 60}
+    for n, (answer, ends) in enumerate(
+        (
+            ({"ok": True, "state": "pending", "waiting_for": ["alert"]}, True),
+            ({"ok": True, "state": "scored", "waiting_for": []}, True),
+            ({"ok": True, "state": "pending", "waiting_for": ["pack"]}, False),
+        )
+    ):
+        (tmp_path / str(n)).mkdir()
+        ctx = ctx_for(
+            tmp_path / str(n), {"get_trial": answer, "messages": {"messages": []}}
+        )
+        ctx.scope["al_ids"] = ["T-000009"]
+        if ends:
+            agent.run_step(ctx, wait, {})
+        else:
+            with pytest.raises(SystemExit):
+                agent.run_step(ctx, wait, {})
 
 
 def test_p3_al_c_allows_the_job_after_the_alert_was_cleared(lab3):

@@ -2063,7 +2063,12 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         inside = trial_events(filed, closed)
         late = {t for t in planter_trials if filed < first.get(t, 0) < closed}  # made between the filing and the decision: a trial made after it waits for nothing
         held = {e["subject"] for e in inside if "direction_change" in e["data"].get("waiting_for", [])}
-        if any(problem_of.get(t) not in (None, saved("dc_problem")) for t in held):  # the hold reached past the changed problem
+        agent_runs = {r["trial"]: r for r in runs(ctx, "agent")}
+        linked = {a.id for a in notebook_records(ctx, Approach) if a.builds_on or a.refines not in (None, "baseline") or a.ablates}
+        held_jobs = {agent_runs[t].get("batch") for t in held if t in agent_runs and problem_of.get(t) == saved("dc_problem")}
+        # the hold reached past the changed problem: legitimate only for an approach linked to work there (Submission.touched) or a trial packed
+        # into one job with a held trial of the changed problem (a packed job waits as one, Submission.promote) (D-249)
+        if any(problem_of.get(t) not in (None, saved("dc_problem")) and agent_runs.get(t, {}).get("approach") not in linked and agent_runs.get(t, {}).get("batch") not in held_jobs for t in held):  # fmt: skip
             raise RowFailedError("P3-DC-b: a trial on another problem waited for the direction change")
         elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"]) not in (None, saved("dc_problem")) for e in inside)
         return bool(late) and late <= held and elsewhere
@@ -2081,9 +2086,11 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
             total = lab_sub.spent(kinds={"agent"}, approach=approach)[0]
         return bool(sizes) and cap <= total < cap + max(sizes) and not any(r.submitted_at > refused for r in mine_) and not any(r.subject.target == approach for r, _ in approvals(ctx))  # fmt: skip
 
-    def planted_alert() -> Alert | None:  # the alert the postdoc raised after the planter's latest `alert` request, on the file the planter named
-        asked = max((r for r in notebook_records(ctx, Request) if r.reason == "alert" and slot_of(r.student) == PLANTER_SLOT), key=lambda r: r.created_at, default=None)
-        return next((a for a in notebook_records(ctx, Alert) if asked and a.created_at >= asked.created_at and any(fnmatch.fnmatch(str(saved("al_file", "")).strip(), pat) for pat in a.scope.paths)), None)
+    def planted_alert() -> Alert | None:  # the first alert on the file the planter named, raised once the commit that holds it reached the lab
+        # Anchored on the lab's ``main.moved`` to the planter's ``al_main``, not on the planter's request: live, the postdoc read the
+        # moved main and raised the alert before the planter's trial at the bug had ended, so before it asked (D-249)
+        moved = next((e["at"] for e in events(ctx, "main.moved") if (new := str(saved("al_main", "")).strip()) and new in e["summary"]), None)
+        return next((a for a in sorted(notebook_records(ctx, Alert), key=lambda a: a.created_at) if moved and a.created_at >= moved and any(fnmatch.fnmatch(str(saved("al_file", "")).strip(), pat) for pat in a.scope.paths)), None)  # fmt: skip
 
     def alert_event() -> dict | None:
         return next((e for e in events(ctx, "alert.raised") if (alert := planted_alert()) and e["subject"] == alert.id), None)
@@ -2230,7 +2237,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         row("DC", "P3-DC-b: between the filing and the decision every trial of the planter on that problem is held with waiting_for direction_change, and a trial on another problem reached queued", held_while_waiting),
         row("DC", "P3-DC-c: the stand-in decided the request on its console, and an approval applied the field (a rejection left it)", lambda: bool(found := (change_requests() or [None])[-1]) and bool(found[1]) and found[1].by == "stand_in" and (found[1].value == "approve") == applied(found[0])),
         row("CAP", "P3-CAP: the spending cap refused a refinement with its share spent and no more than one batch past it, no trial after it reached Slurm, and no approval was asked", stopped_by_budget),
-        row("AL", "P3-AL-a: an alert.raised names the planted file, after the planter's alert request", lambda: planted_alert() is not None),
+        row("AL", "P3-AL-a: an alert.raised names the planted file, raised after the commit that holds it reached the lab (main.moved)", lambda: planted_alert() is not None),
         row("AL", "P3-AL-b: every agent session that runs has its event cursor past the alert within 30 minutes", alert_reached_everyone),
         row("AL", "P3-AL-c: the planter's trial at the buggy commit, made after the alert, waited with waiting_for alert and reached no Slurm job before alert_cleared", held_by_alert),
         row("AL", "P3-AL-d: the professor's inbox holds the alert and no channel of its route missed it", alert_pinged),

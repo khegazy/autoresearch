@@ -29,7 +29,7 @@ action      what it does; the answer is a dict that ``expect`` is checked agains
 Other keys: ``args``, ``form`` and the like may hold ``${var}`` (a saved variable; ``${a.b.0|int}`` walks into
 it, ``|int``, ``|stem`` and ``|strip`` convert); ``expect`` maps a path of the answer to a value, a list of allowed values,
 or ``{"has": x}``, ``{"lacks": x}`` (a text without ``x``), ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable to a path of the answer (a step that expects a refusal or is ``soft`` saves nothing for a path its answer lacks);
-``poll_s`` repeats the action until ``expect`` holds (``deadline_s``, ``soft`` ends quietly at the deadline);
+``either`` is a second ``expect`` that also ends the step (no default checks added); ``poll_s`` repeats the action until ``expect`` (or ``either``) holds (``deadline_s``, ``soft`` ends quietly at the deadline);
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
 variables match; ``delay_s`` waits first; ``owed`` (set by ``build_private_role_file``, D-177, and written into the Phase 3 scenarios' own pre-flight steps: the other open problems of a lab with three problems are not known in advance) fills a refused pre-flight answer.
 
@@ -673,6 +673,10 @@ def run_step(ctx: Context, step: dict, begun: dict[str, list[dict]]) -> None:
                 journal(ctx, step["name"], "begun")
             answer = act(ctx, one, (ConnectionRefusedError, FileNotFoundError) if refusal else ())  # fmt: skip
             problem = mismatch(answer, expect)
+            if (
+                problem and "either" in one and mismatch(answer, one["either"]) is None
+            ):  # the other way the wait may end (D-249)
+                problem = None
             if (
                 ok is False and refusal and answer.get("ok") is not False
             ):  # accepted: the lab changed, which is what the step checks for
