@@ -8,7 +8,8 @@ import stat
 import threading
 
 import pytest
-from autoresearch.durable import JsonlLog, tail_jsonl
+from autoresearch.durable import JsonlLog, read_settled, tail_jsonl
+from autoresearch.trial import write_durable
 
 
 def test_records_are_one_fsynced_line_each_with_a_rising_seq(tmp_path, monkeypatch):
@@ -176,3 +177,63 @@ def test_tail_jsonl_refuses_a_fifo_or_a_link_and_never_blocks(tmp_path, kind):
         path.symlink_to(tmp_path / "real.jsonl")
     with pytest.raises(OSError):
         tail_jsonl(path, 1024)
+
+
+def test_read_settled_keeps_a_file_that_has_settled_and_never_serves_a_stale_one(
+    tmp_path,
+):
+    path, cache, reads = tmp_path / "f.json", {}, []
+
+    def read():
+        reads.append(1)
+        return json.loads(path.read_text())
+
+    def age():  # the file's time stamps are well past SETTLE_S
+        os.utime(path, ns=(10**18, 10**18))
+
+    write_durable(path, '{"v": 1}')
+    assert (
+        read_settled(cache, "k", path, read) == {"v": 1} and not cache
+    )  # changed just now: not kept
+    age()
+    assert (
+        read_settled(cache, "k", path, read) == {"v": 1} and len(reads) == 2 and cache
+    )  # kept now
+    got = read_settled(cache, "k", path, read)
+    got["v"] = 99  # a caller may change what it got
+    assert (
+        read_settled(cache, "k", path, read) == {"v": 1} and len(reads) == 2
+    )  # no read: one stat
+    write_durable(path, '{"v": 2}')  # a rename: another inode, a new time
+    assert read_settled(cache, "k", path, read) == {"v": 2} and len(reads) == 3
+    age()
+    write_durable(
+        path, '{"v": 3}'
+    )  # the same size as the kept one, a new time: still seen
+    assert read_settled(cache, "k", path, read) == {"v": 3}
+    with pytest.raises(FileNotFoundError):
+        read_settled(cache, "gone", tmp_path / "gone", read)
+
+
+def test_read_settled_sees_a_file_made_in_a_settled_folder(tmp_path):
+    cache = {}
+    names = lambda: sorted(p.name for p in tmp_path.iterdir())  # noqa: E731
+    os.utime(tmp_path, ns=(10**18, 10**18))
+    assert read_settled(cache, "d", tmp_path, names) == [] and cache
+    write_durable(tmp_path / "a.json", "{}")  # the folder's time moves with the rename
+    assert read_settled(cache, "d", tmp_path, names) == ["a.json"]
+
+
+def test_read_settled_sees_a_new_modified_time_alone(tmp_path):
+    """The same inode and the same size: only the modified time tells (an edit in place that touches the file)."""
+    path, cache = tmp_path / "f.txt", {}
+    path.write_text("aaaa")
+    os.utime(path, ns=(10**18, 10**18))
+    assert read_settled(cache, "k", path, path.read_text) == "aaaa" and cache
+    inode = path.stat().st_ino
+    path.write_text("bbbb")  # in place: the same inode and size
+    os.utime(path, ns=(10**18 + 10**9, 10**18 + 10**9))
+    assert (
+        path.stat().st_ino == inode
+        and read_settled(cache, "k", path, path.read_text) == "bbbb"
+    )

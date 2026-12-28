@@ -142,6 +142,7 @@ from autoresearch.records import (
     list_records,
     notebook_commit,
     read_decisions,
+    read_once,
     read_state_json,
     record_sha256,
     reports_awaiting_professor,
@@ -849,9 +850,16 @@ class Console:
             banner = await run(self.act, path, form, prepared)
         # The research pages in three steps (plan Sec. 3.7): what to read, found under the lab's lock (which also
         # refuses an unknown id); the trials' files, the thread and the journal, read outside it; the page, composed under it.
-        wanted = await run_locked(self.lock, self.wanted, page, ident) if method == "GET" and (ident or page in ("/timeline", "/needs")) else {}  # fmt: skip
+        wanted = await run_locked(self.lock, self.wanted, page, ident) if (ident is None and page in ("/", "/experiments")) or (method == "GET" and (ident or page in ("/timeline", "/needs"))) else {}  # fmt: skip  # the dashboard and the experiments list also come after a form (ACTION_PAGE)
         reads = await asyncio.to_thread(self.read, wanted) if wanted else {}
-        body = await run_locked(self.lock, self.render, page, ident, csrf, query, reads)
+
+        def build() -> str:
+            with read_once(
+                reads.get("scores")
+            ):  # the page is one moment of the notebook and of the score records
+                return self.render(page, ident, csrf, query, reads)
+
+        body = await run_locked(self.lock, build)
         nav = "".join(f'<a href="{p}">{NAMES[p]}</a>' for p in PAGES if self.offers(p))
         logout = "" if page == "/hidden" else f'<form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button>Log out</button></form>'  # fmt: skip  # the hidden-detail page holds no form
         notice = f'<p class="ok">{self.t(banner)}</p>' if banner else ""
@@ -916,7 +924,7 @@ class Console:
             f'<p class="err">{t(note)}</p>' for note in reads.get("notes", [])
         ]
         if page == "/":
-            out.append(self.dashboard(form, rec, decisions))
+            out.append(self.dashboard(form, rec, decisions, reads))
         elif page == "/experiments":
             out.append(self.experiment(ident, rec, decisions, reads) if ident else self.experiments(query, rec))  # fmt: skip
             if ident and ident.startswith("A-") and sub.lab.lab.phase >= 3 and (a := sub.find(Approach, ident)[0]).refines and a.status in ("agreed", "student_choice_stands"):  # fmt: skip
@@ -1090,9 +1098,11 @@ class Console:
         Every unknown id, a hidden run's included, gets the same ``no such page`` as a malformed one, so the two
         cannot be told apart (as ``get_trial`` answers). The result has ``files`` (a list of ``{"trials", "names"}``,
         one :class:`autoresearch.rread.Child` each: one per configuration, so a child's output stays under
-        ``rread.OUTPUT_CAP``; console plan R6), ``threads`` (the_lab.api thread ids: the meeting's own, or those of the questions waiting for the professor, whose follow-ups ``/needs`` shows) and ``events`` (read the journal).
+        ``rread.OUTPUT_CAP``; console plan R6), ``threads`` (the_lab.api thread ids: the meeting's own, or those of the questions waiting for the professor, whose follow-ups ``/needs`` shows), ``events`` (read the journal), ``scores`` (the visible runs whose score records the dashboard and the experiments list read) and ``outputs`` (the dashboard's storage line).
         """
         sub, rec = self.sub, cache(partial(list_records, self.sub.notebook))
+        if page in ("/", "/experiments") and ident is None:
+            return {"scores": [x for x, r in sub.runs.items() if r.kind in VISIBLE_KINDS], "outputs": page == "/" and not self.standin}  # fmt: skip
         if page == "/timeline":
             return {"events": True}
         if page == "/needs":
@@ -1136,7 +1146,7 @@ class Console:
         Returns
         -------
         dict
-            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``threads`` ({thread id: the_lab.api's answer}, the ones that could be read), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first) and ``notes`` (what could not be read, for the page to say).
+            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``threads`` ({thread id: the_lab.api's answer}, the ones that could be read), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first), ``scores`` (``read_once``'s seed: ``{("score", trial): record}``), ``outputs_kept`` (bytes, when asked) and ``notes`` (what could not be read, for the page to say).
         """
         out: dict[str, Any] = {"trials": {}, "threads": {}, "events": [], "notes": []}
         if (
@@ -1161,6 +1171,17 @@ class Console:
                     )
                     out["notes"].append("The reader of the trials' files failed; see the lab manager's log.")  # fmt: skip
                 out["trials"] |= {line["trial"]: line for line in child.lines}
+        try:  # :meth:`render` finds the score records in ``scores`` (``read_once``'s seed), not on the file system
+            out["scores"] = {
+                ("score", x): self.sub.score_record(x) for x in wanted.get("scores", [])
+            }
+        except OSError as error:
+            out["notes"].append(f"The score records could not be read ({type(error).__name__}).")  # fmt: skip
+        try:
+            if wanted.get("outputs"):
+                out["outputs_kept"] = self.sub.outputs_kept()
+        except OSError as error:
+            out["notes"].append(f"The size of the kept outputs could not be read ({type(error).__name__}).")  # fmt: skip
         for number in wanted.get("threads", []):
             try:
                 reply = self.control.sessions.api.get(f"/api/v1/threads/{number}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
@@ -1435,7 +1456,11 @@ class Console:
         }  # fmt: skip
 
     def dashboard(
-        self, form: Callable[..., str], rec: Callable[[type], list], decisions: list
+        self,
+        form: Callable[..., str],
+        rec: Callable[[type], list],
+        decisions: list,
+        reads: dict[str, Any],
     ) -> str:
         """Return ``/``: the counts of "Needs you", key figures, the direction, the problems (with their score over time), the students, the queue, future ideas and recent discussions (plan Sec. 3.1, R7, R9, R10)."""
         sub, t, view, tools = self.sub, self.t, self.flow.view, self.flow.trials
@@ -1461,8 +1486,8 @@ class Console:
             "experiments begun since the current best": sum(best_at is None or a.created_at > best_at for a in approaches),
             "trials counted": states["counted"], "trials in flight": sum(states[s] for s in IN_FLIGHT), "open ideas": len(view.ideas()),
         }  # fmt: skip
-        if not self.standin:
-            figures["hidden outputs kept (MiB)"] = f"{sub.outputs_kept() / 2**20:.1f} of {sub.lab.evaluation.keep_hidden_outputs_gib * 1024:g}"  # fmt: skip
+        if "outputs_kept" in reads:  # read outside the lock (the owner's console only)
+            figures["hidden outputs kept (MiB)"] = f"{reads['outputs_kept'] / 2**20:.1f} of {sub.lab.evaluation.keep_hidden_outputs_gib * 1024:g}"  # fmt: skip
         out.append("<h2>Key figures</h2><table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in figures.items()) + "</table>")  # fmt: skip
         out.append("<h2>Direction</h2>")
         directions = sorted(rec(Direction), key=lambda d: (d.created_at, d.id))

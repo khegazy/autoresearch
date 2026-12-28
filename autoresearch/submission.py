@@ -48,7 +48,9 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -78,7 +80,7 @@ from autoresearch import rread, scoring
 from autoresearch.agent import AbsPath, check_private
 from autoresearch.backup import _zone
 from autoresearch.control import queue_held
-from autoresearch.durable import JsonlLog, read_jsonl
+from autoresearch.durable import JsonlLog, read_jsonl, read_settled
 from autoresearch.git_fetch import FetchRefused, check_tree, lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
@@ -115,6 +117,7 @@ from autoresearch.records import (
     ident,
     list_records,
     next_state_id,
+    once,
     read_decisions,
     read_record,
     read_state_json,
@@ -1079,6 +1082,12 @@ class Submission:
         self.unreadable: set[Path] = (
             set()
         )  # score records that :meth:`score_record` skipped and told the owner of (in memory: told again after a restart)
+        self.unreadable_lock = (
+            threading.Lock()
+        )  # :meth:`score_record` is called from the console's reading thread as well
+        self.score_cache: dict[
+            str, Any
+        ] = {}  # trial -> its chosen score record (:func:`autoresearch.durable.read_settled`): :meth:`score_record`
         self.rechecking: set[str] = (
             set()
         )  # scored planted runs whose one failure found no score record (D-185): checked again, once; rebuilt by :meth:`load`
@@ -1398,18 +1407,23 @@ class Submission:
             ``problem`` or ``site``: fields of the run record that must equal the value.
         """
         total = count = 0
+
+        def counted(trial: str) -> bool:
+            run = self.runs[trial]
+            return not (
+                (kinds and run.kind not in kinds)
+                or any(getattr(run, k) != v for k, v in where.items())
+                or (student is not None and (run.student != student or self.last[trial].get("failure") in LAB_FAULTS))
+            )  # fmt: skip
+
         for trials in self.batches().values():
-            for trial, milli_hours in self.charges(trials).items():
-                run = self.runs[trial]
-                if (kinds and run.kind not in kinds) or any(
-                    getattr(run, k) != v for k, v in where.items()
-                ):
-                    continue
-                if student is not None and (
-                    run.student != student
-                    or self.last[trial].get("failure") in LAB_FAULTS
-                ):
-                    continue
+            if not (
+                mine := [t for t in trials if counted(t)]
+            ):  # the charges of a batch that holds no run asked for are not worked out (a page asks for each problem in turn)
+                continue
+            charges = self.charges(trials)
+            for trial in mine:
+                run, milli_hours = self.runs[trial], charges[trial]
                 if agent_view and run.kind in RUN_PREFIX:
                     if run.retry_of:
                         continue
@@ -3705,11 +3719,26 @@ class Submission:
 
     def outputs_kept(self) -> int:
         """Return the bytes of the copies of hidden runs' outputs in ``state/outputs/`` (the console's storage line, and what ``keep_hidden_outputs_gib`` is measured against)."""
-        return sum(
-            f.stat().st_size
-            for f in (self.state_dir / "outputs").rglob("*")
-            if f.is_file() and not f.is_symlink()
-        )
+        total = 0
+
+        def gone(
+            error: OSError,
+        ) -> None:  # a folder removed since its parent was listed is skipped; any other fault is raised
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        for folder, _, names in os.walk(
+            self.state_dir / "outputs", onerror=gone
+        ):  # the console asks outside the lock
+            for name in names:
+                try:
+                    info = os.lstat(Path(folder) / name)
+                except (
+                    FileNotFoundError
+                ):  # a copy that was moved or removed since the listing
+                    continue
+                total += info.st_size if stat.S_ISREG(info.st_mode) else 0
+        return total
 
     def end_unit(self, key: str, child: rread.Child | None = None) -> None:
         """Finish a what-if unit (``<job>/<trial>``): if its child left no record (killed at its deadline, crashed), write a ``failed`` one so it is not run again; remove an ``HW-`` job's staged folder."""
@@ -3907,26 +3936,52 @@ class Submission:
         This is the one reading of an existing run's score. It is the latest record, and a ``failed`` record never replaces an ``ok``
         or ``invalid`` one (D-028). A file that does not parse or lacks ``status`` or ``scored_at`` is skipped, with a warning in the log that names it and, once for each file, a hidden ``lab.io`` event. :meth:`record_name` names only a record that is being written now: a run keeps the versions it was
         scored with, so a later version never hides its record.
+
+        The choice is kept in ``score_cache`` by :func:`~autoresearch.durable.read_settled` while the run's ``scores/`` folder is
+        unchanged (one ``stat`` for a call, where a read is a listing and a file read), and inside :func:`~autoresearch.records.read_once` once for a page. Every writer adds or replaces a file by
+        ``write_durable`` (a rename), which changes the folder, and the scorer is another process, so this is checked on every call.
         """
-        found = []
-        for path in sorted((self.state_dir / "runs" / trial / "scores").glob("*.json")):
+        folder = self.state_dir / "runs" / trial / "scores"
+
+        def choose() -> dict[str, Any] | None:
+            found = []
+            for path in sorted(folder.glob("*.json")):
+                try:
+                    record = json.loads(path.read_text())
+                    (
+                        record["status"],
+                        record["scored_at"],
+                    )  # the keys the choice below reads
+                except (
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                ):  # a truncated file, or one that is no score record
+                    logger.warning(
+                        "the score record %s cannot be read and is skipped", path
+                    )
+                    with (
+                        self.unreadable_lock
+                    ):  # the console reads score records in a thread of its own
+                        told = path in self.unreadable
+                        self.unreadable.add(path)
+                    if not told:  # told once, in the journal as well
+                        emit(self.events, "lab.io", trial, f"a score record of {trial} cannot be read and is skipped", data={"hidden": True, "file": path.name})  # fmt: skip
+                    continue
+                found.append(record)
+            return max(found, key=lambda r: (r["status"] != "failed", r["scored_at"]), default=None)  # fmt: skip
+
+        def read() -> dict[str, Any] | None:
             try:
-                record = json.loads(path.read_text())
-                record["status"], record["scored_at"]  # the keys the choice below reads
-            except (
-                ValueError,
-                KeyError,
-                TypeError,
-            ):  # a truncated file, or one that is no score record
-                logger.warning(
-                    "the score record %s cannot be read and is skipped", path
-                )
-                if path not in self.unreadable:  # told once, in the journal as well
-                    self.unreadable.add(path)
-                    emit(self.events, "lab.io", trial, f"a score record of {trial} cannot be read and is skipped", data={"hidden": True, "file": path.name})  # fmt: skip
-                continue
-            found.append(record)
-        return max(found, key=lambda r: (r["status"] != "failed", r["scored_at"]), default=None)  # fmt: skip
+                return read_settled(self.score_cache, trial, folder, choose)
+            except FileNotFoundError as error:
+                if (
+                    Path(error.filename or "") != folder
+                ):  # a file that went while it was read is an error
+                    raise
+                return None  # a run not scored yet has no folder (also one the scorer makes just after the stat)
+
+        return once(("score", trial), read)
 
     @property
     def case_dir(self) -> Path:

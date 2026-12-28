@@ -17,6 +17,7 @@ import socket
 import stat
 import subprocess
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -49,6 +50,7 @@ from autoresearch.records import (
 )
 from autoresearch.sessions import CHECKER_ROLES
 from autoresearch.show import CONSOLE_CSP
+from autoresearch.trial import write_durable
 
 from helpers import (
     PROXY_AGENTS,
@@ -58,7 +60,7 @@ from helpers import (
     serve_threads,
     submit,
 )
-from test_flow_tools import score
+from test_flow_tools import one_trial, score
 
 POSTDOC = PROXY_AGENTS["postdoc"]
 PASSWORD = "correct horse battery"  # noqa: S105
@@ -673,6 +675,63 @@ def test_the_leaderboard_shows_rounded_scores_and_rank_only(rig):
     page = rig.get("/leaderboard").text
     assert "C-P-001-01" in page and "accepted" in page and "under_evaluation" in page
     assert "0.1<" in page and "0.123456789" not in page and "H-0001" not in page
+
+
+def test_the_dashboard_reads_each_score_record_once_and_always_shows_the_newest(
+    rig, monkeypatch
+):
+    """The score records are read once for each run (outside the lab's lock, :meth:`Console.read`), kept while their folder is unchanged, and a new record shows on the next page."""
+    trials = [one_trial(rig.lab, scored=False) for _ in range(3)]
+    for trial, value in zip(trials, (0.25, 0.3, 0.4), strict=True):
+        score(rig.lab, trial, c1=value)
+        folder = rig.lab.sub.state_dir / "runs" / trial / "scores"
+        for path in (folder, *folder.iterdir()):
+            os.utime(
+                path, ns=(10**18, 10**18)
+            )  # long ago, as the live lab's records are
+    reads, real = [], Path.read_text
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda self, *a, **k: reads.append(self) or real(self, *a, **k),
+    )
+    scores_read = lambda: [p for p in reads if "scores" in p.parts]  # noqa: E731
+    assert "lowest 0.25" in rig.get("/").text
+    assert sorted(scores_read()) == sorted(rig.lab.sub.state_dir / "runs" / t / "scores" / "v1.json" for t in trials)  # once each, though the page asks twice for each run  # fmt: skip
+    reads.clear()
+    assert (
+        "lowest 0.25" in rig.get("/").text
+        and rig.get("/experiments").status_code == 200
+    )
+    assert not scores_read()  # kept: one stat for each run
+    folder = (
+        rig.lab.sub.state_dir / "runs" / trials[0] / "scores"
+    )  # the scorer's write: a rename of a new file into the folder
+    record = json.loads(real(folder / "v1.json"))
+    reads.clear()
+    write_durable(folder / "v2.json", json.dumps({**record, "evaluator_version": "v2", "cases": {"c1": {"rel_l2": 0.5}}, "scored_at": "2026-12-14T11:00:00Z"}))  # fmt: skip
+    page = rig.get("/").text
+    assert "lowest 0.3" in page and "lowest 0.25" not in page
+    assert scores_read() and all(p.parent == folder for p in scores_read())  # only the changed run's folder is read again (and again while it is too new to keep)  # fmt: skip
+
+
+def test_the_dashboard_after_a_form_keeps_the_outputs_figure_and_reads_each_kind_of_record_once(
+    rig, monkeypatch
+):
+    """``/`` is also the page after ``POST /direction``: it is read the same way (review of a8c26ac, M1); one page reads each kind of notebook record once."""
+    one_trial(rig.lab)
+    assert "hidden outputs kept (MiB)" in rig.get("/").text
+    globbed = []
+    real = console.list_records.__globals__["glob_records"]
+    monkeypatch.setitem(console.list_records.__globals__, "glob_records", lambda root, cls, ident_=None: globbed.append(cls) or real(root, cls, ident_))  # fmt: skip
+    got = rig.act("/direction", title="Solve Poisson fast", goal="the goal")
+    assert got.status_code == 200 and "hidden outputs kept (MiB)" in got.text
+    globbed.clear()
+    assert (
+        rig.get("/").status_code == 200
+        and globbed
+        and max(globbed.count(cls) for cls in set(globbed)) == 1
+    )
 
 
 # ------------------------------------------------------------------------------ R-SHOW
