@@ -765,6 +765,23 @@ def test_p3_al_b_dates_a_cursor_past_the_alert_by_the_first_check_that_sees_it(l
     assert set(seen["AL-0001"]) >= {"postdoc", PLANTER}
     first = seen["AL-0001"]["postdoc"]
     assert lab3.row("P3-AL-b")() and json.loads((lab3.ctx.root / "driver" / "al_cursor.json").read_text())["AL-0001"]["postdoc"] == first  # fmt: skip
+    (lab3.ctx.root / "driver" / "al_cursor.json").write_text("{")
+    with pytest.raises(rr.StageError, match="cannot date the cursors"):
+        lab3.row("P3-AL-b")()
+
+
+def test_p3_al_b_leaves_pending_an_agent_whose_cursor_is_first_seen_after_the_half_hour(
+    lab3,
+):
+    alert_lab(lab3)
+    rig, raised = lab3.rig, time.time() - 3600
+    lab3.monkeypatch.setattr(rr, "progress_times", lambda notebook, state: {})
+    seq = lab3.event("alert.raised", "AL-0001", at=iso(raised))
+    rig.agent_record("postdoc", last_event_seq=seq)
+    rig.agent_record(PLANTER, last_event_seq=seq)
+    assert not lab3.row(
+        "P3-AL-b"
+    )()  # read in time or not: unknown, so neither a pass nor a failure
 
 
 def test_p3_al_b_fails_for_a_session_with_no_nudge_and_no_act_after_the_alert_but_not_for_a_late_one(

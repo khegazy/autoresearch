@@ -2095,7 +2095,10 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         # in ``<root>/driver/al_cursor.json`` by alert, so it is evidence only when the row is checked within the half hour (the stage does so;
         # live, ``live-check``). A scripted agent parked after its steps takes its news by the hook and acts no more (site rehearsal try 9, 28 Dec 2026).
         file = ctx.root / "driver" / "al_cursor.json"
-        seen = json.loads(file.read_text()) if file.exists() else {}
+        try:
+            seen = json.loads(file.read_text()) if file.exists() else {}
+        except ValueError as error:  # not reset: that would date every cursor late
+            raise StageError(f"{file} is not JSON ({error}); P3-AL-b cannot date the cursors") from error
         cursors = seen.setdefault(event["subject"], {})
         for agent, record in agents(ctx).items():
             if record.get("last_event_seq", 0) >= event["seq"]:
@@ -2293,8 +2296,9 @@ def phase2(ctx: Ctx) -> None:
     if ctx.phase >= 3 and not ctx.live and "AL" in items:  # the lead's part of AL, rehearsal only (:func:`land_on_main`): the bug once the planter's AL approach is agreed, the fix once its trial at the bug is held
         expect(ctx, "the planter's AL approach is agreed", lambda: "AL-agreed" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
         land_on_main(ctx, fix=False)
-        expect(ctx, "the alert is raised and the planter's trial at the bug is held", lambda: events(ctx, "alert.raised") and "AL-held" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
+        expect(ctx, "the alert is raised", lambda: events(ctx, "alert.raised"), MAX_WAIT_MIN[ctx.phase])
         expect(ctx, "P3-AL-b, checked within the half hour", next(r for w, r in acceptance_rows(ctx, items) if w.startswith("P3-AL-b")), 30)  # its cursors are dated only by a check
+        expect(ctx, "the planter's trial at the bug is held", lambda: "AL-held" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
         land_on_main(ctx, fix=True)
     stop("memory headroom")  # read once, here
     for what, ready in acceptance_rows(ctx, items):
@@ -2486,7 +2490,7 @@ def live_check(ctx: Ctx) -> None:
     PASS, PENDING, or FAIL (it raised :class:`RowFailedError`: it can no longer pass in this run, e.g. a trial of the held F3 batch reached Slurm), and each check of :func:`faults` as PASS or FAIL. Only a row's description, a rule name, an exception's type or the first line of a lab
     text is printed (:func:`scrub`: a line that names a hidden run is replaced by a pointer), never a record. A step that crashes is PENDING (a row, the release)
     or FAIL (a check), by the exception's type. An error of :func:`hand_over` is a FAIL too, whatever its kind (D-197). Run it within 30 minutes of the alert of AL, since
-    P3-AL-b reads the times of the nudges and acts of the agents (:func:`phase3_rows`).
+    P3-AL-b reads the times of the nudges and acts of the agents, and dates the cursors it sees past the alert in ``<root>/driver/al_cursor.json`` (written at each check) (:func:`phase3_rows`).
 
     Raises
     ------
