@@ -1196,7 +1196,7 @@ def check_approval_split(
     A submit step named in ``done`` (the steps the current planter has done or skipped, by its own journal: a successor starts afresh and submits again, D-190; :func:`live_rebuild_role`) is not priced: it will not run again, and the owner may have moved the approval thresholds since (D-220: ``per_batch`` raised once F3 (a) passed).
 
     A step with ``comparison`` in its arguments (``CAP-compare``) runs two arms of its seeds, so its batch is priced at twice the trials, and its seeds must number exactly ``lab.acceptance.seeds``
-    (the lab refuses any other count). A step that expects the refusal ``budget_refinement`` (``CAP-compare``) is not bounded by ``per_trial`` or ``per_batch``: gate 8a refuses it before
+    (the lab refuses any other count). A step that expects a refusal (``CAP-compare``: ``budget_refinement``, or ``budget_problem`` when the pool cannot hold a comparison, D-248) is not bounded by ``per_trial`` or ``per_batch``: gate 7 or 8a refuses it before
     gate 9 (``Submission.submit_trial``), so no approval threshold ever sees it.
 
     Raises
@@ -1263,9 +1263,7 @@ def check_approval_split(
             raise StageError(
                 f"the {item} note asks for {trial_steps} steps, more than the template's {template.max_steps}"
             )
-        capped = (
-            step.get("expect", {}).get("code") == "budget_refinement"
-        )  # refused by gate 8a before gate 9 holds anything
+        capped = step.get("expect", {}).get("ok") is False and {*(c if isinstance(c := step["expect"].get("code"), list) else [c])} <= {"budget_refinement", "budget_problem"}  # fmt: skip  # refused by gate 7 or 8a before gate 9 holds anything
         if submit not in HELD and not capped and (single > approval.per_trial or batch > approval.per_batch):  # fmt: skip
             raise StageError(f"the {item} trial of {trial_steps} steps reserves {max(single, batch) / 1000:g} node-hours: it would wait for an approval (per_trial {approval.per_trial / 1000:g}, per_batch {approval.per_batch / 1000:g})")  # fmt: skip
         if submit in HELD:
@@ -2069,9 +2067,11 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"], saved("dc_problem")) != saved("dc_problem") for e in inside)
         return bool(late) and late <= held and elsewhere
 
-    def stopped_by_budget() -> bool:  # CAP: the refusal came with the share spent, no batch past it, and no approval on the way
-        approach, refused = saved("cap_approach"), next((e["at"] for e in journal(ctx, ctx.planter) if e["step"] == "CAP-compare" and e["state"] == "done"), None)
-        if not (approach and refused and (problem := problem_record(saved("cap_problem")))):
+    def stopped_by_budget() -> bool:  # CAP: the cap refused a variant (which accepts no other code), then the comparison was refused, with the share spent, no batch past it, and no approval on the way
+        steps = journal(ctx, ctx.planter)
+        approach, refused = saved("cap_approach"), next((e["at"] for e in steps if e["step"] == "CAP-compare" and e["state"] == "done"), None)
+        capped = any(e["step"].startswith("CAP-variant-") and e["state"] == "refused" for e in steps)  # the comparison may meet the pool first (gate 7, D-248)
+        if not (approach and refused and capped and (problem := problem_record(saved("cap_problem")))):
             return False
         with accounting(ctx) as lab_sub:  # gate 8a's own numbers (the plan's Sec. 6.2 bounds): the share of the pool, and what the approach's agent trials cost
             mine_ = [r for r in lab_sub.runs.values() if r.approach == approach and r.kind == "agent"]

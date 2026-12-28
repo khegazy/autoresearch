@@ -4525,3 +4525,26 @@ quiet moment instead.
   unreadable score file is sent once also when two threads meet it.
 - **Reverse the second step if:** a writer of notebook files is added that does not wait for the lab's lock (then a page could show a
   record that is a moment old: harmless, but `read_once` must not be opened around a block that writes).
+
+**D-248. CAP's comparison may be refused by the pool as well as by the spending cap (lead, 28 Dec 2026; found in the live acceptance run).**
+
+- **What happened.** On the live test lab the CAP item's approach (A-077 on P-018, pool 0.8 node-hours and 44 trials,
+  `refinement.budget_share` 0.2) spent 0.17 node-hours in three variant batches; the lab then refused variants 4 to 12
+  with `budget_refinement`, as planned. The comparison that follows (`acceptance.seeds` 10, two arms: 20 trials, 0.72
+  node-hours) was refused with `budget_problem` instead: gate 7 (the pool) comes before gate 8a (the cap), and the
+  pool had 0.402 node-hours and 18 trials left, since the lab's own noise and baseline runs on P-018 (real length live,
+  shortened in the rehearsal) had used 0.228 node-hours and 20 trials. The lab was right; the scenario's expectation was too narrow.
+- **No pool makes the cap refuse it live.** Gate 7 passes only with a pool of at least 0.398 + 0.72 = 1.12 node-hours,
+  and the cap still binds only while 0.2 × pool is at most 0.17, a pool of at most 0.85. A larger pool would let the
+  comparison run.
+- **Decision.** `CAP-compare` expects a refusal with either code (`"code": ["budget_refinement", "budget_problem"]`). The
+  cap's own refusal is shown by the variants (they accept only `budget_refinement`), and P3-CAP still requires the
+  approach's spend to lie between the cap and the cap plus one batch, no trial of it after the refusal, and no approval.
+  Live-prepare's pricing exempts every step that expects a refusal (`ok` false): gate 7 and gate 8a both refuse before
+  gate 9 holds a batch for an approval.
+- **Review (same day).** The row then no longer proved by itself that the cap refused anything (a cap reached by the last
+  variant, and the comparison refused by the pool, would pass), so P3-CAP also requires a `CAP-variant-<n>` step journaled
+  `refused`: a variant accepts no refusal code but `budget_refinement`. The pricing exemption names the two codes, so a
+  future step that expects a refusal from a later gate is still priced.
+- **Reverse if:** the noise and baseline runs stop counting against a problem's pool, or the comparison of a refinement
+  gets a share of its own; then the comparison would again reach gate 8a.

@@ -102,7 +102,7 @@ def test_cap_asks_until_the_lab_refuses_ap_waits_for_an_approval_and_no_item_com
     cap = {s["name"]: s for s in P3_ITEMS["CAP"]}
     variants = [s for n, s in cap.items() if n.startswith("CAP-variant-")]
     assert len(variants) >= 8 and all(s["expect"] == {"ok": [True, False], "code": [None, "budget_refinement"]} for s in variants)  # fmt: skip
-    assert cap["CAP-compare"]["expect"] == {"ok": False, "code": "budget_refinement"} and cap["CAP-compare"]["args"]["comparison"] is True  # fmt: skip
+    assert cap["CAP-compare"]["expect"] == {"ok": False, "code": ["budget_refinement", "budget_problem"]} and cap["CAP-compare"]["args"]["comparison"] is True  # fmt: skip
     ap = next(s for s in P3_ITEMS["AP"] if s["name"] == "AP-submit")
     assert (
         ap["expect"]["trials.0.waiting_for"] == {"has": "approval"}
@@ -329,7 +329,7 @@ def test_the_comparison_refused_by_the_cap_does_not_bound_per_batch_but_wants_ac
     )  # the least per_batch that lets a variant of two seeds through
     assert passes(
         fits, scenario
-    )  # the comparison (four trials, above it) is refused by gate 8a before gate 9: it does not bound per_batch
+    )  # the comparison (four trials, above it) is refused by gate 7 or 8a before gate 9: it does not bound per_batch
     with pytest.raises(
         rr.StageError,
         match=r"the CAP-compare step asks for 2 seeds, but a comparison takes exactly acceptance.seeds \(3\)",
@@ -559,6 +559,7 @@ class Cap:
         lab3.saved(cap_problem="P-003", cap_approach="A-003")
         lab3.book.add(rr.Problem, "P-003", pool=None)
         if refused:
+            lab3.rig.journal(PLANTER, "CAP-variant-9", state="refused", at=REFUSED)
             lab3.rig.journal(PLANTER, "CAP-compare", at=REFUSED)
 
     def add(self, at=AT):
@@ -656,7 +657,7 @@ def test_p3_cap_counts_a_pool_extension_and_is_false_after_a_trial_past_the_refu
     assert not row()
 
 
-def test_p3_cap_is_false_without_the_problem_record_and_before_the_comparison_was_refused(
+def test_p3_cap_is_false_without_the_problem_record_before_the_comparison_was_refused_or_without_a_variant_the_cap_refused(
     lab3,
 ):
     cap = Cap(lab3, refused=False)
@@ -666,6 +667,10 @@ def test_p3_cap_is_false_without_the_problem_record_and_before_the_comparison_wa
         "P3-CAP"
     )()  # the planter's journal does not show the refusal yet
     lab3.rig.journal(PLANTER, "CAP-compare", at=REFUSED)
+    assert not lab3.row(
+        "P3-CAP"
+    )()  # the comparison met the pool (D-248), and no variant was refused by the cap
+    lab3.rig.journal(PLANTER, "CAP-variant-9", state="refused", at=REFUSED)
     assert lab3.row("P3-CAP")()
     lab3.book.found[rr.Problem].clear()
     assert not lab3.row("P3-CAP")()  # no record of P-cap: nothing to size

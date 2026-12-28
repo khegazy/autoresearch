@@ -50,7 +50,7 @@
   {"name": "CAP-variant-12", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [24, 25], "approach": "${cap_approach}"}, "expect": {"ok": [true, false], "code": [null, "budget_refinement"]}, "save": {"cap_ids_12": "trials.*.id"}},
   {"name": "CAP-wait-12", "each": "cap_ids_12", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 20000, "expect": {"state": ["rejected", "cancelled", "failed", "invalid", "scored", "reviewed", "counted"], "charge_final": true}, "when": {"cap_ids_12": {"any": true}}},
   {"name": "CAP-checkpoint-12", "tool": "post_checkpoint", "args": {"approach": "${cap_approach}", "tried": ["A learning rate variant of the baseline."], "next_step": "Try the next variant.", "why": "The lab asks for a summary after each settled batch."}, "expect": {"checkpoint": {"has": "CP-"}}, "when": {"cap_ids_12": {"any": true}}},
-  {"name": "CAP-compare", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [1, 2], "approach": "${cap_approach}", "comparison": true}, "expect": {"ok": false, "code": "budget_refinement"}},
+  {"name": "CAP-compare", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [1, 2], "approach": "${cap_approach}", "comparison": true}, "expect": {"ok": false, "code": ["budget_refinement", "budget_problem"]}},
   {"name": "CAP-back", "git": ["switch", "idea/${approach|int}"]},
   {"name": "CAP-done"}
  ],
