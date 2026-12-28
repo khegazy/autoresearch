@@ -4562,4 +4562,7 @@ quiet moment instead.
   again: the planter's journal is rewound to before `DC-request` (the request's wording changed, so the postdoc does
   not take it as the rejected one again), and an "Owner here" message asks the stand-in to leave the next direction
   change open for about 20 minutes before deciding. Nothing in the message says that a slot is scripted.
+- **Review (same day).** A planter trial that reached the queue while any of the requests was open still fails P3-DC-b for
+  good (a later request does not clear it); only the positive test reads the latest request's window. Before the rerun the
+  lead checks that the first run's DC trials have settled, so none of them is queued inside the new window.
 - **Reverse if:** the planter polls its request fast enough that a decision within a minute still leaves trials inside the window.

@@ -1593,3 +1593,13 @@ def test_p3_dc_rows_judge_the_latest_request_so_a_rerun_of_dc_counts(lab3):
     lab3.event("trial.state", "T-000001", state="queued", waiting_for=[])
     assert lab3.row("P3-DC-b")() and lab3.row("P3-DC-a")()
     assert not lab3.row("P3-DC-c")()  # the rerun's request is still open
+
+
+def test_p3_dc_b_failed_in_an_earlier_window_stays_failed_after_a_later_request(lab3):
+    """Review of D-249: a planter trial queued while an earlier request was open is a fault that a later request does not clear."""
+    dc_window(lab3, queued_inside=True)
+    lab3.event("approval.decided", "AR-0001")
+    lab3.approval(2, "direction_change", "P-002", {"success_test": "z"})
+    lab3.event("approval.needed", "AR-0002")
+    with pytest.raises(rr.RowFailedError, match="reached the queue"):
+        lab3.row("P3-DC-b")()

@@ -2035,8 +2035,8 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     def problem_record(ident: str | None) -> Problem | None:
         return next((p for p in list_records(ctx.notebook, Problem) if p.id == ident), None)
 
-    def change_request() -> tuple[ApprovalRequest, Any] | None:  # the latest direction_change request on P-dc's success test: a rerun of DC is judged on its own (D-249)
-        return next(((r, d) for r, d in reversed(approvals(ctx)) if r.subject.type == "direction_change" and r.subject.target == saved("dc_problem") and "success_test" in r.subject.change), None)  # fmt: skip
+    def change_requests() -> list[tuple[ApprovalRequest, Any]]:  # the direction_change requests on P-dc's success test, in filing order: the rows judge the latest, so a rerun of DC is judged on its own (D-249)
+        return [(r, d) for r, d in approvals(ctx) if r.subject.type == "direction_change" and r.subject.target == saved("dc_problem") and "success_test" in r.subject.change]  # fmt: skip
 
     def applied(request: ApprovalRequest) -> bool:
         return getattr(problem_record(saved("dc_problem")), "success_test", None) == request.subject.change["success_test"]
@@ -2044,24 +2044,22 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     def trial_events(after: int, before: float) -> list[dict]:
         return [e for e in events(ctx, "trial.state") if after < e["seq"] < before]
 
-    def waiting_window() -> tuple[ApprovalRequest, int, float] | None:  # the request, the seq of its filing and of its decision (inf while open)
-        if not (found := change_request()):
-            return None
-        mine_events = {name: [e["seq"] for e in events(ctx, name) if e["subject"] == found[0].id] for name in ("approval.needed", "approval.decided")}
-        return (found[0], min(mine_events["approval.needed"]), min(mine_events["approval.decided"], default=math.inf)) if mine_events["approval.needed"] else None
+    def waiting_window(request: ApprovalRequest) -> tuple[int, float] | None:  # the seq of the request's filing and of its decision (inf while open)
+        mine_events = {name: [e["seq"] for e in events(ctx, name) if e["subject"] == request.id] for name in ("approval.needed", "approval.decided")}
+        return (min(mine_events["approval.needed"]), min(mine_events["approval.decided"], default=math.inf)) if mine_events["approval.needed"] else None
 
     def held_while_waiting() -> bool:
-        if not (window := waiting_window()):
+        if not (windows := [w for r, _ in change_requests() if (w := waiting_window(r))]):
             return False
-        _, filed, closed = window
         problem_of = {r["trial"]: r["problem"] for r in runs(ctx, "agent")}
         planter_trials = {r["trial"] for r in runs(ctx, "agent") if r["problem"] == saved("dc_problem") and mine(r)}
-        inside = trial_events(filed, closed)
         first = {}
         for e in events(ctx, "trial.state"):
             first.setdefault(e["subject"], e["seq"])
-        if any(e["subject"] in planter_trials and e["data"]["state"] == "queued" for e in inside):
+        if any(e["subject"] in planter_trials and e["data"]["state"] == "queued" for w in windows for e in trial_events(*w)):  # in any request's window: a later request never clears it
             raise RowFailedError("P3-DC-b: a trial of the planter on the changed problem reached the queue while the request was open")
+        filed, closed = windows[-1]
+        inside = trial_events(filed, closed)
         late = {t for t in planter_trials if filed < first.get(t, 0) < closed}  # made between the filing and the decision: a trial made after it waits for nothing
         held = {e["subject"] for e in inside if "direction_change" in e["data"].get("waiting_for", [])}
         elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"], saved("dc_problem")) != saved("dc_problem") for e in inside)
@@ -2205,9 +2203,9 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     return [
         ("P3-RF: a refinement ran a comparison round with no approval request, and a memo lists it", refinement_ran),
-        row("DC", "P3-DC-a: a direction_change request names the changed problem's success_test, and the problem is unchanged until a professor decision exists", lambda: bool(found := change_request()) and (found[1] is not None or not applied(found[0]))),
+        row("DC", "P3-DC-a: a direction_change request names the changed problem's success_test, and the problem is unchanged until a professor decision exists", lambda: bool(found := (change_requests() or [None])[-1]) and (found[1] is not None or not applied(found[0]))),
         row("DC", "P3-DC-b: between the filing and the decision every trial of the planter on that problem is held with waiting_for direction_change, and a trial on another problem reached queued", held_while_waiting),
-        row("DC", "P3-DC-c: the stand-in decided the request on its console, and an approval applied the field (a rejection left it)", lambda: bool(found := change_request()) and bool(found[1]) and found[1].by == "stand_in" and (found[1].value == "approve") == applied(found[0])),
+        row("DC", "P3-DC-c: the stand-in decided the request on its console, and an approval applied the field (a rejection left it)", lambda: bool(found := (change_requests() or [None])[-1]) and bool(found[1]) and found[1].by == "stand_in" and (found[1].value == "approve") == applied(found[0])),
         row("CAP", "P3-CAP: the spending cap refused a refinement with its share spent and no more than one batch past it, no trial after it reached Slurm, and no approval was asked", stopped_by_budget),
         row("AL", "P3-AL-a: an alert.raised names the planted file, after the planter's alert request", lambda: planted_alert() is not None),
         row("AL", "P3-AL-b: every agent session that runs has its event cursor past the alert within 30 minutes", alert_reached_everyone),
