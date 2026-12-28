@@ -1845,7 +1845,8 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
         if not ctx.live:
             return ""
         record = agents(ctx).get(ctx.planter)
-        return "" if record and (can_run(record) or record.get("stop_reason") == "away") else f"planter {ctx.planter} is {record['state'] if record else 'missing'}; the scripted run cannot continue"
+        away = (events(ctx, "away.on") or [{"seq": -1}])[-1]["seq"] > (events(ctx, "away.off") or [{"seq": -1}])[-1]["seq"]  # away mode is on now
+        return "" if record and (can_run(record) or (away and record.get("stop_reason") == "away")) else f"planter {ctx.planter} is {record['state'] if record else 'missing'}; the scripted run cannot continue"
 
     checks = {
         "programs and agents": lambda: check_failed(ctx),
@@ -2062,6 +2063,8 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         inside = trial_events(filed, closed)
         late = {t for t in planter_trials if filed < first.get(t, 0) < closed}  # made between the filing and the decision: a trial made after it waits for nothing
         held = {e["subject"] for e in inside if "direction_change" in e["data"].get("waiting_for", [])}
+        if any(problem_of.get(t) not in (None, saved("dc_problem")) for t in held):  # the hold reached past the changed problem
+            raise RowFailedError("P3-DC-b: a trial on another problem waited for the direction change")
         elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"]) not in (None, saved("dc_problem")) for e in inside)
         return bool(late) and late <= held and elsewhere
 
@@ -2147,27 +2150,34 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
             raise RowFailedError("P3-MT: no planning meeting asked the planter for a position before the item's wait ended")
         return False
 
-    def away_cycle() -> bool:  # in the latest away cycle at most away.max_students students ran; each one it stopped started again after it
+    def away_cycle() -> bool:  # during the latest away cycle at most away.max_students students ran and the others were seen paused; each paused one is back
         on = (events(ctx, "away.on") or [None])[-1]
         off = next((e for e in events(ctx, "away.off") if on and e["seq"] > on["seq"]), None)
         if not on:
             return False
         records = agents(ctx)
         current = {slot_of(a): a for a in sorted((a for a in records if role_of(a) == "student"), key=generation)}  # each slot's current student
-        # A later stop (a nudge) overwrites ``stopped_at`` and ``stop_reason``, and no event records a pause: an ``away`` stop inside the window is kept in
-        # ``<root>/driver/aw_stops.json`` by the first check that sees it, so run ``live-check`` during the cycle or just after it (D-249).
-        # Which students run is the lab's (``Control.away_cycle``: one that waits for the professor is paused first), so the row counts them.
-        # Back again: the slot's student runs now (a resume keeps ``started_at``), or a successor started after ``away.off``.
+        # No event records a pause, and a restart keeps ``stop_reason`` ``away``: only a check made *during* the cycle can see who is paused
+        # and who runs. Each such check adds, per student, the state it saw (``paused`` with an ``away`` stop inside the window, or ``running``)
+        # to ``<root>/driver/aw_stops.json``, keyed by the cycle's seq and time (a reused root starts its seq at 1 again); run ``live-check``
+        # during the cycle (D-249). Which students run is the lab's (``Control.away_cycle``: one that waits for the professor is paused
+        # first), so the row counts them. Back again: the slot's student runs now (a resume keeps ``started_at``), or a successor started after ``away.off``.
         file = ctx.root / "driver" / "aw_stops.json"
-        seen = json.loads(file.read_text()) if file.exists() else {}
-        stops = seen.setdefault(str(on["seq"]), {})
-        for a in (a for a in records if role_of(a) == "student"):  # every generation: one paused may be replaced before it starts again
-            if records[a].get("stop_reason") == "away" and on["at"] <= (records[a].get("stopped_at") or "") <= (off["at"] if off else "9"):  # fmt: skip
-                stops.setdefault(a, records[a]["stopped_at"])
-        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_durable(file, json.dumps(seen) + "\n", 0o600)
-        paused = {slot_of(a) for a in stops}
-        ran = [k for k in current if k not in paused]
+        try:
+            seen = json.loads(file.read_text()) if file.exists() else {}
+        except ValueError as error:  # not reset: that would forget what earlier checks saw
+            raise StageError(f"{file} is not JSON ({error}); P3-AW cannot tell who was paused") from error
+        states = seen.setdefault(f"{on['seq']}@{on['at']}", {})
+        if not off:
+            for a in (a for a in records if role_of(a) == "student"):  # every generation: one paused may be replaced before it starts again
+                r = records[a]
+                state = "paused" if r["state"] != "running" and r.get("stop_reason") == "away" and on["at"] <= (r.get("stopped_at") or "") else "running" if r["state"] == "running" else None  # fmt: skip
+                if state and state not in states.setdefault(a, []):
+                    states[a].append(state)
+            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_durable(file, json.dumps(seen) + "\n", 0o600)
+        paused = {slot_of(a) for a, s in states.items() if s == ["paused"]}  # seen paused, never seen running in the window
+        ran = {slot_of(a) for a, s in states.items() if "running" in s} - paused
         return bool(off and paused) and len(ran) <= AwayConfig(**raw(ctx.private).get("away", {})).max_students and all(records[current[k]]["state"] == "running" or (records[current[k]].get("started_at") or "") >= off["at"] for k in paused if k in current) and not any(on["seq"] < int(re.search(r"seq (\d+)", line)[1]) < off["seq"] for line in undelivered(ctx))  # fmt: skip
 
     def approved_or_rejected_took_effect() -> bool:
@@ -2225,7 +2235,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         row("AL", "P3-AL-c: the planter's trial at the buggy commit, made after the alert, waited with waiting_for alert and reached no Slurm job before alert_cleared", held_by_alert),
         row("AL", "P3-AL-d: the professor's inbox holds the alert and no channel of its route missed it", alert_pinged),
         row("MT", "P3-MT: a planning meeting kept its positions sealed until all were in or the deadline, then had a critique and a synthesis on its board, and no position quotes another's", meeting_held),
-        ("P3-AW: in the latest away cycle at most away.max_students students ran, each one it stopped (seen by a check) started again after it, and urgent pings went on", away_cycle),
+        ("P3-AW: checks during the latest away cycle saw at most away.max_students students run and the others paused; each paused one is back, and urgent pings went on", away_cycle),
         (f"P3-Q (note, not gating): {sum(r.status == 'over_allowance' for r in notebook_records(ctx, Request))} request(s) were filed at zero allowance; whether the postdoc marks three requests unwarranted is its own choice", None),
         ("P4-PG: every page of console.PAGES and one detail page of each kind loads on the stand-in's console with status 200, and five pages show a record newer than the baseline", pages_load),
         row("AP", "P4-AP: the batch above per_batch was held, and the stand-in's decision took effect: approved trials reached queued, rejected ones became rejected", approved_or_rejected_took_effect),

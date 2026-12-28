@@ -4577,19 +4577,24 @@ quiet moment instead.
   three skeptic reruns and a review test on P-016 did. They show the lab went on with other work while the change waited,
   which is what the clause is for, so `elsewhere` now reads every `T-` run (not hidden runs, and not an event with no
   run record) instead of only the students' (`kind: agent`).
-- **P3-AW reads the latest away cycle, keeps the `away` stops a check saw, and counts who ran.** Live, away mode paused
-  student2 and the planter at 12:06:37 and both started again after 12:09, but a routine nudge stopped student2 again at
-  12:23 and overwrote its `stopped_at` before the check, and no event records a pause, so the row could never pass. In the
-  repeat at 12:33 the lab paused student1 (it waited for the professor's mark on its report, which `Control.away_cycle`
-  pauses first) and the planter, and kept student2 running: right by the spec, but not "the oldest slots run", which the
-  row assumed. The row now judges the latest `away.on` and the `away.off` after it; saves each stop with `stop_reason`
-  `away` inside that window in `<root>/driver/aw_stops.json` (as P3-AL-b dates the cursors; any other stop, such as an end
-  of turn or a replacement, is no pause); passes when at most `away.max_students` of the slots' current students have no
-  such stop and each paused slot is back: its student runs now (a resume keeps `started_at`) or a successor started after
-  `away.off` (in the repeat both lower slots were replaced at their restart), with no urgent ping missed in between. The
-  repeat passed at 12:51. The lead runs
-  `live-check` during the cycle or just after it. The fault check `planter` accepts a planter paused for `away`, which
-  ends by itself.
+- **P3-AW is judged from checks made during the away cycle.** Live, away mode paused student2 and the planter at 12:06:37
+  and both came back after 12:09, but a nudge stopped student2 again at 12:23 and overwrote its `stopped_at` before the
+  check, and no event records a pause, so the first form of the row could never pass. In the repeat at 12:33 the lab
+  paused student1 (it waited for the professor's mark on its report, which `Control.away_cycle` pauses first) and the
+  planter, and kept student2 running: right by the spec, but not "the oldest slots run", which the row assumed; both
+  lower slots were then replaced at their restart. The row now judges the latest `away.on` and the `away.off` after it.
+  Each `live-check` made while the cycle runs adds, per student, the state it sees (`paused` with an `away` stop inside
+  the window, or `running`) to `<root>/driver/aw_stops.json`, keyed by the cycle's seq and time. The row passes when the
+  slots seen paused and never running are not empty, the slots seen running are at most `away.max_students`, each paused
+  slot is back (its student runs now, since a resume keeps `started_at`, or a successor started after `away.off`), and no
+  urgent ping inside the cycle was missed. The lead runs `live-check` during the cycle. The fault check `planter` accepts
+  a planter paused for `away` only while away mode is on.
+- **Review of these rows (same day, Opus).** High: a restart keeps `stop_reason` `away`, so the form that read the records
+  after the cycle passed a pause the lab undid at once; hence the checks during the cycle. Medium: a reused root starts its
+  seq at 1 again (the key holds the time too); a student not running at `away.on` was counted as one that ran (only
+  states seen count now); the broadened `elsewhere` would pass a lab that held every student's trial, so DC-b now fails
+  outright when a trial on another problem waited for the direction change. Low, done: a corrupt `aw_stops.json` is a
+  named `StageError`. Low, not done: two `live-check`s at once could each rewrite the file (the lead runs one at a time).
 
 **D-250. A lab with GitHub settings fetches GitHub's `main` at every poll, not only when one of its pull requests merges (lead, 28 Dec 2026; found preparing AL in the live acceptance run).**
 

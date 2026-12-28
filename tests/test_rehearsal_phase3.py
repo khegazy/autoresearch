@@ -543,6 +543,16 @@ def test_p3_dc_b_counts_any_visible_trial_on_another_problem_but_not_a_hidden_ru
     assert lab3.row("P3-DC-b")()
 
 
+def test_p3_dc_b_fails_when_the_hold_reached_a_trial_on_another_problem(lab3):
+    """Review of D-249: with ``elsewhere`` read from any visible trial, a lab that held the students' trials everywhere must still fail."""
+    dc_window(lab3, elsewhere=False)
+    lab3.event(
+        "trial.state", "T-000001", state="pending", waiting_for=["direction_change"]
+    )  # student1's trial on P-001
+    with pytest.raises(rr.RowFailedError, match="another problem waited"):
+        lab3.row("P3-DC-b")()
+
+
 def test_p3_dc_b_can_no_longer_pass_when_a_trial_reached_the_queue_while_the_request_was_open(
     lab3,
 ):
@@ -985,153 +995,134 @@ def test_p3_mt_is_pending_while_the_planter_waits_and_fails_once_its_item_ended_
     assert not row()
 
 
-def away_lab(
+def away_cycle(lab3, during, after=None, pings=()):
+    """An away cycle 01:00 to 02:00: ``during`` and ``after`` map each student to its resume record's fields as a check sees them
+    in the window and after ``away.off`` (only the check during the cycle records who is paused, D-249); return the row then."""
+    lab3.undelivered(list(pings))
+    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
+    for who, fields in during.items():
+        lab3.rig.agent_record(who, last_event_seq=0, **fields)
+    assert not lab3.row("P3-AW")()  # no off yet
+    lab3.event("approval.needed", "AR-0009")  # inside the cycle, for the ping clause
+    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
+    for who, fields in (after or {}).items():
+        lab3.rig.agent_record(who, last_event_seq=0, **fields)
+    return lab3.row("P3-AW")()
+
+
+PAUSED = {
+    "state": "paused",
+    "stop_reason": "away",
+    "stopped_at": "2026-12-27T01:00:05Z",
+}
+RUNNING = {"state": "running", "stop_reason": None, "stopped_at": None}
+BACK = {
+    "state": "running",
+    "stop_reason": "away",
+    "stopped_at": "2026-12-27T01:00:05Z",
+}  # a resume keeps the away stop
+
+
+def test_p3_aw_passes_when_a_check_saw_the_students_beyond_the_limit_paused_and_they_are_back(
     lab3,
-    stopped="2026-12-27T01:30:00Z",
-    started="2026-12-27T02:10:00Z",
-    on=True,
-    state="running",
 ):
-    rig = lab3.rig
-    rig.agent_record("student1-g1", stopped_at=None, last_event_seq=0)
-    rig.agent_record(
-        "student2-g1",
-        stopped_at=stopped,
-        started_at=started,
-        state=state,
-        stop_reason="away",
-        last_event_seq=0,
+    assert away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK, PLANTER: BACK},
     )
-    rig.agent_record(
-        PLANTER,
-        stopped_at=stopped,
-        started_at=started,
-        state=state,
-        stop_reason="away",
-        last_event_seq=0,
+
+
+def test_p3_aw_is_false_when_too_many_ran(lab3):
+    assert not away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": RUNNING, PLANTER: PAUSED},
+        {PLANTER: BACK},
     )
-    if on:
-        lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
-    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
 
 
-def test_p3_aw_needs_the_students_beyond_the_limit_stopped_between_the_events_and_running_again(
-    lab3,
-):
-    lab3.undelivered([])
-    away_lab(lab3)
-    assert lab3.row("P3-AW")()
+def test_p3_aw_is_false_for_a_pause_the_lab_undid_at_once(lab3):
+    """Review of D-249: a restart keeps ``stop_reason`` away, so only what a check saw during the cycle counts."""
+    assert not away_cycle(
+        lab3, {"student1-g1": RUNNING, "student2-g1": BACK, PLANTER: BACK}
+    )
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"stopped": "2026-12-27T00:30:00Z"},
-        {"started": "2026-12-27T01:10:00Z", "state": "paused"},
-    ],
-)
-def test_p3_aw_is_false_for_a_student_not_stopped_in_the_window_or_not_started_again_after_it(
-    lab3, change
-):
-    lab3.undelivered([])
-    away_lab(lab3, **change)
-    assert not lab3.row("P3-AW")()
+def test_p3_aw_is_false_when_a_paused_student_is_not_back(lab3):
+    assert not away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK},
+    )
 
 
-def test_p3_aw_is_false_without_the_off_event_and_when_an_urgent_ping_in_between_did_not_go_out(
-    lab3,
-):
-    lab3.undelivered([])
-    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
-    assert not lab3.row("P3-AW")()
-    lab3.event("approval.needed", "AR-0009")  # seq 2, inside the cycle
-    away_lab(lab3, on=False)
-    lab3.undelivered(["approval.needed (seq 2) not delivered on professor/inbox"])
-    assert not lab3.row("P3-AW")()
+def test_p3_aw_is_false_when_an_urgent_ping_inside_the_cycle_was_not_delivered(lab3):
+    during, after = (
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK, PLANTER: BACK},
+    )
+    assert not away_cycle(
+        lab3,
+        during,
+        after,
+        pings=["approval.needed (seq 2) not delivered on professor/inbox"],
+    )
 
 
-def test_p3_aw_keeps_a_stop_a_check_saw_after_a_nudge_overwrites_it_and_reads_the_latest_cycle(
-    lab3,
-):
-    """Live, 28 Dec 2026: a nudge at 12:23 overwrote student2's away stop of 12:06 before the check (D-249)."""
-    lab3.undelivered([])
-    rig = lab3.rig
-    rig.agent_record("student1-g1", stopped_at=None, last_event_seq=0)
-    for who in ("student2-g1", PLANTER):
-        rig.agent_record(
-            who,
-            stopped_at="2026-12-27T01:30:00Z",
-            state="paused",
-            stop_reason="away",
-            last_event_seq=0,
-        )
-    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
-    assert not lab3.row(
-        "P3-AW"
-    )()  # during the cycle: no off yet, but the stops are kept
-    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
-    for who in ("student2-g1", PLANTER):
-        rig.agent_record(
-            who,
-            stopped_at="2026-12-27T03:00:00Z",
-            started_at="2026-12-27T03:01:00Z",
-            stop_reason="nudge",
-            last_event_seq=0,
-        )  # a nudge since
-    assert lab3.row("P3-AW")()
-    lab3.event(
-        "away.on", "lab", at="2026-12-27T04:00:00Z"
-    )  # a new cycle is judged on its own
-    lab3.event("away.off", "lab", at="2026-12-27T04:10:00Z")
-    assert not lab3.row("P3-AW")()
+def test_p3_aw_counts_a_lower_slot_paused_for_the_professor(lab3):
+    """Live, 28 Dec 2026: student1 waited for the professor and was paused with the planter, so student2 ran (``Control.away_cycle``)."""
+    assert away_cycle(
+        lab3,
+        {"student1-g1": PAUSED, "student2-g1": RUNNING, PLANTER: PAUSED},
+        {"student1-g1": BACK, PLANTER: BACK},
+    )
 
 
-def test_p3_aw_counts_a_lower_slot_paused_for_the_professor_and_not_a_stop_that_was_no_pause(
-    lab3,
-):
-    """Live, 28 Dec 2026: student1 waited for the professor and was paused with the planter, so student2 ran (``Control.away_cycle``);
-    student2's end of turn inside the window is no pause and must not count as one."""
-    lab3.undelivered([])
-    rig = lab3.rig
-    rig.agent_record("student1-g1", stopped_at="2026-12-27T01:30:00Z", started_at="2026-12-27T02:10:00Z", stop_reason="away", last_event_seq=0)  # fmt: skip
-    rig.agent_record("student2-g1", stopped_at="2026-12-27T01:40:00Z", started_at="2026-12-27T01:41:00Z", stop_reason="nudge", last_event_seq=0)  # fmt: skip
-    rig.agent_record(PLANTER, stopped_at="2026-12-27T01:30:00Z", started_at="2026-12-27T02:10:00Z", stop_reason="away", last_event_seq=0)  # fmt: skip
-    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
-    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
-    assert lab3.row("P3-AW")()  # one student ran: student2
-    lab3.event(
-        "away.on", "lab", at="2026-12-27T04:00:00Z"
-    )  # a cycle that paused only the planter: two students ran
-    for who, reason in (
-        ("student1-g1", "nudge"),
-        ("student2-g1", "nudge"),
-        (PLANTER, "away"),
-    ):
-        rig.agent_record(who, stopped_at="2026-12-27T04:05:00Z", started_at="2026-12-27T04:20:00Z", stop_reason=reason, last_event_seq=0)  # fmt: skip
-    lab3.event("away.off", "lab", at="2026-12-27T04:10:00Z")
-    assert not lab3.row("P3-AW")()
+def test_p3_aw_ignores_a_student_that_was_not_running_at_away_on(lab3):
+    """Review of D-249: a student paused for usage neither ran nor counts as paused for away."""
+    usage = {
+        "state": "paused",
+        "stop_reason": "usage",
+        "stopped_at": "2026-12-27T00:50:00Z",
+    }
+    assert away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": usage, PLANTER: PAUSED},
+        {PLANTER: BACK},
+    )
 
 
 def test_p3_aw_follows_a_slot_whose_paused_student_was_replaced_before_it_started_again(
     lab3,
 ):
     """Live, 28 Dec 2026: student1 was paused for away, then replaced at its restart after away.off; its successor's start counts."""
-    lab3.undelivered([])
-    rig = lab3.rig
-    rig.agent_record("student1-g1", stopped_at="2026-12-27T01:30:00Z", state="paused", stop_reason="away", last_event_seq=0)  # fmt: skip
-    rig.agent_record("student2-g1", stopped_at=None, last_event_seq=0)
-    rig.agent_record(PLANTER, stopped_at="2026-12-27T01:30:00Z", started_at="2026-12-27T02:10:00Z", stop_reason="away", last_event_seq=0)  # fmt: skip
-    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
-    assert not lab3.row("P3-AW")()  # the check during the cycle keeps both stops
-    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
-    rig.agent_record("student1-g1", stopped_at="2026-12-27T02:05:00Z", state="replaced", stop_reason="replaced", last_event_seq=0)  # fmt: skip
-    rig.agent_record(
-        "student1-g2",
-        stopped_at=None,
-        started_at="2026-12-27T02:05:10Z",
-        last_event_seq=0,
+    after = {"student1-g1": {"state": "replaced", "stop_reason": "replaced", "stopped_at": "2026-12-27T02:05:00Z"}, "student1-g2": {**RUNNING, "started_at": "2026-12-27T02:05:10Z"}, PLANTER: BACK}  # fmt: skip
+    assert away_cycle(
+        lab3, {"student1-g1": PAUSED, "student2-g1": RUNNING, PLANTER: PAUSED}, after
     )
-    assert lab3.row("P3-AW")()
+
+
+def test_p3_aw_reads_the_latest_cycle_and_no_stale_record_of_a_reused_root(lab3):
+    assert away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK, PLANTER: BACK},
+    )
+    lab3.event(
+        "away.on", "lab", at="2026-12-27T04:00:00Z"
+    )  # a new cycle with no check during it
+    lab3.event("away.off", "lab", at="2026-12-27T04:10:00Z")
+    assert not lab3.row("P3-AW")()
+    stale = lab3.ctx.root / "driver" / "aw_stops.json"
+    stale.write_text(
+        json.dumps(
+            {"1@2026-01-01T00:00:00Z": {"student2-g1": ["paused"], PLANTER: ["paused"]}}
+        )
+    )
+    assert not lab3.row("P3-AW")()
+    stale.write_text("{")
+    with pytest.raises(rr.StageError, match="not JSON"):
+        lab3.row("P3-AW")()
 
 
 class Pages:
