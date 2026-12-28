@@ -2153,20 +2153,22 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         if not on:
             return False
         records = agents(ctx)
-        students = {slot_of(a): a for a in sorted((a for a in records if role_of(a) == "student"), key=generation)}.values()  # each slot's current student
+        current = {slot_of(a): a for a in sorted((a for a in records if role_of(a) == "student"), key=generation)}  # each slot's current student
         # A later stop (a nudge) overwrites ``stopped_at`` and ``stop_reason``, and no event records a pause: an ``away`` stop inside the window is kept in
         # ``<root>/driver/aw_stops.json`` by the first check that sees it, so run ``live-check`` during the cycle or just after it (D-249).
         # Which students run is the lab's (``Control.away_cycle``: one that waits for the professor is paused first), so the row counts them.
+        # Back again: the slot's student runs now (a resume keeps ``started_at``), or a successor started after ``away.off``.
         file = ctx.root / "driver" / "aw_stops.json"
         seen = json.loads(file.read_text()) if file.exists() else {}
         stops = seen.setdefault(str(on["seq"]), {})
-        for a in students:
+        for a in (a for a in records if role_of(a) == "student"):  # every generation: one paused may be replaced before it starts again
             if records[a].get("stop_reason") == "away" and on["at"] <= (records[a].get("stopped_at") or "") <= (off["at"] if off else "9"):  # fmt: skip
                 stops.setdefault(a, records[a]["stopped_at"])
         file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_durable(file, json.dumps(seen) + "\n", 0o600)
-        ran = [a for a in students if a not in stops]
-        return bool(off and stops) and len(ran) <= AwayConfig(**raw(ctx.private).get("away", {})).max_students and all((records[a].get("started_at") or "") >= off["at"] for a in stops if a in records) and not any(on["seq"] < int(re.search(r"seq (\d+)", line)[1]) < off["seq"] for line in undelivered(ctx))  # fmt: skip
+        paused = {slot_of(a) for a in stops}
+        ran = [k for k in current if k not in paused]
+        return bool(off and paused) and len(ran) <= AwayConfig(**raw(ctx.private).get("away", {})).max_students and all(records[current[k]]["state"] == "running" or (records[current[k]].get("started_at") or "") >= off["at"] for k in paused if k in current) and not any(on["seq"] < int(re.search(r"seq (\d+)", line)[1]) < off["seq"] for line in undelivered(ctx))  # fmt: skip
 
     def approved_or_rejected_took_effect() -> bool:
         found = next(((r, d) for r, d in approvals(ctx) if r.subject.type == "large_compute" and r.subject.target == saved("ap_approach")), None)

@@ -4585,6 +4585,8 @@ quiet moment instead.
   row assumed. The row now judges the latest `away.on` and the `away.off` after it; saves each stop with `stop_reason`
   `away` inside that window in `<root>/driver/aw_stops.json` (as P3-AL-b dates the cursors; any other stop, such as an end
   of turn or a replacement, is no pause); passes when at most `away.max_students` of the slots' current students have no
-  such stop and each stopped one started after `away.off`, with no urgent ping missed in between. The lead runs
+  such stop and each paused slot is back: its student runs now (a resume keeps `started_at`) or a successor started after
+  `away.off` (in the repeat both lower slots were replaced at their restart), with no urgent ping missed in between. The
+  repeat passed at 12:51. The lead runs
   `live-check` during the cycle or just after it. The fault check `planter` accepts a planter paused for `away`, which
   ends by itself.

@@ -986,7 +986,11 @@ def test_p3_mt_is_pending_while_the_planter_waits_and_fails_once_its_item_ended_
 
 
 def away_lab(
-    lab3, stopped="2026-12-27T01:30:00Z", started="2026-12-27T02:10:00Z", on=True
+    lab3,
+    stopped="2026-12-27T01:30:00Z",
+    started="2026-12-27T02:10:00Z",
+    on=True,
+    state="running",
 ):
     rig = lab3.rig
     rig.agent_record("student1-g1", stopped_at=None, last_event_seq=0)
@@ -994,6 +998,7 @@ def away_lab(
         "student2-g1",
         stopped_at=stopped,
         started_at=started,
+        state=state,
         stop_reason="away",
         last_event_seq=0,
     )
@@ -1001,6 +1006,7 @@ def away_lab(
         PLANTER,
         stopped_at=stopped,
         started_at=started,
+        state=state,
         stop_reason="away",
         last_event_seq=0,
     )
@@ -1018,7 +1024,11 @@ def test_p3_aw_needs_the_students_beyond_the_limit_stopped_between_the_events_an
 
 
 @pytest.mark.parametrize(
-    "change", [{"stopped": "2026-12-27T00:30:00Z"}, {"started": "2026-12-27T01:10:00Z"}]
+    "change",
+    [
+        {"stopped": "2026-12-27T00:30:00Z"},
+        {"started": "2026-12-27T01:10:00Z", "state": "paused"},
+    ],
 )
 def test_p3_aw_is_false_for_a_student_not_stopped_in_the_window_or_not_started_again_after_it(
     lab3, change
@@ -1100,6 +1110,28 @@ def test_p3_aw_counts_a_lower_slot_paused_for_the_professor_and_not_a_stop_that_
         rig.agent_record(who, stopped_at="2026-12-27T04:05:00Z", started_at="2026-12-27T04:20:00Z", stop_reason=reason, last_event_seq=0)  # fmt: skip
     lab3.event("away.off", "lab", at="2026-12-27T04:10:00Z")
     assert not lab3.row("P3-AW")()
+
+
+def test_p3_aw_follows_a_slot_whose_paused_student_was_replaced_before_it_started_again(
+    lab3,
+):
+    """Live, 28 Dec 2026: student1 was paused for away, then replaced at its restart after away.off; its successor's start counts."""
+    lab3.undelivered([])
+    rig = lab3.rig
+    rig.agent_record("student1-g1", stopped_at="2026-12-27T01:30:00Z", state="paused", stop_reason="away", last_event_seq=0)  # fmt: skip
+    rig.agent_record("student2-g1", stopped_at=None, last_event_seq=0)
+    rig.agent_record(PLANTER, stopped_at="2026-12-27T01:30:00Z", started_at="2026-12-27T02:10:00Z", stop_reason="away", last_event_seq=0)  # fmt: skip
+    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
+    assert not lab3.row("P3-AW")()  # the check during the cycle keeps both stops
+    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
+    rig.agent_record("student1-g1", stopped_at="2026-12-27T02:05:00Z", state="replaced", stop_reason="replaced", last_event_seq=0)  # fmt: skip
+    rig.agent_record(
+        "student1-g2",
+        stopped_at=None,
+        started_at="2026-12-27T02:05:10Z",
+        last_event_seq=0,
+    )
+    assert lab3.row("P3-AW")()
 
 
 class Pages:
