@@ -20,3 +20,8 @@ every agent and the notebook's problem ids, so the next failure names it.
 
 The chain's clock is fake (30 s a round), but the lab's own steps and the fake Slurm run in
 real time, so the order of events can differ on a slow runner. That is the suspected source.
+
+**28 Dec 2026.** It failed again (Python 3.13, commit b3d311d; 3.12 passed in the same run). The message then showed
+the driver's notebook holding no problem at all at the end of the run, although the students had worked on problems
+during it. The message is now written with `pytest.fail` (an assertion's message was cut short) and lists every
+agent's last steps, whether the driver reads the lab's own notebook, and the notebook's files.
