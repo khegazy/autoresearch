@@ -4549,6 +4549,72 @@ quiet moment instead.
 - **Reverse if:** the noise and baseline runs stop counting against a problem's pool, or the comparison of a refinement
   gets a share of its own; then the comparison would again reach gate 8a.
 
+**D-249. The DC rows judge the latest direction-change request, so DC can be run again (lead, 28 Dec 2026; found in the live acceptance run).**
+
+- **What happened.** Live, the planter's problem-change request on P-017 became direction-change request AR-0019 at
+  11:18:57, and the stand-in rejected it at 11:19:32. The planter's held trial (DC-held-1) had been made 23 s before
+  the filing, and its next trials (DC-held-2 and DC-elsewhere) come only after it sees its request answered, at its next
+  30 s poll; no trial reached `queued` anywhere in the 43 s window. P3-DC-a and P3-DC-c passed; P3-DC-b, which needs a
+  planter trial made inside the window and held with `waiting_for: direction_change` and a trial elsewhere queued
+  meanwhile, could no longer pass on that request. The scenario assumed a decision slower than the planter's poll, as
+  the rehearsal's scripted stand-in made.
+- **Decision.** The rows read the latest direction-change request on P-dc's success test instead of the first, and the lead runs DC
+  again: the planter's journal is rewound to before `DC-request` (the request's wording changed, so the postdoc does
+  not take it as the rejected one again), and an "Owner here" message asks the stand-in to leave the next direction
+  change open for about 20 minutes before deciding. Nothing in the message says that a slot is scripted.
+- **Review (same day).** A planter trial that reached the queue while any of the requests was open still fails P3-DC-b for
+  good (a later request does not clear it); only the positive test reads the latest request's window. Before the rerun the
+  lead checks that the first run's DC trials have settled, so none of them is queued inside the new window.
+- **Reverse if:** the planter polls its request fast enough that a decision within a minute still leaves trials inside the window.
+- **The rerun (12:00 to 12:26 UTC).** The lab itself declined to file the repeated request (the professor's answer to the
+  postdoc: bring new evidence first). The lead sent an owner message through the stand-in (Addendum 99): a change of a
+  success test is for the owner to decide, so file it. AR-0020 was filed at 12:05:18 and decided at 12:25:58; the planter's
+  trial made inside the window waited with `direction_change` and was approved only after the decision. Its restart first
+  needed one more rewind, to before `DC-checkpoint`: the first run's last trial had settled with no checkpoint after it,
+  so the lab refused the next trial (`gate_checkpoint`), as it should.
+- **"A trial on another problem reached queued" counts every visible trial.** In the window no student's trial reached
+  the queue (away mode paused student2 for three minutes of it, and the planter's own `DC-elsewhere` was refused), but
+  three skeptic reruns and a review test on P-016 did. They show the lab went on with other work while the change waited,
+  which is what the clause is for, so `elsewhere` now reads every `T-` run (not hidden runs, and not an event with no
+  run record) instead of only the students' (`kind: agent`).
+- **P3-AW is judged from checks made during the away cycle.** Live, away mode paused student2 and the planter at 12:06:37
+  and both came back after 12:09, but a nudge stopped student2 again at 12:23 and overwrote its `stopped_at` before the
+  check, and no event records a pause, so the first form of the row could never pass. In the repeat at 12:33 the lab
+  paused student1 (it waited for the professor's mark on its report, which `Control.away_cycle` pauses first) and the
+  planter, and kept student2 running: right by the spec, but not "the oldest slots run", which the row assumed; both
+  lower slots were then replaced at their restart. The row now judges the latest `away.on` and the `away.off` after it.
+  Each `live-check` made while the cycle runs adds, per student, the state it sees (`paused` with an `away` stop inside
+  the window, or `running`) to `<root>/driver/aw_stops.json`, keyed by the cycle's seq and time. The row passes when the
+  slots seen paused and never running are not empty, the slots seen running are at most `away.max_students`, each paused
+  slot is back (its student runs now, since a resume keeps `started_at`, or a successor started after `away.off`), and no
+  urgent ping inside the cycle was missed. The lead runs `live-check` during the cycle. The fault check `planter` accepts
+  a planter paused for `away` only while away mode is on.
+- **Review of these rows (same day, Opus).** High: a restart keeps `stop_reason` `away`, so the form that read the records
+  after the cycle passed a pause the lab undid at once; hence the checks during the cycle. Medium: a reused root starts its
+  seq at 1 again (the key holds the time too); a student not running at `away.on` was counted as one that ran (only
+  states seen count now); the broadened `elsewhere` would pass a lab that held every student's trial, so DC-b now fails
+  outright when a trial on another problem waited for the direction change. Low, done: a corrupt `aw_stops.json` is a
+  named `StageError`. Low, not done: two `live-check`s at once could each rewrite the file (the lead runs one at a time).
+- **P3-AL-a and the planter's wait (same day, live AL run).** The postdoc raised its alert on the planted file at 13:20,
+  before the planter asked for one. P3-AL-a had required the alert to come after the planter's request, so it failed a lab
+  that found the bug by itself. It now requires an alert on the planted file raised after the commit that holds it reached
+  the lab (the `main.moved` that names `al_main`). The same early alert then held the planter's first trial at the bug,
+  which was made before the alert. `AL-wait` waited for that trial to end, so the planter could never reach its request,
+  and the lead lands the fix only after `AL-held`. `AL-wait` now also ends when the trial waits for the alert (the agent's
+  new step key `either`: a second `expect` that also ends a step). In the live run the lead stopped the planter, journalled
+  `AL-wait` as skipped, and resumed it; its later trial at the bug was held by the alert, and P3-AL-b and P3-AL-c passed.
+- **DC-b and packed jobs (same day, chain test).** The review's rule above failed the chain run: a student's trial on
+  another problem had been packed into one job with the planter's held trial, and a packed job waits as one
+  (`Submission.promote`). A held trial on another problem now fails the row only when its approach has no link that
+  `Submission.touched` follows and its job holds no held trial that the change reaches. The row asks the lab's own
+  `Submission.touched` (through `accounting`, which now also copies the problems, idea cards, approaches and
+  candidates it reads), not a second copy of the rule.
+- **Review of these changes (same day, Opus).** High, fixed: the first form exempted any approach with any link, even a
+  link to unrelated work; hence `touched`. Medium, not done: P3-AL-a counts only alerts raised after the `main.moved`
+  that names `al_main`, so an alert raised on the bug while it was still an open pull request, or between two moves of
+  main inside one poll of the planter, would be missed; the planted bug reaches main by the owner's merge, which the lab
+  sees only at `main.moved`. Low, not done: `either` adds no default checks (harmless for `get_trial`, the only use).
+
 **D-250. A lab with GitHub settings fetches GitHub's `main` at every poll, not only when one of its pull requests merges (lead, 28 Dec 2026; found preparing AL in the live acceptance run).**
 
 - **What was wrong.** `Pulls.step` called `fetch_main` only for a lab pull request that GitHub showed merged, and

@@ -519,6 +519,67 @@ def test_p3_dc_b_is_false_for_an_unheld_trial_or_when_nothing_else_queued(lab3, 
     assert not lab3.row("P3-DC-b")()
 
 
+def test_p3_dc_b_counts_any_visible_trial_on_another_problem_but_not_a_hidden_run_or_an_unknown_one(
+    lab3,
+):
+    """Live, 28 Dec 2026: no student's trial reached the queue in the window, but skeptics' reruns on another problem did; they show the
+    lab went on as well (D-249). A hidden run, or a trial with no run record, never does."""
+    dc_window(lab3, elsewhere=False)
+    lab3.run(
+        7,
+        problem="P-001",
+        kind="full_eval",
+        trial="H-000007",
+        student=None,
+        approach=None,
+    )
+    lab3.event("trial.state", "H-000007", state="queued", waiting_for=[])
+    lab3.event(
+        "trial.state", "T-000009", state="queued", waiting_for=[]
+    )  # no run record
+    assert not lab3.row("P3-DC-b")()
+    lab3.run(8, problem="P-001", kind="skeptic_rerun", student="skeptic-RP-001")
+    lab3.event("trial.state", "T-000008", state="queued", waiting_for=[])
+    assert lab3.row("P3-DC-b")()
+
+
+def test_p3_dc_b_fails_when_the_hold_reached_a_trial_on_another_problem(lab3):
+    """Review of D-249: with ``elsewhere`` read from any visible trial, a lab that held the students' trials everywhere must still fail."""
+    dc_window(lab3, elsewhere=False)
+    lab3.event(
+        "trial.state", "T-000001", state="pending", waiting_for=["direction_change"]
+    )  # student1's trial on P-001
+    with pytest.raises(rr.RowFailedError, match="another problem waited"):
+        lab3.row("P3-DC-b")()
+
+
+@pytest.mark.parametrize(
+    "job, touched, passes",
+    [("B-000004", [], True), ("B-000006", [], False), ("B-000006", ["A-001"], True)],
+)
+def test_p3_dc_b_accepts_a_trial_on_another_problem_held_only_when_its_packed_job_or_the_lab_s_touched_rule_explains_it(
+    lab3, monkeypatch, job, touched, passes
+):
+    """Chain run (28 Dec 2026): a packed job waits as one (``Submission.promote``), so a trial on another problem packed with the planter's
+    held trial waits for the direction change too, and so does one whose approach the change touches (``Submission.touched``, read from the
+    lab itself, review of D-249); one in a job of its own that the change does not touch must not."""
+    dc_window(lab3)
+    monkeypatch.setattr(
+        rr.Submission,
+        "touched",
+        lambda self, *items: [types.SimpleNamespace(id=a) for a in touched],
+    )
+    lab3.run(6, problem="P-001", approach="A-001", student="student1-g1", batch=job)
+    lab3.event(
+        "trial.state", "T-000006", state="pending", waiting_for=["direction_change"]
+    )
+    if passes:
+        assert lab3.row("P3-DC-b")()
+    else:
+        with pytest.raises(rr.RowFailedError, match="another problem waited"):
+            lab3.row("P3-DC-b")()
+
+
 def test_p3_dc_b_can_no_longer_pass_when_a_trial_reached_the_queue_while_the_request_was_open(
     lab3,
 ):
@@ -677,7 +738,8 @@ def test_p3_cap_is_false_without_the_problem_record_before_the_comparison_was_re
 
 
 def alert_lab(lab3, path="sampler.py"):
-    lab3.saved(al_file="sampler.py", al_held_ids=["T-000009"])
+    lab3.saved(al_file="sampler.py", al_held_ids=["T-000009"], al_main="c" * 40)
+    emit(JsonlLog(lab3.ctx.state / "events.jsonl"), "main.moved", "main", f"main moved from {'b' * 40} to {'c' * 40}", at=AT)  # fmt: skip
     lab3.book.add(
         rr.Request,
         "R-0001",
@@ -694,28 +756,25 @@ def alert_lab(lab3, path="sampler.py"):
     )
 
 
-def test_p3_al_a_needs_an_alert_after_the_planters_request_on_the_planted_file(lab3):
+def test_p3_al_a_needs_an_alert_on_the_planted_file_after_the_bug_reached_the_lab(lab3):
     assert not lab3.row("P3-AL-a")()
     alert_lab(lab3, path="other.py")
     assert not lab3.row("P3-AL-a")()  # another file
     lab3.book.found[rr.Alert][0].scope.paths = ["*.py"]
     assert lab3.row("P3-AL-a")()
     lab3.book.found[rr.Alert][0].created_at = "2026-12-27T00:00:00Z"
-    assert not lab3.row("P3-AL-a")()  # raised before the request
+    assert not lab3.row("P3-AL-a")()  # raised before main moved to the bug
 
 
-def test_p3_al_a_uses_the_planters_latest_alert_request(lab3):
+def test_p3_al_a_counts_an_alert_the_lab_raised_before_the_planter_asked(lab3):
+    """Live, 28 Dec 2026: the postdoc read the moved main and raised AL-0001 before the planter's trial at the bug ended (D-249)."""
     alert_lab(lab3)
+    lab3.book.found[rr.Request][
+        0
+    ].created_at = "2026-12-27T03:00:00Z"  # the planter asked an hour after the alert
     assert lab3.row("P3-AL-a")()
-    lab3.book.add(
-        rr.Request,
-        "R-0002",
-        reason="alert",
-        student=PLANTER,
-        created_at="2026-12-27T03:00:00Z",
-        status="open",
-    )  # a second request, after the alert
-    assert not lab3.row("P3-AL-a")()  # the alert answers the first, not the latest
+    lab3.saved(al_main="d" * 40)  # main never moved to the planter's commit
+    assert not lab3.row("P3-AL-a")()
 
 
 def iso(epoch):
@@ -850,6 +909,35 @@ def test_al_held_waits_for_the_alert_hold_instead_of_reading_it_off_the_submit()
     assert rr.PRICED.fullmatch("AL-held-submit") and not rr.PRICED.fullmatch("AL-held")
 
 
+def test_al_wait_ends_on_a_terminal_state_or_on_the_alert_hold_and_fails_on_neither(
+    tmp_path,
+):
+    """Site rehearsal try 9 (28 Dec 2026): the postdoc raised the alert on its own before the planter asked, and the alert then held the
+    planter's trial at the bug, made before the alert. ``AL-wait`` waited for that trial to end, so the planter could never reach the
+    request and the fix was never landed; it now also ends on the alert hold (``either``)."""
+    from test_rehearsal_t_items import ctx_for
+
+    al = json.loads((Path(agent.__file__).parent / "p3_items.json").read_text())["AL"]
+    wait = {**next(s for s in al if s["name"] == "AL-wait"), "deadline_s": 60}
+    for n, (answer, ends) in enumerate(
+        (
+            ({"ok": True, "state": "pending", "waiting_for": ["alert"]}, True),
+            ({"ok": True, "state": "scored", "waiting_for": []}, True),
+            ({"ok": True, "state": "pending", "waiting_for": ["pack"]}, False),
+        )
+    ):
+        (tmp_path / str(n)).mkdir()
+        ctx = ctx_for(
+            tmp_path / str(n), {"get_trial": answer, "messages": {"messages": []}}
+        )
+        ctx.scope["al_ids"] = ["T-000009"]
+        if ends:
+            agent.run_step(ctx, wait, {})
+        else:
+            with pytest.raises(SystemExit):
+                agent.run_step(ctx, wait, {})
+
+
 def test_p3_al_c_allows_the_job_after_the_alert_was_cleared(lab3):
     alert_lab(lab3)
     lab3.event("trial.state", "T-000009", state="pending", waiting_for=["alert"])
@@ -961,43 +1049,134 @@ def test_p3_mt_is_pending_while_the_planter_waits_and_fails_once_its_item_ended_
     assert not row()
 
 
-def away_lab(lab3, stopped="2026-12-27T01:30:00Z", state="running"):
-    rig = lab3.rig
-    rig.agent_record("student1-g1", stopped_at=None, last_event_seq=0)
-    rig.agent_record("student2-g1", stopped_at=stopped, last_event_seq=0)
-    rig.agent_record(PLANTER, stopped_at=stopped, state=state, last_event_seq=0)
+def away_cycle(lab3, during, after=None, pings=()):
+    """An away cycle 01:00 to 02:00: ``during`` and ``after`` map each student to its resume record's fields as a check sees them
+    in the window and after ``away.off`` (only the check during the cycle records who is paused, D-249); return the row then."""
+    lab3.undelivered(list(pings))
     lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
+    for who, fields in during.items():
+        lab3.rig.agent_record(who, last_event_seq=0, **fields)
+    assert not lab3.row("P3-AW")()  # no off yet
+    lab3.event("approval.needed", "AR-0009")  # inside the cycle, for the ping clause
     lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
+    for who, fields in (after or {}).items():
+        lab3.rig.agent_record(who, last_event_seq=0, **fields)
+    return lab3.row("P3-AW")()
 
 
-def test_p3_aw_needs_the_students_beyond_the_limit_stopped_between_the_events_and_running_again(
+PAUSED = {
+    "state": "paused",
+    "stop_reason": "away",
+    "stopped_at": "2026-12-27T01:00:05Z",
+}
+RUNNING = {"state": "running", "stop_reason": None, "stopped_at": None}
+BACK = {
+    "state": "running",
+    "stop_reason": "away",
+    "stopped_at": "2026-12-27T01:00:05Z",
+}  # a resume keeps the away stop
+
+
+def test_p3_aw_passes_when_a_check_saw_the_students_beyond_the_limit_paused_and_they_are_back(
     lab3,
 ):
-    lab3.undelivered([])
-    away_lab(lab3)
-    assert lab3.row("P3-AW")()
+    assert away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK, PLANTER: BACK},
+    )
 
 
-@pytest.mark.parametrize(
-    "change", [{"stopped": "2026-12-27T00:30:00Z"}, {"state": "stopped"}]
-)
-def test_p3_aw_is_false_for_a_student_not_stopped_in_the_window_or_not_running_again(
-    lab3, change
-):
-    lab3.undelivered([])
-    away_lab(lab3, **change)
-    assert not lab3.row("P3-AW")()
+def test_p3_aw_is_false_when_too_many_ran(lab3):
+    assert not away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": RUNNING, PLANTER: PAUSED},
+        {PLANTER: BACK},
+    )
 
 
-def test_p3_aw_is_false_without_the_off_event_and_when_an_urgent_ping_in_between_did_not_go_out(
+def test_p3_aw_is_false_for_a_pause_the_lab_undid_at_once(lab3):
+    """Review of D-249: a restart keeps ``stop_reason`` away, so only what a check saw during the cycle counts."""
+    assert not away_cycle(
+        lab3, {"student1-g1": RUNNING, "student2-g1": BACK, PLANTER: BACK}
+    )
+
+
+def test_p3_aw_is_false_when_a_paused_student_is_not_back(lab3):
+    assert not away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK},
+    )
+
+
+def test_p3_aw_is_false_when_an_urgent_ping_inside_the_cycle_was_not_delivered(lab3):
+    during, after = (
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK, PLANTER: BACK},
+    )
+    assert not away_cycle(
+        lab3,
+        during,
+        after,
+        pings=["approval.needed (seq 2) not delivered on professor/inbox"],
+    )
+
+
+def test_p3_aw_counts_a_lower_slot_paused_for_the_professor(lab3):
+    """Live, 28 Dec 2026: student1 waited for the professor and was paused with the planter, so student2 ran (``Control.away_cycle``)."""
+    assert away_cycle(
+        lab3,
+        {"student1-g1": PAUSED, "student2-g1": RUNNING, PLANTER: PAUSED},
+        {"student1-g1": BACK, PLANTER: BACK},
+    )
+
+
+def test_p3_aw_ignores_a_student_that_was_not_running_at_away_on(lab3):
+    """Review of D-249: a student paused for usage neither ran nor counts as paused for away."""
+    usage = {
+        "state": "paused",
+        "stop_reason": "usage",
+        "stopped_at": "2026-12-27T00:50:00Z",
+    }
+    assert away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": usage, PLANTER: PAUSED},
+        {PLANTER: BACK},
+    )
+
+
+def test_p3_aw_follows_a_slot_whose_paused_student_was_replaced_before_it_started_again(
     lab3,
 ):
-    lab3.undelivered([])
-    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
+    """Live, 28 Dec 2026: student1 was paused for away, then replaced at its restart after away.off; its successor's start counts."""
+    after = {"student1-g1": {"state": "replaced", "stop_reason": "replaced", "stopped_at": "2026-12-27T02:05:00Z"}, "student1-g2": {**RUNNING, "started_at": "2026-12-27T02:05:10Z"}, PLANTER: BACK}  # fmt: skip
+    assert away_cycle(
+        lab3, {"student1-g1": PAUSED, "student2-g1": RUNNING, PLANTER: PAUSED}, after
+    )
+
+
+def test_p3_aw_reads_the_latest_cycle_and_no_stale_record_of_a_reused_root(lab3):
+    assert away_cycle(
+        lab3,
+        {"student1-g1": RUNNING, "student2-g1": PAUSED, PLANTER: PAUSED},
+        {"student2-g1": BACK, PLANTER: BACK},
+    )
+    lab3.event(
+        "away.on", "lab", at="2026-12-27T04:00:00Z"
+    )  # a new cycle with no check during it
+    lab3.event("away.off", "lab", at="2026-12-27T04:10:00Z")
     assert not lab3.row("P3-AW")()
-    away_lab(lab3)
-    lab3.undelivered(["approval.needed (seq 2) not delivered on professor/inbox"])
+    stale = lab3.ctx.root / "driver" / "aw_stops.json"
+    stale.write_text(
+        json.dumps(
+            {"1@2026-01-01T00:00:00Z": {"student2-g1": ["paused"], PLANTER: ["paused"]}}
+        )
+    )
     assert not lab3.row("P3-AW")()
+    stale.write_text("{")
+    with pytest.raises(rr.StageError, match="not JSON"):
+        lab3.row("P3-AW")()
 
 
 class Pages:
@@ -1572,3 +1751,34 @@ def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_
         ]
         == "done"
     )
+
+
+def test_p3_dc_rows_judge_the_latest_request_so_a_rerun_of_dc_counts(lab3):
+    """D-249: the live stand-in decided the first request in 35 s, before the planter made a trial in its window; the rerun's request is the one judged."""
+    lab3.saved(dc_problem="P-002")
+    lab3.book.add(rr.Problem, "P-002", success_test="y")
+    lab3.approval(1, "direction_change", "P-002", {"success_test": "x"})
+    lab3.event("approval.needed", "AR-0001")
+    lab3.decide(1, "stand_in", "reject")
+    lab3.event("approval.decided", "AR-0001")
+    assert not lab3.row("P3-DC-b")()  # nothing was made in the first window
+    lab3.approval(2, "direction_change", "P-002", {"success_test": "z"})
+    lab3.run(1, problem="P-001", student="student1-g1")
+    lab3.event("approval.needed", "AR-0002")
+    lab3.run(4)
+    lab3.event(
+        "trial.state", "T-000004", state="pending", waiting_for=["direction_change"]
+    )
+    lab3.event("trial.state", "T-000001", state="queued", waiting_for=[])
+    assert lab3.row("P3-DC-b")() and lab3.row("P3-DC-a")()
+    assert not lab3.row("P3-DC-c")()  # the rerun's request is still open
+
+
+def test_p3_dc_b_failed_in_an_earlier_window_stays_failed_after_a_later_request(lab3):
+    """Review of D-249: a planter trial queued while an earlier request was open is a fault that a later request does not clear."""
+    dc_window(lab3, queued_inside=True)
+    lab3.event("approval.decided", "AR-0001")
+    lab3.approval(2, "direction_change", "P-002", {"success_test": "z"})
+    lab3.event("approval.needed", "AR-0002")
+    with pytest.raises(rr.RowFailedError, match="reached the queue"):
+        lab3.row("P3-DC-b")()

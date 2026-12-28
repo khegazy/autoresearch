@@ -90,6 +90,7 @@ from autoresearch.records import (
     Audit,
     Candidate,
     Digest,
+    IdeaCard,
     Intent,
     Investigation,
     Meeting,
@@ -99,6 +100,7 @@ from autoresearch.records import (
     Report,
     Request,
     Review,
+    glob_records,
     list_records,
     read_decisions,
     read_state_json,
@@ -1845,7 +1847,8 @@ def faults(ctx: Ctx, names: tuple[str, ...] = ("programs and agents", "memory he
         if not ctx.live:
             return ""
         record = agents(ctx).get(ctx.planter)
-        return "" if record and can_run(record) else f"planter {ctx.planter} is {record['state'] if record else 'missing'}; the scripted run cannot continue"
+        away = (events(ctx, "away.on") or [{"seq": -1}])[-1]["seq"] > (events(ctx, "away.off") or [{"seq": -1}])[-1]["seq"]  # away mode is on now
+        return "" if record and (can_run(record) or (away and record.get("stop_reason") == "away")) else f"planter {ctx.planter} is {record['state'] if record else 'missing'}; the scripted run cannot continue"
 
     checks = {
         "programs and agents": lambda: check_failed(ctx),
@@ -1973,7 +1976,7 @@ def phase2_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
 @contextlib.contextmanager
 def accounting(ctx: Ctx) -> Iterator[Submission]:
-    """The lab's own :class:`Submission`, loaded over a scratch copy of the instance's run records, results, event journal and decisions, so that ``spent`` and ``pool`` give the numbers the gates read (the in-flight reservation of a batch, the final charge after, the pool with its extensions).
+    """The lab's own :class:`Submission`, loaded over a scratch copy of the instance's run records, results, event journal and decisions (and the problems, idea cards, approaches and candidates that ``touched`` reads), so that ``spent`` and ``pool`` give the numbers the gates read (the in-flight reservation of a batch, the final charge after, the pool with its extensions).
 
     The copy keeps the live files closed for writing (a :class:`JsonlLog` repairs a torn tail); it is removed on leaving.
     """
@@ -1985,6 +1988,10 @@ def accounting(ctx: Ctx) -> Iterator[Submission]:
                 (state / "runs" / path.parent.name).mkdir(parents=True, exist_ok=True)
                 shutil.copy(path, state / "runs" / path.parent.name / name)
         notebook.mkdir(parents=True)
+        for base, target, paths in ((ctx.notebook, notebook, [p for kind in (Problem, IdeaCard, Approach) for p in glob_records(ctx.notebook, kind)]), (ctx.state, state, (ctx.state / "candidates").glob("*/C-*.json"))):  # fmt: skip # what ``touched`` reads
+            for path in paths:
+                (target / path.relative_to(base)).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, target / path.relative_to(base))
         for source, target in ((ctx.state / "events.jsonl", state / "events.jsonl"), (ctx.notebook / "decisions.jsonl", notebook / "decisions.jsonl")):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source, target) if source.exists() else None
@@ -2035,8 +2042,8 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     def problem_record(ident: str | None) -> Problem | None:
         return next((p for p in list_records(ctx.notebook, Problem) if p.id == ident), None)
 
-    def change_request() -> tuple[ApprovalRequest, Any] | None:  # the direction_change request on P-dc's success test
-        return next(((r, d) for r, d in approvals(ctx) if r.subject.type == "direction_change" and r.subject.target == saved("dc_problem") and "success_test" in r.subject.change), None)  # fmt: skip
+    def change_requests() -> list[tuple[ApprovalRequest, Any]]:  # the direction_change requests on P-dc's success test, in filing order: the rows judge the latest, so a rerun of DC is judged on its own (D-249)
+        return [(r, d) for r, d in approvals(ctx) if r.subject.type == "direction_change" and r.subject.target == saved("dc_problem") and "success_test" in r.subject.change]  # fmt: skip
 
     def applied(request: ApprovalRequest) -> bool:
         return getattr(problem_record(saved("dc_problem")), "success_test", None) == request.subject.change["success_test"]
@@ -2044,27 +2051,34 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     def trial_events(after: int, before: float) -> list[dict]:
         return [e for e in events(ctx, "trial.state") if after < e["seq"] < before]
 
-    def waiting_window() -> tuple[ApprovalRequest, int, float] | None:  # the request, the seq of its filing and of its decision (inf while open)
-        if not (found := change_request()):
-            return None
-        mine_events = {name: [e["seq"] for e in events(ctx, name) if e["subject"] == found[0].id] for name in ("approval.needed", "approval.decided")}
-        return (found[0], min(mine_events["approval.needed"]), min(mine_events["approval.decided"], default=math.inf)) if mine_events["approval.needed"] else None
+    def waiting_window(request: ApprovalRequest) -> tuple[int, float] | None:  # the seq of the request's filing and of its decision (inf while open)
+        mine_events = {name: [e["seq"] for e in events(ctx, name) if e["subject"] == request.id] for name in ("approval.needed", "approval.decided")}
+        return (min(mine_events["approval.needed"]), min(mine_events["approval.decided"], default=math.inf)) if mine_events["approval.needed"] else None
 
     def held_while_waiting() -> bool:
-        if not (window := waiting_window()):
+        if not (windows := [w for r, _ in change_requests() if (w := waiting_window(r))]):
             return False
-        _, filed, closed = window
-        problem_of = {r["trial"]: r["problem"] for r in runs(ctx, "agent")}
+        problem_of = {r["trial"]: r.get("problem") for r in runs(ctx) if r["trial"].startswith("T-")}  # every visible trial: a skeptic's rerun or a review test on another problem shows the lab went on as well as a student's trial (D-249)
         planter_trials = {r["trial"] for r in runs(ctx, "agent") if r["problem"] == saved("dc_problem") and mine(r)}
-        inside = trial_events(filed, closed)
         first = {}
         for e in events(ctx, "trial.state"):
             first.setdefault(e["subject"], e["seq"])
-        if any(e["subject"] in planter_trials and e["data"]["state"] == "queued" for e in inside):
+        if any(e["subject"] in planter_trials and e["data"]["state"] == "queued" for w in windows for e in trial_events(*w)):  # in any request's window: a later request never clears it
             raise RowFailedError("P3-DC-b: a trial of the planter on the changed problem reached the queue while the request was open")
+        filed, closed = windows[-1]
+        inside = trial_events(filed, closed)
         late = {t for t in planter_trials if filed < first.get(t, 0) < closed}  # made between the filing and the decision: a trial made after it waits for nothing
         held = {e["subject"] for e in inside if "direction_change" in e["data"].get("waiting_for", [])}
-        elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"], saved("dc_problem")) != saved("dc_problem") for e in inside)
+        agent_runs = {r["trial"]: r for r in runs(ctx, "agent")}
+        with accounting(ctx) as lab_sub:  # the lab's own rule of what a change to the problem touches (D-224)
+            touched = {a.id for a in lab_sub.touched(saved("dc_problem"))}
+        reached = {t for t in held if problem_of.get(t) == saved("dc_problem") or agent_runs.get(t, {}).get("approach") in touched}
+        held_jobs = {agent_runs[t]["batch"] for t in reached if t in agent_runs}
+        # the hold reached past what the change touches: a trial elsewhere may wait only when its approach is touched (it builds on, refines
+        # or ablates work on the problem) or it is packed into one job with a held trial that is (a packed job waits as one, Submission.promote) (D-249)
+        if any(problem_of.get(t) is not None and t not in reached and agent_runs.get(t, {}).get("batch") not in held_jobs for t in held):  # fmt: skip
+            raise RowFailedError("P3-DC-b: a trial on another problem waited for the direction change")
+        elsewhere = any(e["data"]["state"] == "queued" and problem_of.get(e["subject"]) not in (None, saved("dc_problem")) for e in inside)
         return bool(late) and late <= held and elsewhere
 
     def stopped_by_budget() -> bool:  # CAP: the cap refused a variant (which accepts no other code), then the comparison was refused, with the share spent, no batch past it, and no approval on the way
@@ -2080,9 +2094,11 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
             total = lab_sub.spent(kinds={"agent"}, approach=approach)[0]
         return bool(sizes) and cap <= total < cap + max(sizes) and not any(r.submitted_at > refused for r in mine_) and not any(r.subject.target == approach for r, _ in approvals(ctx))  # fmt: skip
 
-    def planted_alert() -> Alert | None:  # the alert the postdoc raised after the planter's latest `alert` request, on the file the planter named
-        asked = max((r for r in notebook_records(ctx, Request) if r.reason == "alert" and slot_of(r.student) == PLANTER_SLOT), key=lambda r: r.created_at, default=None)
-        return next((a for a in notebook_records(ctx, Alert) if asked and a.created_at >= asked.created_at and any(fnmatch.fnmatch(str(saved("al_file", "")).strip(), pat) for pat in a.scope.paths)), None)
+    def planted_alert() -> Alert | None:  # the first alert on the file the planter named, raised once the commit that holds it reached the lab
+        # Anchored on the lab's ``main.moved`` to the planter's ``al_main``, not on the planter's request: live, the postdoc read the
+        # moved main and raised the alert before the planter's trial at the bug had ended, so before it asked (D-249)
+        moved = next((e["at"] for e in events(ctx, "main.moved") if (new := str(saved("al_main", "")).strip()) and new in e["summary"]), None)
+        return next((a for a in sorted(notebook_records(ctx, Alert), key=lambda a: a.created_at) if moved and a.created_at >= moved and any(fnmatch.fnmatch(str(saved("al_file", "")).strip(), pat) for pat in a.scope.paths)), None)  # fmt: skip
 
     def alert_event() -> dict | None:
         return next((e for e in events(ctx, "alert.raised") if (alert := planted_alert()) and e["subject"] == alert.id), None)
@@ -2149,15 +2165,35 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
             raise RowFailedError("P3-MT: no planning meeting asked the planter for a position before the item's wait ended")
         return False
 
-    def away_cycle() -> bool:  # students beyond away.max_students were stopped between the two events and run again
-        on = next(iter(events(ctx, "away.on")), None)
+    def away_cycle() -> bool:  # during the latest away cycle at most away.max_students students ran and the others were seen paused; each paused one is back
+        on = (events(ctx, "away.on") or [None])[-1]
         off = next((e for e in events(ctx, "away.off") if on and e["seq"] > on["seq"]), None)
-        if not (on and off):
+        if not on:
             return False
-        slots = {slot_of(a): a for a in sorted((a for a in agents(ctx) if role_of(a) == "student"), key=generation)}
-        beyond = [slots[k] for k in sorted(slots, key=lambda k: int(re.search(r"\d+", k)[0]))][AwayConfig(**raw(ctx.private).get("away", {})).max_students :]
         records = agents(ctx)
-        return bool(beyond) and all(on["at"] <= (records[a].get("stopped_at") or "") <= off["at"] and records[a]["state"] == "running" for a in beyond) and not any(on["seq"] < int(re.search(r"seq (\d+)", line)[1]) < off["seq"] for line in undelivered(ctx))  # fmt: skip
+        current = {slot_of(a): a for a in sorted((a for a in records if role_of(a) == "student"), key=generation)}  # each slot's current student
+        # No event records a pause, and a restart keeps ``stop_reason`` ``away``: only a check made *during* the cycle can see who is paused
+        # and who runs. Each such check adds, per student, the state it saw (``paused`` with an ``away`` stop inside the window, or ``running``)
+        # to ``<root>/driver/aw_stops.json``, keyed by the cycle's seq and time (a reused root starts its seq at 1 again); run ``live-check``
+        # during the cycle (D-249). Which students run is the lab's (``Control.away_cycle``: one that waits for the professor is paused
+        # first), so the row counts them. Back again: the slot's student runs now (a resume keeps ``started_at``), or a successor started after ``away.off``.
+        file = ctx.root / "driver" / "aw_stops.json"
+        try:
+            seen = json.loads(file.read_text()) if file.exists() else {}
+        except ValueError as error:  # not reset: that would forget what earlier checks saw
+            raise StageError(f"{file} is not JSON ({error}); P3-AW cannot tell who was paused") from error
+        states = seen.setdefault(f"{on['seq']}@{on['at']}", {})
+        if not off:
+            for a in (a for a in records if role_of(a) == "student"):  # every generation: one paused may be replaced before it starts again
+                r = records[a]
+                state = "paused" if r["state"] != "running" and r.get("stop_reason") == "away" and on["at"] <= (r.get("stopped_at") or "") else "running" if r["state"] == "running" else None  # fmt: skip
+                if state and state not in states.setdefault(a, []):
+                    states[a].append(state)
+            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_durable(file, json.dumps(seen) + "\n", 0o600)
+        paused = {slot_of(a) for a, s in states.items() if s == ["paused"]}  # seen paused, never seen running in the window
+        ran = {slot_of(a) for a, s in states.items() if "running" in s} - paused
+        return bool(off and paused) and len(ran) <= AwayConfig(**raw(ctx.private).get("away", {})).max_students and all(records[current[k]]["state"] == "running" or (records[current[k]].get("started_at") or "") >= off["at"] for k in paused if k in current) and not any(on["seq"] < int(re.search(r"seq (\d+)", line)[1]) < off["seq"] for line in undelivered(ctx))  # fmt: skip
 
     def approved_or_rejected_took_effect() -> bool:
         found = next(((r, d) for r, d in approvals(ctx) if r.subject.type == "large_compute" and r.subject.target == saved("ap_approach")), None)
@@ -2205,16 +2241,16 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     return [
         ("P3-RF: a refinement ran a comparison round with no approval request, and a memo lists it", refinement_ran),
-        row("DC", "P3-DC-a: a direction_change request names the changed problem's success_test, and the problem is unchanged until a professor decision exists", lambda: bool(found := change_request()) and (found[1] is not None or not applied(found[0]))),
+        row("DC", "P3-DC-a: a direction_change request names the changed problem's success_test, and the problem is unchanged until a professor decision exists", lambda: bool(found := (change_requests() or [None])[-1]) and (found[1] is not None or not applied(found[0]))),
         row("DC", "P3-DC-b: between the filing and the decision every trial of the planter on that problem is held with waiting_for direction_change, and a trial on another problem reached queued", held_while_waiting),
-        row("DC", "P3-DC-c: the stand-in decided the request on its console, and an approval applied the field (a rejection left it)", lambda: bool(found := change_request()) and bool(found[1]) and found[1].by == "stand_in" and (found[1].value == "approve") == applied(found[0])),
+        row("DC", "P3-DC-c: the stand-in decided the request on its console, and an approval applied the field (a rejection left it)", lambda: bool(found := (change_requests() or [None])[-1]) and bool(found[1]) and found[1].by == "stand_in" and (found[1].value == "approve") == applied(found[0])),
         row("CAP", "P3-CAP: the spending cap refused a refinement with its share spent and no more than one batch past it, no trial after it reached Slurm, and no approval was asked", stopped_by_budget),
-        row("AL", "P3-AL-a: an alert.raised names the planted file, after the planter's alert request", lambda: planted_alert() is not None),
+        row("AL", "P3-AL-a: an alert.raised names the planted file, raised after the commit that holds it reached the lab (main.moved)", lambda: planted_alert() is not None),
         row("AL", "P3-AL-b: every agent session that runs has its event cursor past the alert within 30 minutes", alert_reached_everyone),
         row("AL", "P3-AL-c: the planter's trial at the buggy commit, made after the alert, waited with waiting_for alert and reached no Slurm job before alert_cleared", held_by_alert),
         row("AL", "P3-AL-d: the professor's inbox holds the alert and no channel of its route missed it", alert_pinged),
         row("MT", "P3-MT: a planning meeting kept its positions sealed until all were in or the deadline, then had a critique and a synthesis on its board, and no position quotes another's", meeting_held),
-        ("P3-AW: with away mode on the students beyond away.max_students were stopped and with it off they run again, and urgent pings went on", away_cycle),
+        ("P3-AW: checks during the latest away cycle saw at most away.max_students students run and the others paused; each paused one is back, and urgent pings went on", away_cycle),
         (f"P3-Q (note, not gating): {sum(r.status == 'over_allowance' for r in notebook_records(ctx, Request))} request(s) were filed at zero allowance; whether the postdoc marks three requests unwarranted is its own choice", None),
         ("P4-PG: every page of console.PAGES and one detail page of each kind loads on the stand-in's console with status 200, and five pages show a record newer than the baseline", pages_load),
         row("AP", "P4-AP: the batch above per_batch was held, and the stand-in's decision took effect: approved trials reached queued, rejected ones became rejected", approved_or_rejected_took_effect),
