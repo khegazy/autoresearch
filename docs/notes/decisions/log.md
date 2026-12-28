@@ -4590,3 +4590,26 @@ quiet moment instead.
   repeat passed at 12:51. The lead runs
   `live-check` during the cycle or just after it. The fault check `planter` accepts a planter paused for `away`, which
   ends by itself.
+
+**D-250. A lab with GitHub settings fetches GitHub's `main` at every poll, not only when one of its pull requests merges (lead, 28 Dec 2026; found preparing AL in the live acceptance run).**
+
+- **What was wrong.** `Pulls.step` called `fetch_main` only for a lab pull request that GitHub showed merged, and
+  `follow_main` (at `serve`'s start) does nothing in a lab with `github` settings, because GitHub is the source of `main`.
+  A commit the owner lands on GitHub's `main` by any other way (a direct push, or a pull request from a branch that is
+  not a lab branch) therefore never reached the lab, its students or the hidden clone, until some lab pull request merged.
+  The phase-3 plan (Sec. 6.2, item AL) says the lab adopts the new `main` at its next poll of GitHub, and AL needs exactly
+  that: the lead lands the bug on the protected `main`, and the planter waits for the mirror's `main` to move.
+- **Decision.** Each poll fetches GitHub's `main` once, before the pull requests are read (`fetch_main`), and a merged
+  pull request still fetches it before its record is closed. `fetch_main` now returns at once when GitHub's `main` is the
+  lab's (adopt_main moves the lab's `main` last, after its pushes, so such a `main` was published); returns `False` and
+  tells the owner once (`main.diverged`) when it fast-forwards student work (the handling that was inline in the merged
+  branch, now in one place); marks the pending branch for a rebuild when `main` moved; and treats a GitHub `main` that
+  does not hold the lab's (a force push) the same way: kept out and told once as `main.diverged`, as `follow_main` does,
+  not as a failed poll (`github.failed` describes an outage and would mask a real one). Git's transfers with GitHub now
+  end after a minute with no data (`http.lowSpeedLimit` 1, `http.lowSpeedTime` 60): the poll's fetch runs under the lab's lock.
+- **Review (same day, Opus).** No high finding. The two medium ones are in the decision above (the diverged `main`, the
+  stall limit); the stale docstrings and the event table are updated. Not done: the early return compares with the
+  clone's `main`, not the mirror's, so a clone deleted and re-made by hand while the mirror is stale is republished only
+  when GitHub's `main` moves next.
+- **Cost.** One `git fetch` of `main` every `github.poll_minutes` (5 by default).
+- **Reverse if:** the lab gets a push notification from GitHub (a webhook) instead of polling.
