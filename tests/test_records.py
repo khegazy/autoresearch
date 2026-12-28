@@ -1330,8 +1330,13 @@ def test_read_once_reads_each_kind_and_log_once_gives_copies_and_ends_with_the_b
             )
             assert records.once(("seeded", 1), lambda: "read") == "kept"
             first = read_decisions(nb / "decisions.jsonl")
-            first.clear()  # a caller may change what it got
-            assert len(read_decisions(nb / "decisions.jsonl")) == 1
+            kept = first[0].target
+            first[
+                0
+            ].target = "changed"  # a caller may change what it got, deep inside too
+            first.clear()
+            again = read_decisions(nb / "decisions.jsonl")
+            assert len(again) == 1 and again[0].target == kept
     assert [a.id for a in list_records(nb, Alert)] == [
         "AL-0001"
     ]  # real reads again once the block has ended

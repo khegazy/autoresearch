@@ -185,6 +185,48 @@ def test_a_failed_score_record_does_not_replace_an_ok_one(tmp_path):
     assert lab.call(lab.agent, "get_trial", trial=trial)["score"]["status"] == "ok"
 
 
+def test_a_scores_folder_made_just_after_its_stat_reads_as_not_scored_but_a_file_gone_mid_read_raises(
+    tmp_path, monkeypatch
+):
+    lab = make_phase1(tmp_path)
+    [trial] = submit(lab)
+    folder = lab.private / "state" / "runs" / trial / "scores"
+
+    def race(
+        cache, key, path, read
+    ):  # the scorer makes the folder between the stat and the answer
+        path.mkdir(parents=True, exist_ok=True)
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+
+    monkeypatch.setattr("autoresearch.submission.read_settled", race)
+    assert lab.sub.score_record(trial) is None and folder.is_dir()
+
+    def gone(
+        cache, key, path, read
+    ):  # a score file that went between the listing and its read
+        raise FileNotFoundError(2, "No such file or directory", str(path / "v1.json"))
+
+    monkeypatch.setattr("autoresearch.submission.read_settled", gone)
+    with pytest.raises(FileNotFoundError):
+        lab.sub.score_record(trial)
+
+
+def test_outputs_kept_skips_nothing_but_a_folder_that_went(tmp_path):
+    lab = make_phase1(tmp_path)
+    locked = lab.sub.state_dir / "outputs" / "H-000001"
+    locked.mkdir(parents=True)
+    (locked / "out").write_bytes(b"x" * 10)
+    assert lab.sub.outputs_kept() == 10
+    locked.chmod(
+        0
+    )  # a folder that cannot be listed is a fault, not an empty folder: the cap would be undercounted
+    try:
+        with pytest.raises(PermissionError):
+            lab.sub.outputs_kept()
+    finally:
+        locked.chmod(0o700)
+
+
 def test_hidden_and_unknown_ids_are_not_found_with_one_sentence(tmp_path):
     lab = make_phase1(tmp_path)
     [trial] = submit(lab)

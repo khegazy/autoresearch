@@ -3720,9 +3720,16 @@ class Submission:
     def outputs_kept(self) -> int:
         """Return the bytes of the copies of hidden runs' outputs in ``state/outputs/`` (the console's storage line, and what ``keep_hidden_outputs_gib`` is measured against)."""
         total = 0
+
+        def gone(
+            error: OSError,
+        ) -> None:  # a folder removed since its parent was listed is skipped; any other fault is raised
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
         for folder, _, names in os.walk(
-            self.state_dir / "outputs"
-        ):  # a walk skips a folder that goes meanwhile; the console asks outside the lock
+            self.state_dir / "outputs", onerror=gone
+        ):  # the console asks outside the lock
             for name in names:
                 try:
                     info = os.lstat(Path(folder) / name)
@@ -3967,10 +3974,12 @@ class Submission:
         def read() -> dict[str, Any] | None:
             try:
                 return read_settled(self.score_cache, trial, folder, choose)
-            except FileNotFoundError:
-                if folder.is_dir():  # a file that went while it was read is an error
+            except FileNotFoundError as error:
+                if (
+                    Path(error.filename or "") != folder
+                ):  # a file that went while it was read is an error
                     raise
-                return None  # a run not scored yet has no folder
+                return None  # a run not scored yet has no folder (also one the scorer makes just after the stat)
 
         return once(("score", trial), read)
 
