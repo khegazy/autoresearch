@@ -519,6 +519,30 @@ def test_p3_dc_b_is_false_for_an_unheld_trial_or_when_nothing_else_queued(lab3, 
     assert not lab3.row("P3-DC-b")()
 
 
+def test_p3_dc_b_counts_any_visible_trial_on_another_problem_but_not_a_hidden_run_or_an_unknown_one(
+    lab3,
+):
+    """Live, 28 Dec 2026: no student's trial reached the queue in the window, but skeptics' reruns on another problem did; they show the
+    lab went on as well (D-249). A hidden run, or a trial with no run record, never does."""
+    dc_window(lab3, elsewhere=False)
+    lab3.run(
+        7,
+        problem="P-001",
+        kind="full_eval",
+        trial="H-000007",
+        student=None,
+        approach=None,
+    )
+    lab3.event("trial.state", "H-000007", state="queued", waiting_for=[])
+    lab3.event(
+        "trial.state", "T-000009", state="queued", waiting_for=[]
+    )  # no run record
+    assert not lab3.row("P3-DC-b")()
+    lab3.run(8, problem="P-001", kind="skeptic_rerun", student="skeptic-RP-001")
+    lab3.event("trial.state", "T-000008", state="queued", waiting_for=[])
+    assert lab3.row("P3-DC-b")()
+
+
 def test_p3_dc_b_can_no_longer_pass_when_a_trial_reached_the_queue_while_the_request_was_open(
     lab3,
 ):
@@ -961,12 +985,27 @@ def test_p3_mt_is_pending_while_the_planter_waits_and_fails_once_its_item_ended_
     assert not row()
 
 
-def away_lab(lab3, stopped="2026-12-27T01:30:00Z", state="running"):
+def away_lab(
+    lab3, stopped="2026-12-27T01:30:00Z", started="2026-12-27T02:10:00Z", on=True
+):
     rig = lab3.rig
     rig.agent_record("student1-g1", stopped_at=None, last_event_seq=0)
-    rig.agent_record("student2-g1", stopped_at=stopped, last_event_seq=0)
-    rig.agent_record(PLANTER, stopped_at=stopped, state=state, last_event_seq=0)
-    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
+    rig.agent_record(
+        "student2-g1",
+        stopped_at=stopped,
+        started_at=started,
+        stop_reason="away",
+        last_event_seq=0,
+    )
+    rig.agent_record(
+        PLANTER,
+        stopped_at=stopped,
+        started_at=started,
+        stop_reason="away",
+        last_event_seq=0,
+    )
+    if on:
+        lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
     lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
 
 
@@ -979,9 +1018,9 @@ def test_p3_aw_needs_the_students_beyond_the_limit_stopped_between_the_events_an
 
 
 @pytest.mark.parametrize(
-    "change", [{"stopped": "2026-12-27T00:30:00Z"}, {"state": "stopped"}]
+    "change", [{"stopped": "2026-12-27T00:30:00Z"}, {"started": "2026-12-27T01:10:00Z"}]
 )
-def test_p3_aw_is_false_for_a_student_not_stopped_in_the_window_or_not_running_again(
+def test_p3_aw_is_false_for_a_student_not_stopped_in_the_window_or_not_started_again_after_it(
     lab3, change
 ):
     lab3.undelivered([])
@@ -995,8 +1034,71 @@ def test_p3_aw_is_false_without_the_off_event_and_when_an_urgent_ping_in_between
     lab3.undelivered([])
     lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
     assert not lab3.row("P3-AW")()
-    away_lab(lab3)
+    lab3.event("approval.needed", "AR-0009")  # seq 2, inside the cycle
+    away_lab(lab3, on=False)
     lab3.undelivered(["approval.needed (seq 2) not delivered on professor/inbox"])
+    assert not lab3.row("P3-AW")()
+
+
+def test_p3_aw_keeps_a_stop_a_check_saw_after_a_nudge_overwrites_it_and_reads_the_latest_cycle(
+    lab3,
+):
+    """Live, 28 Dec 2026: a nudge at 12:23 overwrote student2's away stop of 12:06 before the check (D-249)."""
+    lab3.undelivered([])
+    rig = lab3.rig
+    rig.agent_record("student1-g1", stopped_at=None, last_event_seq=0)
+    for who in ("student2-g1", PLANTER):
+        rig.agent_record(
+            who,
+            stopped_at="2026-12-27T01:30:00Z",
+            state="paused",
+            stop_reason="away",
+            last_event_seq=0,
+        )
+    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
+    assert not lab3.row(
+        "P3-AW"
+    )()  # during the cycle: no off yet, but the stops are kept
+    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
+    for who in ("student2-g1", PLANTER):
+        rig.agent_record(
+            who,
+            stopped_at="2026-12-27T03:00:00Z",
+            started_at="2026-12-27T03:01:00Z",
+            stop_reason="nudge",
+            last_event_seq=0,
+        )  # a nudge since
+    assert lab3.row("P3-AW")()
+    lab3.event(
+        "away.on", "lab", at="2026-12-27T04:00:00Z"
+    )  # a new cycle is judged on its own
+    lab3.event("away.off", "lab", at="2026-12-27T04:10:00Z")
+    assert not lab3.row("P3-AW")()
+
+
+def test_p3_aw_counts_a_lower_slot_paused_for_the_professor_and_not_a_stop_that_was_no_pause(
+    lab3,
+):
+    """Live, 28 Dec 2026: student1 waited for the professor and was paused with the planter, so student2 ran (``Control.away_cycle``);
+    student2's end of turn inside the window is no pause and must not count as one."""
+    lab3.undelivered([])
+    rig = lab3.rig
+    rig.agent_record("student1-g1", stopped_at="2026-12-27T01:30:00Z", started_at="2026-12-27T02:10:00Z", stop_reason="away", last_event_seq=0)  # fmt: skip
+    rig.agent_record("student2-g1", stopped_at="2026-12-27T01:40:00Z", started_at="2026-12-27T01:41:00Z", stop_reason="nudge", last_event_seq=0)  # fmt: skip
+    rig.agent_record(PLANTER, stopped_at="2026-12-27T01:30:00Z", started_at="2026-12-27T02:10:00Z", stop_reason="away", last_event_seq=0)  # fmt: skip
+    lab3.event("away.on", "lab", at="2026-12-27T01:00:00Z")
+    lab3.event("away.off", "lab", at="2026-12-27T02:00:00Z")
+    assert lab3.row("P3-AW")()  # one student ran: student2
+    lab3.event(
+        "away.on", "lab", at="2026-12-27T04:00:00Z"
+    )  # a cycle that paused only the planter: two students ran
+    for who, reason in (
+        ("student1-g1", "nudge"),
+        ("student2-g1", "nudge"),
+        (PLANTER, "away"),
+    ):
+        rig.agent_record(who, stopped_at="2026-12-27T04:05:00Z", started_at="2026-12-27T04:20:00Z", stop_reason=reason, last_event_seq=0)  # fmt: skip
+    lab3.event("away.off", "lab", at="2026-12-27T04:10:00Z")
     assert not lab3.row("P3-AW")()
 
 

@@ -4566,3 +4566,25 @@ quiet moment instead.
   good (a later request does not clear it); only the positive test reads the latest request's window. Before the rerun the
   lead checks that the first run's DC trials have settled, so none of them is queued inside the new window.
 - **Reverse if:** the planter polls its request fast enough that a decision within a minute still leaves trials inside the window.
+- **The rerun (12:00 to 12:26 UTC).** The lab itself declined to file the repeated request (the professor's answer to the
+  postdoc: bring new evidence first). The lead sent an owner message through the stand-in (Addendum 99): a change of a
+  success test is for the owner to decide, so file it. AR-0020 was filed at 12:05:18 and decided at 12:25:58; the planter's
+  trial made inside the window waited with `direction_change` and was approved only after the decision. Its restart first
+  needed one more rewind, to before `DC-checkpoint`: the first run's last trial had settled with no checkpoint after it,
+  so the lab refused the next trial (`gate_checkpoint`), as it should.
+- **"A trial on another problem reached queued" counts every visible trial.** In the window no student's trial reached
+  the queue (away mode paused student2 for three minutes of it, and the planter's own `DC-elsewhere` was refused), but
+  three skeptic reruns and a review test on P-016 did. They show the lab went on with other work while the change waited,
+  which is what the clause is for, so `elsewhere` now reads every `T-` run (not hidden runs, and not an event with no
+  run record) instead of only the students' (`kind: agent`).
+- **P3-AW reads the latest away cycle, keeps the `away` stops a check saw, and counts who ran.** Live, away mode paused
+  student2 and the planter at 12:06:37 and both started again after 12:09, but a routine nudge stopped student2 again at
+  12:23 and overwrote its `stopped_at` before the check, and no event records a pause, so the row could never pass. In the
+  repeat at 12:33 the lab paused student1 (it waited for the professor's mark on its report, which `Control.away_cycle`
+  pauses first) and the planter, and kept student2 running: right by the spec, but not "the oldest slots run", which the
+  row assumed. The row now judges the latest `away.on` and the `away.off` after it; saves each stop with `stop_reason`
+  `away` inside that window in `<root>/driver/aw_stops.json` (as P3-AL-b dates the cursors; any other stop, such as an end
+  of turn or a replacement, is no pause); passes when at most `away.max_students` of the slots' current students have no
+  such stop and each stopped one started after `away.off`, with no urgent ping missed in between. The lead runs
+  `live-check` during the cycle or just after it. The fault check `planter` accepts a planter paused for `away`, which
+  ends by itself.
