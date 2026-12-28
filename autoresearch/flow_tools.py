@@ -1458,6 +1458,12 @@ class FlowTools:
         when it answered (:meth:`close_request`). A
         student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
         what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
+        Its open approaches (not ``abandoned``, and not ended by a report the professor rejected or approved as closing, D-050) are handed to ``new``:
+        ``student`` is set to ``new`` and an amendment says so, so the successor can submit trials on them, amend them, checkpoint and report on
+        them, and run a refinement's comparison round, and the one-baseline-refinement limit of :meth:`write_approach_note` still holds the slot
+        for it (D-251). The branch, the rounds used and the trials already run stay with the approach; the old student's runs keep its name, so what
+        it spent stays on its own share (:meth:`lower_replaced_shares`) and on the approach (the refinement's share of the pool, :meth:`~autoresearch.submission.Submission.check_call`),
+        and ``new`` spends only from the share the postdoc gives it. A checkpoint that was owed on a handed approach is now owed by ``new``.
         The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers
         (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. It is told even when
         nothing was open, because the successor sees no problem until the postdoc gives it a share, and may stop until then
@@ -1468,7 +1474,22 @@ class FlowTools:
             return ""
         ids = self.close_request(old, summary=CLOSED_BY_REPLACE)
         closed = f"; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}" if ids else ""  # fmt: skip
-        text = f"{old} was replaced by {new}{closed}. Its trials run on. {new} sees no problem until you give it a share (allocate_budget)."  # fmt: skip
+        marks = read_decisions(self.sub.decisions.path)
+        ended = {r.approach for r in list_records(self.sub.notebook, Report) if (m := current_mark(marks, r.id)) and approach_ended(r, m)}  # fmt: skip
+        handed = [a for a in list_records(self.sub.notebook, Approach) if a.student == old and a.status != "abandoned" and a.id not in ended]  # fmt: skip
+        for a in handed:
+            note = Amendment(at=utc_now(), text=f"{old} was replaced and {a.id} is now {new}'s: its branch {a.branch}, its trials and its rounds used stay with it", reason="the student was replaced")  # fmt: skip
+            self.rewrite(
+                a.model_copy(
+                    update={"student": new, "amendments": [*a.amendments, note]}
+                )
+            )
+        took = (
+            f" {new} took over its open approaches {', '.join(a.id for a in handed)} and sees no more than their problems"
+            if handed
+            else f" {new} sees no problem"
+        )
+        text = f"{old} was replaced by {new}{closed}. Its trials run on.{took} until you give it a share (allocate_budget)."  # fmt: skip
         emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc"})
         return text
 
@@ -1696,7 +1717,9 @@ class FlowTools:
 
     def amend_approach(self, agent: Agent, a: AmendApproach) -> dict[str, Any]:
         """Append an amendment to an own approach; one that touches the success test, the evaluation or the pool is refused: it needs the postdoc."""
-        self.sub.refuse_if_leaving(agent)  # the successor inherits the approach (D-219)
+        self.sub.refuse_if_leaving(
+            agent
+        )  # a replace hands the open approaches to the successor (``close_replaced``, D-251)
         approach = self.mine(agent, Approach, a.approach)
         if a.touches:
             raise Refusal("invalid", f"a change of {', '.join(a.touches)} needs the postdoc: call request_postdoc with reason problem_change")  # fmt: skip
