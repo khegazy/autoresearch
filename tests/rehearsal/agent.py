@@ -93,7 +93,11 @@ FILTERS = {
     "stem": lambda text: Path(text).stem,
     "strip": str.strip,
 }
-DEFAULT_EXPECT = {"tool": {"ok": True}, "git": {"code": 0}}
+DEFAULT_EXPECT = {
+    "tool": {"ok": True},
+    "git": {"code": 0},
+    "console": {"status": 200},
+}  # a console page that could not be read answers status 0 (:func:`console`)
 MISSING = object()
 NO_MESSAGES = (
     "reviewer",
@@ -452,17 +456,23 @@ def console(ctx: Context, step: dict) -> dict:
             )
         return status, text
 
-    if not ctx.cookies.get("session_stand_in"):
-        token = re.search(r'name="csrf" value="([0-9a-f]+)"', send("GET", "/login")[1])[
-            1
-        ]
-        if (
-            status := send("POST", "/login", {"csrf": token, "password": ctx.password})[
-                0
-            ]
-        ) != 303:
-            raise RuntimeError(f"the console's login answered {status}")
-    status, page = send("GET", step["console"])
+    try:  # the login and the page change nothing a repeat could double: one that fails is "not yet" and a polling step asks again
+        if not ctx.cookies.get("session_stand_in"):
+            token = re.search(r'name="csrf" value="([0-9a-f]+)"', send("GET", "/login")[1])[1]  # fmt: skip
+            if (status := send("POST", "/login", {"csrf": token, "password": ctx.password})[0]) != 303:  # fmt: skip
+                raise RuntimeError(f"the console's login answered {status}")
+        status, page = send("GET", step["console"])
+    except (
+        TimeoutError,
+        ConnectionError,
+        FileNotFoundError,
+        http.client.HTTPException,
+    ) as error:  # a page slower than the 30 s socket timeout, or serve restarting (site rehearsal, 27 Dec 2026)
+        return {
+            "status": 0,
+            "n": 0,
+            "text": f"{type(error).__name__} reading the console",
+        }
     answer = {"status": status, "n": 0, "text": page}
     for form in re.finditer(
         r'<form method="post" action="([^"]+)">(.*?)</form>', page, re.S
@@ -604,19 +614,7 @@ def act(ctx: Context, step: dict, retry_on: tuple[type[OSError], ...] = ()) -> d
         )
         return {"status": status, **json.loads(text)}
     if "console" in step:
-        try:
-            return console(ctx, step)
-        except (
-            TimeoutError,
-            ConnectionError,
-        ) as error:  # a page slower than the 30 s socket timeout (site rehearsal, 27 Dec 2026): a read polls again
-            if changes_state(step):
-                raise
-            return {
-                "status": 0,
-                "n": 0,
-                "text": f"{type(error).__name__} reading the console",
-            }
+        return console(ctx, step)
     return ctx.scope
 
 

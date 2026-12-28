@@ -788,6 +788,28 @@ def test_p3_al_c_needs_the_buggy_trial_held_by_the_alert_and_not_sent_before_it_
         lab3.row("P3-AL-c")()
 
 
+def test_al_held_waits_for_the_alert_hold_instead_of_reading_it_off_the_submit():
+    """Site rehearsal try 8 (28 Dec 2026): the lab names ``alert`` only when no other hold applies, and a one-seed batch first waits
+    ``packing.wait_minutes`` for company (``pack``, ``Submission.promote``), so the submit's own answer named ``pack``. The driver lands the fix
+    after ``AL-held``, which must therefore be the wait for the alert hold, not the submit."""
+    al = json.loads((Path(agent.__file__).parent / "p3_items.json").read_text())["AL"]
+    names = [s["name"] for s in al]
+    submit, held = (al[names.index(n)] for n in ("AL-held-submit", "AL-held"))
+    assert submit["tool"] == "submit_trial" and "waiting_for" not in json.dumps(
+        submit["expect"]
+    )
+    assert (
+        held["tool"] == "get_trial"
+        and held["each"] == "al_held_ids"
+        and "poll_s" in held
+    )
+    assert (
+        held["expect"] == {"waiting_for": {"has": "alert"}}
+        and names.index("AL-held") == names.index("AL-held-submit") + 1
+    )
+    assert rr.PRICED.fullmatch("AL-held-submit") and not rr.PRICED.fullmatch("AL-held")
+
+
 def test_p3_al_c_allows_the_job_after_the_alert_was_cleared(lab3):
     alert_lab(lab3)
     lab3.event("trial.state", "T-000009", state="pending", waiting_for=["alert"])
@@ -1061,7 +1083,7 @@ def test_live_prepare_says_how_many_trials_p_cap_must_hold(live, capsys):
     ):  # the pricing of the made-up lab need not fit: the lead's part is printed first
         live.main("live-prepare")
     out = capsys.readouterr().out
-    assert re.search(r"equals its pool: [0-9.]+ node-hours, the opening runs' reservation \([0-9.]+\) rounded up to 0\.1, no more, so that CAP reaches its share, and [0-9]+ trials", out)  # fmt: skip
+    assert re.search(r"equals its pool: [0-9.]+ node-hours, the opening runs' reservation \([0-9.]+\) rounded up to 0\.1, no more, so that CAP reaches its share, and [0-9]+ trials, its [0-9]+ noise runs and CAP's variants;", out)  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------------ the problem of CAP and DC
@@ -1444,22 +1466,41 @@ def test_a_restart_waits_only_for_the_agents_that_ran_at_the_stop(
     )
 
 
-def test_a_console_read_that_times_out_polls_again_and_a_post_still_fails(monkeypatch):
-    """Site rehearsal try 7 (27 Dec 2026): the stand-in's ``AP-seen`` (a read of ``/needs``) ended on one 30 s socket timeout."""
-    monkeypatch.setattr(
-        agent,
-        "console",
-        lambda ctx, step: (_ for _ in ()).throw(TimeoutError("timed out")),
+def test_a_console_page_that_times_out_is_asked_again_and_a_post_that_times_out_fails(
+    monkeypatch,
+):
+    """Site rehearsal try 7 (27 Dec 2026): one 30 s socket timeout of ``/needs`` ended the stand-in's ``AP-seen``; a post step (``AP-approve``)
+    reads the same page first. A GET posted nothing, so it is asked again; a POST that timed out may have been applied, so it still fails (review of b54f725)."""
+    sent = []
+
+    def slow(path, method, url, body=None, headers=None):
+        sent.append(method)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(agent, "unix_http", slow)
+    ctx = types.SimpleNamespace(
+        standin_dir=Path("/nonexistent"), cookies={"session_stand_in": "x"}
     )
-    read = {
-        "name": "AP-seen",
-        "console": "/needs",
-        "poll_s": 30,
-        "expect": {"status": 200},
-    }
-    assert agent.act(None, read)["status"] == 0
+    standin = {s["name"]: s for s in rr.load_scenarios(3)["standin"]["steps"]}
+    for name in ("AP-seen", "AP-approve"):
+        assert agent.act(ctx, standin[name]) == {
+            "status": 0,
+            "n": 0,
+            "text": "TimeoutError reading the console",
+        }
+    assert sent == ["GET", "GET"]
+    page = '<form method="post" action="/decide"><input type="hidden" name="csrf" value="x"></form>'
+    monkeypatch.setattr(agent, "unix_http", lambda path, method, url, body=None, headers=None: (_ for _ in ()).throw(TimeoutError("timed out")) if method == "POST" else (200, [], page))  # fmt: skip
     with pytest.raises(TimeoutError):
-        agent.act(None, {**read, "post": [{"action": "approve"}]})
+        agent.act(
+            ctx,
+            {"name": "x", "console": "/needs", "post": "/decide", "expect": {"n": 1}},
+        )
+    monkeypatch.setattr(agent, "unix_http", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("no socket")))  # fmt: skip
+    ctx.cookies = {}  # serve restarting before the login: asked again, and status 0 fails the default expectation
+    answer = agent.act(ctx, {"name": "x", "console": "/needs"})
+    assert answer["text"] == "FileNotFoundError reading the console"
+    assert agent.mismatch(answer, agent.DEFAULT_EXPECT["console"]) is not None
 
 
 def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_path):

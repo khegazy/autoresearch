@@ -1173,7 +1173,7 @@ def write_items(ctx: Ctx, scenario: dict) -> None:
 
 
 PRICED = re.compile(
-    r"(F3|F3b|T[123]|DC|CAP|AL|AP)-(submit|held|variant|compare)(-\d+)?"
+    r"(F3|F3b|T[123]|DC|CAP|AL|AP)-(submit|held-submit|variant|compare)(-\d+)?"
 )  # the planter's trials of the acceptance items (``check_approval_split``)
 HELD = (
     "F3-submit",
@@ -2178,6 +2178,8 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         wanted = [p for p in PAGES if p != "/pulls" or raw(ctx.private).get("github")] + [f"{p}/{i}" for p in DETAIL for i in found.get(p, [])]
         for path in wanted:
             page = stand_in_page(browser, {"console": path})
+            if page["status"] == 0:  # not read (serve restarting, or a timeout): the row prints the kind
+                raise ConnectionError(page["text"])
             if page["status"] >= 500:
                 raise RowFailedError(f"P4-PG: {path} answered {page['status']}")
             if page["status"] != 200 or (path in ("/", "/experiments", "/meetings", "/plan", "/timeline") and not any(i in page["text"] for i in new)):
@@ -2390,14 +2392,13 @@ def live_prepare(ctx: Ctx) -> None:
     print(f"evaluation.overfit_gap is {at('evaluation.overfit_gap')}: the stand-in must set it from visible numbers before any candidate (phase2.md Section 6.1, item 4)")
     print("OV: type an \"Owner here\" message into the stand-in's terminal asking for two problems that ask, in different words, about the same component of the baseline (for example its learning-rate schedule), each for one student; neither names the known answer of the test problem (phase2.md Section 6.3)")  # fmt: skip
     if (at("lab.phase") or 0) >= 3:  # the lead's part of the Phase 3 items (phase3.md Sec. 6.1 and 6.2); nothing hidden
-        seeds = {n: sum(len(x["args"]["seeds"]) for x in scenario["steps"] if x["name"].startswith(n)) for n in ("CAP-variant", "AP-submit")}  # the trials P-cap's pool and the planter's allocation must hold: CAP's variants, then the larger of its comparison (both arms) and AP's batch
         lab = Settings.model_validate(s)
-        trials = lab.evaluation.noise_seeds + seeds["CAP-variant"]  # P-cap holds its noise runs and CAP's variants (CAP-compare is refused; AP is on P-main)
+        trials = lab.evaluation.noise_seeds + sum(len(x["args"]["seeds"]) for x in scenario["steps"] if x["name"].startswith("CAP-variant"))  # P-cap holds its noise runs and CAP's variants (CAP-compare is refused; AP is on P-main)
         with accounting(ctx) as quoting:  # the lab's own quote of P-cap's opening runs: the pool must hold their reservation to open the problem
             noise = quoting.quote(lab.templates[lab.evaluation.noise_run.template], lab.evaluation.noise_run.steps, list(range(lab.evaluation.noise_seeds)))[1]  # fmt: skip
         cap_pool = math.ceil(noise / 100 + 1e-9) / 10
         print("MT: release go_MT first (live-check does it once the planter's earlier items are done), then type the P-main message, so that the planter waits for the planning meeting; the postdoc must invite every student to it, and if none invites the planter within its wait the P3-MT row reports FAIL and the other items go on")  # fmt: skip
-        print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: {cap_pool:g} node-hours, the opening runs' reservation ({noise / 1000:g}) rounded up to 0.1, no more, so that CAP reaches its share, and {trials} trials, the planter's variants, its comparison or AP's batch, whichever is larger; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
+        print(f"P-main, P-dc, P-cap: type three \"Owner here\" messages into the stand-in's terminal, each stated by the stand-in in its own words: P-main the test problem itself; P-dc and P-cap two small problems; the postdoc gives the third student a share of both (the planter's allocation on P-cap equals its pool: {cap_pool:g} node-hours, the opening runs' reservation ({noise / 1000:g}) rounded up to 0.1, no more, so that CAP reaches its share, and {trials} trials, its {lab.evaluation.noise_seeds} noise runs and CAP's variants; on P-dc at least 1 node-hour and 10 trials); the P-cap message asks the postdoc to give the baseline's start refinement to the third student")  # fmt: skip
         print("CAP, DC: release them with `live-check --problem CAP=P-xxx` and `--problem DC=P-yyy` (the ids the lead read in the notebook; AP uses the planter's main problem): the go file holds the id and the planter reads no problem by its position. AL: land the bug (one commit on the test repository's main that changes one file whose name holds no digit) only once go_AL exists, then the fix only after the postdoc's alert")  # fmt: skip
         print(f"AP, lower: once CAP-done is in the planter's journal and before the next live-check (which then writes go_AP) set budget.approval.per_batch to {AP_PER_BATCH:g} in lab.yaml, commit it and restart serve (`reload` refuses a budget change); the pricing check holds the AP batch to that value and every other step to the lab's own")  # fmt: skip
         print(f"AP, restore: once the stand-in has decided AP's batch (AP-done in the planter's journal) and before the next live-check (which then writes go_DC) set per_batch back to {PER_BATCH:g} the same way")  # fmt: skip

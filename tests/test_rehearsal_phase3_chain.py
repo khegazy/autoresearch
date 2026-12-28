@@ -252,7 +252,11 @@ def test_every_row_of_phase_3_that_needs_only_the_records_holds_in_one_run_of_th
         for w, a in chain3.actors.items()
         if a.end
     }
-    assert not ended, ended
+    assert not ended, (
+        ended,
+        {w: list(journal_of(chain3, w))[-4:] for w in chain3.actors},
+        sorted(p.id for p in rr.list_records(ctx.notebook, rr.Problem)),
+    )  # where each agent was, and the problems: what a release waited for (CI only, 27 Dec 2026)
     assert {m.type for m in list_records(lab.notebook, Meeting)} == {"planning"} and list_records(lab.notebook, Alert) and list_records(lab.notebook, Memo)  # fmt: skip
     failed = {}
     for text, check in rr.phase3_rows(ctx, chain3.items):

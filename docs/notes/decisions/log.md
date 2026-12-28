@@ -4421,3 +4421,42 @@ quiet moment instead.
     may last 150 minutes.
 - **Limits.** A kill inside a call (state `begun` last) still fails the agent, because the call may have been accepted.
 - **Reverse if:** the lab's tools become idempotent per request id. Then any step could be repeated after a restart.
+
+**D-244. How CAP reaches its spending share, and where AP runs (lead, 27 Dec 2026; PR #135, after D-243).**
+- **Why.** The Phase 3 site rehearsals of 27 Dec found three faults that the in-process chain test cannot show, because
+  its fake site prices trials differently and charges them at once:
+  - A 2-seed CAP variant of 2000 steps is charged about 0.01 node-hours at the site. Ten of them never reached
+    `refinement.budget_share` (0.2) of a 1 node-hour pool, so the lab rightly accepted CAP's comparison round.
+  - Gate 8a counts a finished batch at its reserved size (about 0.09 for 2 seeds) until Slurm's measured charge arrives.
+    The planter's next variant was then refused on that reservation, and the final total stayed below the share.
+  - P-cap's opening runs are charged to its pool. In the live lab they are 20 noise runs of 40000 steps, which reserve
+    0.72 node-hours, so the live pool cannot be small.
+- **What is decided.**
+  - `get_trial` reports `charge_final` (`Submission.charge_is_final`: the measured charge arrived, or the trial never
+    started). Each `CAP-wait-<n>` waits for it, so the gate reads final charges only.
+  - The rehearsal's P-cap pool, and the planter's allocation on it, is `CAP_POOL` (0.4 node-hours). CAP has 12 variants.
+  - Live, `live-prepare` prints the pool to ask for: the lab's own quote of P-cap's opening runs, rounded up to 0.1
+    (0.8 node-hours today). The private planter's CAP approach runs at 40000 steps, so a 2-seed variant costs about 0.036
+    and the share (0.16) is passed after about 5 variants. Measured in the live lab: noise runs of 40000 steps ~0.012 each,
+    agent trials of 2000 steps ~0.003, of 40000 steps ~0.018 (median of the visible runs, 27 Dec).
+  - AP's batch (10 seeds, 0.22 reserved, above `AP_PER_BATCH`) runs on the planter's main problem, as AL does, so that
+    it does not compete with CAP for P-cap's pool. This departs from phase3.md Sec. 6.2, which put AP on P-cap.
+  - `restart_serve` waits only for the agents that ran at its stop (a skeptic the lab ended after its critique is not
+    resumed). A console page or login that times out or cannot connect is asked again; a form post that fails still fails
+    the step, since it may have been applied.
+- **Limits.** A lab-fault retry of a CAP trial is in flight while its original is final, so gate 8a can still refuse on
+  the retry's reservation and leave the total below the share (P3-CAP then fails). The live sizing rests on medians of
+  the visible runs; a site whose trials run much faster would need more variants.
+- **Reverse if:** gate 8a counts only final charges (then `charge_final` waits are not needed), or the owner wants AP
+  on P-cap (then P-cap's pool must also hold AP's batch, and CAP needs proportionally more variants).
+
+**D-245. The planter's AL-held waits for the alert hold (lead, 28 Dec 2026; PR #136).**
+- **Why.** Site rehearsal try 8 passed CAP, AP and DC and stopped at AL-held, which read `alert` off the answer of its
+  `submit_trial`. The lab names `alert` only when no other hold applies, and a one-seed batch first waits
+  `packing.wait_minutes` (5 at the site, 0 in the chain test) for company, so the answer named `pack`.
+- **What.** `AL-held-submit` submits; `AL-held` polls `get_trial` until `waiting_for` has `alert`, for at most 150
+  minutes, the driver's own wait for `AL-held` (`MAX_WAIT_MIN[3]`): holds named before `alert` (`qos_limit`,
+  `queue_hold`, ...) can outlast the packing wait.
+  The driver still lands the fix only after `AL-held`, so the fix lands once the trial is held by the alert. `PRICED`
+  prices `AL-held-submit`. The private planter has the same split.
+- **Reverse if:** the lab lists every hold that applies, not only the first.
