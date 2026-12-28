@@ -222,3 +222,18 @@ def test_read_settled_sees_a_file_made_in_a_settled_folder(tmp_path):
     assert read_settled(cache, "d", tmp_path, names) == [] and cache
     write_durable(tmp_path / "a.json", "{}")  # the folder's time moves with the rename
     assert read_settled(cache, "d", tmp_path, names) == ["a.json"]
+
+
+def test_read_settled_sees_a_new_modified_time_alone(tmp_path):
+    """The same inode and the same size: only the modified time tells (an edit in place that touches the file)."""
+    path, cache = tmp_path / "f.txt", {}
+    path.write_text("aaaa")
+    os.utime(path, ns=(10**18, 10**18))
+    assert read_settled(cache, "k", path, path.read_text) == "aaaa" and cache
+    inode = path.stat().st_ino
+    path.write_text("bbbb")  # in place: the same inode and size
+    os.utime(path, ns=(10**18 + 10**9, 10**18 + 10**9))
+    assert (
+        path.stat().st_ino == inode
+        and read_settled(cache, "k", path, path.read_text) == "bbbb"
+    )

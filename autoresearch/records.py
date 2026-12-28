@@ -18,12 +18,15 @@ Agent text never reaches a file unescaped: bodies are built with ``autoresearch.
 (medium ``notebook``) and frontmatter only with ``yaml.safe_dump`` (Sec. 7, "Notebook files").
 """
 
+import contextlib
+import contextvars
+import copy
 import hashlib
 import json
 import re
 import threading
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
@@ -1067,12 +1070,45 @@ def find_record[R: Record](root: Path, cls: type[R], ident_: str) -> tuple[R, st
     raise FileNotFoundError(f"no {cls.KIND} {ident_}")
 
 
+_READ_ONCE: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar(
+    "read_once", default=None
+)
+
+
+@contextlib.contextmanager
+def read_once(seed: dict[Any, Any] | None = None) -> Iterator[None]:
+    """Within the block, :func:`list_records`, :func:`read_decisions` and ``Submission.score_record`` read each thing once.
+
+    For a page's render under the lab's lock, which writes nothing and which every writer of the lab waits for: the page is one
+    moment of the notebook, however many views and tools it asks. Each caller gets a copy. ``seed`` holds what was read before, outside
+    the lock (the console's score records, ``(``"score"``, trial)`` keys), so that none is read again under it.
+    """
+    token = _READ_ONCE.set(dict(seed or {}))
+    try:
+        yield
+    finally:
+        _READ_ONCE.reset(token)
+
+
+def once[K, T](key: K, read: Callable[[], T]) -> T:
+    """Return ``read()``, or inside :func:`read_once` what it returned for ``key`` before (a copy)."""
+    memo = _READ_ONCE.get()
+    if memo is None:
+        return read()
+    if key not in memo:
+        memo[key] = read()
+    return copy.deepcopy(memo[key])
+
+
 def list_records[R: Record](root: Path, cls: type[R]) -> list[R]:
     """Read every record of a kind, in path order (a read of the whole notebook folder; the lab holds hundreds, not millions)."""
-    return [
-        read_record(root, p.relative_to(root).as_posix())[0]
-        for p in glob_records(root, cls)
-    ]  # type: ignore[misc]
+    return once(
+        (root, cls),
+        lambda: [
+            read_record(root, p.relative_to(root).as_posix())[0]
+            for p in glob_records(root, cls)
+        ],
+    )  # type: ignore[return-value]
 
 
 def next_state_id(prefix: str, names: Iterable[str]) -> str:
@@ -1449,7 +1485,9 @@ def append_decision(log: JsonlLog, **entry: object) -> int:
 
 def read_decisions(path: Path) -> list[Decision]:
     """Read and validate every complete line of a decision log (see ``read_jsonl``)."""
-    return [Decision.model_validate(entry) for entry in read_jsonl(path)]
+    return once(
+        path, lambda: [Decision.model_validate(entry) for entry in read_jsonl(path)]
+    )
 
 
 def current_mark(decisions: list[Decision], target: str) -> Decision | None:

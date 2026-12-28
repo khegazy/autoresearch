@@ -4500,8 +4500,28 @@ quiet moment instead.
      the cache and measures the outputs outside the lock (as it already reads trial files, threads and the journal); the
      page under the lock finds each score in one `stat`.
   3. `Submission.spent` works out a batch's charges only when the batch holds a run that matches the call.
-- **Limits.** The page still makes one `stat` for each run and one listing for each `list_records` call under the lock
+- **Limits (of the first step; the second removes the first).** The page still makes one `stat` for each run and one listing for each `list_records` call under the lock
   (about 100 for `/`); the student views repeat the same notebook reads. A change made in place to a settled score or
   record file (nothing in the lab does this) would not show until the file's inode or time changes.
 - **Reverse if:** a writer of score or notebook files is added that changes a file in place, or the file system's
   modified times stop moving when a file is renamed into a folder.
+- **Second step (same day).** The first step left 8,385 file-system calls (6,324 `stat`, 1,817 `scandir`, 244 `open`) under
+  the lock for `/` on the fixture, which on a loaded file system is still minutes. Two further changes:
+  1. `records.read_once` is a block in which `list_records`, `read_decisions` and `Submission.score_record` read each
+     thing once and hand out copies. `Console.answer` opens it around the render, which holds the lab's lock, so the page is
+     one moment of the notebook however many views and tools it asks (the student views, `problem_view` and `ranked` read
+     the same kinds again and again; no signature of the views changed). `Console.read` seeds it with the score records
+     it read before the lock, so the render does no file-system call for a score. A score written between that read and
+     the render shows on the next page.
+  2. `Submission.spent` finds a batch's matching runs once.
+- **Measured, file-system calls under the lock (before, after this step).** `/` 8,385 to 294 (166 `stat`, 127 `scandir`, 1
+  `open`); `/experiments` 7,508 to 242; `/needs` 36 to 30; `/timeline` 2 to 2. Time under the lock: `/` 1.6 s to 0.69 s,
+  `/experiments` 1.5 s to 0.77 s. What remains is one listing and one `stat` for each notebook record of each kind
+  and one listing of the candidates of each problem for each `ranked` call.
+- **Review fixes of the first step.** The dashboard and the experiments list are read the same way after a form post
+  (`ACTION_PAGE`), so the owner's storage figure no longer disappears after `POST /direction`. The scores and the storage
+  figure are read apart; `outputs_kept` walks the folder and skips a copy that went meanwhile; `score_record` re-raises a
+  `FileNotFoundError` from inside the read (only a missing folder means "not scored"); the hidden `lab.io` event for an
+  unreadable score file is sent once also when two threads meet it.
+- **Reverse the second step if:** a writer of notebook files is added that does not wait for the lab's lock (then a page could show a
+  record that is a moment old: harmless, but `read_once` must not be opened around a block that writes).

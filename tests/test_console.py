@@ -715,6 +715,25 @@ def test_the_dashboard_reads_each_score_record_once_and_always_shows_the_newest(
     assert scores_read() and all(p.parent == folder for p in scores_read())  # only the changed run's folder is read again (and again while it is too new to keep)  # fmt: skip
 
 
+def test_the_dashboard_after_a_form_keeps_the_outputs_figure_and_reads_each_kind_of_record_once(
+    rig, monkeypatch
+):
+    """``/`` is also the page after ``POST /direction``: it is read the same way (review of a8c26ac, M1); one page reads each kind of notebook record once."""
+    one_trial(rig.lab)
+    assert "hidden outputs kept (MiB)" in rig.get("/").text
+    globbed = []
+    real = console.list_records.__globals__["glob_records"]
+    monkeypatch.setitem(console.list_records.__globals__, "glob_records", lambda root, cls, ident_=None: globbed.append(cls) or real(root, cls, ident_))  # fmt: skip
+    got = rig.act("/direction", title="Solve Poisson fast", goal="the goal")
+    assert got.status_code == 200 and "hidden outputs kept (MiB)" in got.text
+    globbed.clear()
+    assert (
+        rig.get("/").status_code == 200
+        and globbed
+        and max(globbed.count(cls) for cls in set(globbed)) == 1
+    )
+
+
 # ------------------------------------------------------------------------------ R-SHOW
 
 

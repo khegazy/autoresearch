@@ -1266,3 +1266,72 @@ def test_a_malformed_candidate_is_refused(change):
     )  # fmt: skip
     with pytest.raises(ValueError):
         Candidate(**{**fields, **change})
+
+
+def alert(n: int, reason: str) -> Alert:
+    return Alert(
+        id=f"AL-000{n}",
+        scope={"paths": ["a.py"]},
+        reason=reason,
+        main_commit="a" * 40,
+        **BASE,
+    )
+
+
+def test_a_record_that_has_settled_is_read_once_and_a_rewrite_shows(nb):
+    """``read_record`` keeps a record while its file is unchanged; a rewrite (``write_record``) is seen at once, even a settled one."""
+    path = write_record(nb, alert(1, "old text"))
+    os.utime(path, ns=(10**18, 10**18))  # well past the settle time
+    parsed, real = [], yaml.safe_load
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(yaml, "safe_load", lambda text: parsed.append(1) or real(text))
+        assert read_record(nb, path.relative_to(nb).as_posix())[0].reason == "old text"
+        assert (
+            read_record(nb, path.relative_to(nb).as_posix())[0].reason == "old text"
+            and len(parsed) == 1
+        )  # kept
+        write_record(nb, alert(1, "new text"))
+        assert read_record(nb, path.relative_to(nb).as_posix())[0].reason == "new text"
+        assert len(parsed) == 2
+
+
+def test_read_once_reads_each_kind_and_log_once_gives_copies_and_ends_with_the_block(
+    nb,
+):
+    from autoresearch.records import list_records, read_once
+
+    write_record(nb, alert(1, "one"))
+    log = JsonlLog(nb / "decisions.jsonl")
+    append_decision(
+        log,
+        kind="budget_allocation",
+        by="postdoc",
+        target="student1-g1",
+        value={"problem": "P-001", "node_hours_milli": 5000, "trials": 50},
+    )
+    seen = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            records,
+            "glob_records",
+            lambda root, cls, ident_=None: seen.append(cls) or [],
+        )
+        assert (
+            list_records(nb, Alert) == []
+            and list_records(nb, Alert) == []
+            and len(seen) == 2
+        )  # no block: every call reads
+        seen.clear()
+        with read_once({("seeded", 1): "kept"}):
+            assert (
+                list_records(nb, Alert) == []
+                and list_records(nb, Alert) == []
+                and len(seen) == 1
+            )
+            assert records.once(("seeded", 1), lambda: "read") == "kept"
+            first = read_decisions(nb / "decisions.jsonl")
+            first.clear()  # a caller may change what it got
+            assert len(read_decisions(nb / "decisions.jsonl")) == 1
+    assert [a.id for a in list_records(nb, Alert)] == [
+        "AL-0001"
+    ]  # real reads again once the block has ended
