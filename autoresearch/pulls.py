@@ -87,7 +87,11 @@ HTTPS = (
     "protocol.https.allow=always",
     "-c",
     "credential.helper=",
-)  # the one place ``protocol.allow=never`` is lifted, for https only
+    "-c",
+    "http.lowSpeedLimit=1",
+    "-c",
+    "http.lowSpeedTime=60",
+)  # the one place ``protocol.allow=never`` is lifted, for https only; a transfer stalled for a minute ends (the poll's fetch runs under the lab's lock, D-250)
 
 
 class GitHubError(RuntimeError):
@@ -147,7 +151,7 @@ def fenced(text: str) -> str:
 def adopt_main(root: Path, project: ProjectKeys, new: str, events: JsonlLog) -> bool:
     """Move the lab's ``main_branch`` to commit ``new``, publish it and tell every agent (``main.moved``), unless the lab's own is not an ancestor of ``new`` (the lab never goes back).
 
-    Both ways to bring the owner's ``main`` in call this: :meth:`Pulls.fetch_main` (a merged pull request) and
+    Both ways to bring the owner's ``main`` in call this: :meth:`Pulls.fetch_main` (each poll of GitHub, D-250) and
     :func:`~autoresearch.lab_manager.follow_main` (``serve``'s start, a lab with no ``github`` settings). The lab's ``main`` is the
     ``refs/heads/<main_branch>`` of ``<root>/project``; it is pushed to ``<root>/mirror.git`` (where agents clone from) as ``main`` and to
     ``<root>/project-hidden`` as ``refs/lab/main`` (that clone has ``main`` checked out). The pushes come first and the lab's own ``main``
@@ -660,13 +664,14 @@ class Pulls:
         Returns
         -------
         bool
-            ``True`` if the lab's ``main`` is GitHub's now; ``False`` if GitHub's fast-forwards student work (:func:`adopt_main`): nothing moved,
-            and the owner is told once per refused ``main`` (``main.diverged``), which is no failure of GitHub.
+            ``True`` if the lab's ``main`` is GitHub's now; ``False`` if GitHub's does not hold the lab's (the lab never goes back) or
+            fast-forwards student work (:func:`adopt_main`): nothing moved, and the owner is told once per refused ``main`` (``main.diverged``),
+            which is no failure of GitHub.
 
         Raises
         ------
         GitHubError
-            The fetch failed, or the lab's ``main`` is not an ancestor of GitHub's (the lab never goes back).
+            The fetch failed.
         """
         name = self.sub.lab.project.main_branch
         self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:{GITHUB_MAIN_REF}")  # fmt: skip
@@ -677,14 +682,13 @@ class Pulls:
             if adopt_main(self.sub.root, self.sub.lab.project, new, self.sub.events):
                 self.dirty = True  # the pending branch is main plus the open pull requests: rebuilt on the new main
                 return True
-        except StudentWorkError as refusal:
-            if self.refused != str(refusal):
-                self.refused = str(refusal)
-                emit(self.sub.events, "main.diverged", name, f"GitHub's {refusal}")
-            return False
-        raise GitHubError(
-            f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
-        )
+            refusal = f"{name} {new[:12]} does not contain the lab's {name}, so it was not adopted"  # fmt: skip
+        except StudentWorkError as error:
+            refusal = str(error)
+        if self.refused != refusal:
+            self.refused = refusal
+            emit(self.sub.events, "main.diverged", name, f"GitHub's {refusal}")
+        return False
 
     def rebuild(self, ready: list[PullRequest]) -> None:
         """Make the pending branch from the :meth:`usable`, non-conflicting open pull requests ``ready`` (:meth:`step`, item 4), publish it to the mirror, and mark conflicts."""

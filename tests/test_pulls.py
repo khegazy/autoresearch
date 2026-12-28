@@ -1349,20 +1349,25 @@ def test_the_owners_own_commit_on_githubs_main_reaches_the_lab_at_the_next_poll_
     assert gh.pulls.records()[0].state == "open" and not gh.events("github.failed")
 
 
-def test_a_github_main_that_drops_the_labs_main_is_not_adopted_and_is_a_failed_poll(gh, tmp_path):  # fmt: skip
-    """GitHub's ``main`` rewritten so that it no longer holds the lab's (a force push): the lab keeps its ``main``, and four such polls tell the owner (``github.failed``) once (D-250)."""
+def test_a_github_main_that_drops_the_labs_main_is_not_adopted_and_is_told_once_as_no_github_failure(gh, tmp_path):  # fmt: skip
+    """GitHub's ``main`` rewritten so that it no longer holds the lab's (a force push): the lab keeps its ``main`` and tells the owner once
+    (``main.diverged``, as ``follow_main`` does), and many such polls are no failure of GitHub (D-250)."""
     first = owner_commit(gh, tmp_path)
     gh.pulls.step()
     assert gh.main() == first
-    owner_commit(
+    other = owner_commit(
         gh, tmp_path, "other.py", parent="HEAD~1"
     )  # a sibling of ``first``: GitHub's main lacks it now
     for _ in range(FAILURES_BEFORE_PING + 2):
         gh.pulls.next_poll = EPOCH
         gh.pulls.step()
     assert gh.main() == first and len(gh.events("main.moved")) == 1
-    (failed,) = gh.events("github.failed")
-    assert "was not adopted" in failed["summary"]
+    (told,) = gh.events("main.diverged")
+    assert (
+        other[:12] in told["summary"]
+        and "does not contain the lab's main" in told["summary"]
+    )
+    assert not gh.events("github.failed") and gh.pulls.failures == 0
 
 
 def test_a_main_that_fast_forwards_student_work_is_told_once_and_is_no_github_failure(

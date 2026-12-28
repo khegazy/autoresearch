@@ -4561,8 +4561,13 @@ quiet moment instead.
   pull request still fetches it before its record is closed. `fetch_main` now returns at once when GitHub's `main` is the
   lab's (adopt_main moves the lab's `main` last, after its pushes, so such a `main` was published); returns `False` and
   tells the owner once (`main.diverged`) when it fast-forwards student work (the handling that was inline in the merged
-  branch, now in one place); marks the pending branch for a rebuild when `main` moved; and raises `GitHubError` when
-  GitHub's `main` does not hold the lab's, which now counts as a failed poll, so a force-pushed `main` reaches the owner
-  as `github.failed` after four polls.
+  branch, now in one place); marks the pending branch for a rebuild when `main` moved; and treats a GitHub `main` that
+  does not hold the lab's (a force push) the same way: kept out and told once as `main.diverged`, as `follow_main` does,
+  not as a failed poll (`github.failed` describes an outage and would mask a real one). Git's transfers with GitHub now
+  end after a minute with no data (`http.lowSpeedLimit` 1, `http.lowSpeedTime` 60): the poll's fetch runs under the lab's lock.
+- **Review (same day, Opus).** No high finding. The two medium ones are in the decision above (the diverged `main`, the
+  stall limit); the stale docstrings and the event table are updated. Not done: the early return compares with the
+  clone's `main`, not the mirror's, so a clone deleted and re-made by hand while the mirror is stale is republished only
+  when GitHub's `main` moves next.
 - **Cost.** One `git fetch` of `main` every `github.poll_minutes` (5 by default).
 - **Reverse if:** the lab gets a push notification from GitHub (a webhook) instead of polling.
