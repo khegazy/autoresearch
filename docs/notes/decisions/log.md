@@ -4645,4 +4645,7 @@ quiet moment instead.
 - **What is changed.** `mail.accepts` (a list of domains, default empty, meaning any) in the site file. `lab_manager.Mail` refuses an
   `owner` whose domain is not one of them or a subdomain of one, without naming the address. `serve` and `ping-check` load the site
   file, so both refuse it before any agent starts. The example site file and the setup page give Perlmutter's two domains.
+- **Review (same day, Opus).** High, fixed: pydantic's error text shows the start and end of the `mail` block it refused, so an
+  `owner` written first was printed by `ping-check` and in `serve`'s traceback; the config models (`_Keys`) now set
+  `hide_input_in_errors`. Low, fixed: `accepts` entries are stripped of spaces, a leading `@` or `.`, and case.
 - **Reverse if:** a site's mail system relays to any address (then leave `accepts` out there).

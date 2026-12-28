@@ -161,7 +161,9 @@ RELOAD_WAIT_S = 120.0  # a reload waits this long for the lab's lock
 class _Keys(BaseModel):
     """Only the keys 9a reads; the full ``lab.yaml`` model (spec Section 2) replaces these."""
 
-    model_config = ConfigDict(extra="ignore", frozen=True)
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, hide_input_in_errors=True
+    )  # an error never echoes a value: the site file holds the owner's address (D-252)
 
 
 class LabPaths(_Keys):
@@ -286,9 +288,10 @@ class Mail(_Keys):
     def _deliverable(self) -> Mail:
         """Refuse an ``owner`` the site's mail system would bounce: ``sendmail`` still exits 0 and the bounce comes later by mail, so no send can tell (D-252)."""
         domain = self.owner.rpartition("@")[2].lower()
-        if self.accepts and not any(
-            domain == d or domain.endswith("." + d) for d in self.accepts
-        ):
+        accepts = [
+            d.strip().lstrip("@.").lower() for d in self.accepts
+        ]  # "@lbl.gov", ".lbl.gov" and "LBL.gov" mean lbl.gov
+        if accepts and not any(domain == d or domain.endswith("." + d) for d in accepts if d):  # fmt: skip
             raise ValueError(f"mail.owner is not an address at {' or '.join(self.accepts)} (mail.accepts): the site's mail system would bounce it")  # fmt: skip
         return self
 

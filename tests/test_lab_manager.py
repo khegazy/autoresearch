@@ -1702,3 +1702,9 @@ def test_a_mail_owner_outside_the_domains_the_site_delivers_to_is_refused_withou
     assert (
         Mail(sendmail="/usr/sbin/sendmail", owner="me@example.edu").accepts == []
     )  # left out: any
+    for spelled in ("@LBL.gov", " .lbl.gov "):
+        assert Mail(sendmail="/usr/sbin/sendmail", owner="me@lbl.gov", accepts=[spelled]).owner == "me@lbl.gov"  # fmt: skip
+    # validated as the site file is, with the owner first: pydantic's error text would show the start of the block (review of D-252)
+    with pytest.raises(ValueError) as caught:
+        SiteYaml.model_validate({"containers": {}, "mail": {"owner": "me@example.edu", "sendmail": "/usr/sbin/sendmail", "accepts": ["lbl.gov"]}})  # fmt: skip
+    assert "me@example" not in str(caught.value)
