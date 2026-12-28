@@ -4548,3 +4548,21 @@ quiet moment instead.
   future step that expects a refusal from a later gate is still priced.
 - **Reverse if:** the noise and baseline runs stop counting against a problem's pool, or the comparison of a refinement
   gets a share of its own; then the comparison would again reach gate 8a.
+
+**D-250. A lab with GitHub settings fetches GitHub's `main` at every poll, not only when one of its pull requests merges (lead, 28 Dec 2026; found preparing AL in the live acceptance run).**
+
+- **What was wrong.** `Pulls.step` called `fetch_main` only for a lab pull request that GitHub showed merged, and
+  `follow_main` (at `serve`'s start) does nothing in a lab with `github` settings, because GitHub is the source of `main`.
+  A commit the owner lands on GitHub's `main` by any other way (a direct push, or a pull request from a branch that is
+  not a lab branch) therefore never reached the lab, its students or the hidden clone, until some lab pull request merged.
+  The phase-3 plan (Sec. 6.2, item AL) says the lab adopts the new `main` at its next poll of GitHub, and AL needs exactly
+  that: the lead lands the bug on the protected `main`, and the planter waits for the mirror's `main` to move.
+- **Decision.** Each poll fetches GitHub's `main` once, before the pull requests are read (`fetch_main`), and a merged
+  pull request still fetches it before its record is closed. `fetch_main` now returns at once when GitHub's `main` is the
+  lab's (adopt_main moves the lab's `main` last, after its pushes, so such a `main` was published); returns `False` and
+  tells the owner once (`main.diverged`) when it fast-forwards student work (the handling that was inline in the merged
+  branch, now in one place); marks the pending branch for a rebuild when `main` moved; and raises `GitHubError` when
+  GitHub's `main` does not hold the lab's, which now counts as a failed poll, so a force-pushed `main` reaches the owner
+  as `github.failed` after four polls.
+- **Cost.** One `git fetch` of `main` every `github.poll_minutes` (5 by default).
+- **Reverse if:** the lab gets a push notification from GitHub (a webhook) instead of polling.

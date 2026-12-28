@@ -1314,6 +1314,57 @@ def test_a_report_names_the_pull_requests_its_trials_ran_on(gh):
     assert report.pending_capabilities == ["PR-7"]
 
 
+def owner_commit(gh, tmp_path, name="hotfix.py", parent="main"):
+    """The owner's own commit on GitHub's ``main``, made in a clone of GitHub's repository and pushed (no pull request); return it."""
+    clone = tmp_path / "owner"
+    if not clone.exists():
+        git(tmp_path, "clone", "-q", gh.bare, clone)
+    git(clone, "fetch", "-q", "origin", "main"), git(clone, "checkout", "-q", "-B", "main", "FETCH_HEAD" if parent == "main" else parent)  # fmt: skip
+    (clone / name).write_text(f"{name}\n")
+    git(clone, "add", "-A"), git(clone, "commit", "-qm", f"owner: {name}")
+    git(clone, "push", "-qf", "origin", "HEAD:refs/heads/main")
+    return git(clone, "rev-parse", "HEAD")
+
+
+def test_the_owners_own_commit_on_githubs_main_reaches_the_lab_at_the_next_poll_once(gh, tmp_path):  # fmt: skip
+    """The owner lands a commit on GitHub's ``main`` with no pull request of the lab (phase3.md, AL): the next poll adopts and publishes it, tells every agent once
+    (``main.moved``) and rebuilds the pending branch on it; a later poll changes nothing (D-250)."""
+    gh.opened()
+    gh.pulls.step()
+    before, pending = (
+        gh.main(),
+        git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/pending"),
+    )
+    new = owner_commit(gh, tmp_path)
+    for _ in range(2):
+        gh.pulls.next_poll = EPOCH
+        gh.pulls.step()
+    assert gh.main() == new != before
+    assert git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/main") == new
+    assert git(gh.p.root / "project-hidden", "rev-parse", "refs/lab/main") == new
+    (moved,) = gh.events("main.moved")
+    assert before in moved["summary"] and new in moved["summary"]
+    rebuilt = git(gh.p.root / "mirror.git", "rev-parse", "refs/heads/pending")
+    assert rebuilt != pending and git(gh.p.root / "mirror.git", "merge-base", "--is-ancestor", new, rebuilt) == ""  # fmt: skip
+    assert gh.pulls.records()[0].state == "open" and not gh.events("github.failed")
+
+
+def test_a_github_main_that_drops_the_labs_main_is_not_adopted_and_is_a_failed_poll(gh, tmp_path):  # fmt: skip
+    """GitHub's ``main`` rewritten so that it no longer holds the lab's (a force push): the lab keeps its ``main``, and four such polls tell the owner (``github.failed``) once (D-250)."""
+    first = owner_commit(gh, tmp_path)
+    gh.pulls.step()
+    assert gh.main() == first
+    owner_commit(
+        gh, tmp_path, "other.py", parent="HEAD~1"
+    )  # a sibling of ``first``: GitHub's main lacks it now
+    for _ in range(FAILURES_BEFORE_PING + 2):
+        gh.pulls.next_poll = EPOCH
+        gh.pulls.step()
+    assert gh.main() == first and len(gh.events("main.moved")) == 1
+    (failed,) = gh.events("github.failed")
+    assert "was not adopted" in failed["summary"]
+
+
 def test_a_main_that_fast_forwards_student_work_is_told_once_and_is_no_github_failure(
     gh,
 ):

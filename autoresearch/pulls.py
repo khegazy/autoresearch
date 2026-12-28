@@ -555,7 +555,8 @@ class Pulls:
         """One pass under the lab's lock (spec Sec. 5.5.6, items 4 to 6): poll, repair, tag, rebuild the pending branch, start the bug-fix reruns.
 
         1. **Poll**, when ``github.poll_minutes`` have passed: one list call takes up any pull request of a lab branch that has no record (a crash lost it;
-           its ``finding`` is the lab's own intent, never GitHub's text), then each open one is read by number. The head GitHub shows becomes the record's
+           its ``finding`` is the lab's own intent, never GitHub's text), and GitHub's ``main`` is fetched (:meth:`fetch_main`), so the owner's own commits
+           reach the lab too (D-250); then each open one is read by number. The head GitHub shows becomes the record's
            ``head`` (and joins ``heads`` if it is new) *before* anything else is done with the answer, so a rejection covers what GitHub shows. Merged
            (``merged`` is the boolean true): fetch ``main`` into the lab's clones (a failure leaves the record open for the next poll). Closed without a
            merge: :meth:`reject` with the actor on the record (``closed_by``, set by the button) or ``owner``. A pull request whose poll fails *for any
@@ -590,6 +591,10 @@ class Pulls:
                     continue  # a branch of some other lab's approach
                 except Exception as error:  # whatever fails for one pull request is that one's failure (not KeyboardInterrupt or SystemExit)
                     failed = error
+            try:  # GitHub's ``main`` at each poll, so the owner's own commits reach the lab too, not only a merged pull request (D-250)
+                self.fetch_main()
+            except Exception as error:  # as below
+                failed = error
             for pr in (p for p in self.records() if p.state == "open"):
                 try:
                     seen = self.call("GET", f"/pulls/{pr.id[3:]}")
@@ -599,17 +604,7 @@ class Pulls:
                     ):  # what GitHub has now is the head; one the record lacks joins ``heads``. ``save`` validates it
                         pr = self.save(pr, head=sha, heads=pr.heads if sha in pr.heads else [*pr.heads, sha])  # fmt: skip
                     if seen.get("merged") is True:
-                        try:
-                            self.fetch_main()
-                        except StudentWorkError as refusal:  # not a failure of GitHub: told once per refused ``main``, the pull request is looked at again at the next poll
-                            if self.refused != str(refusal):
-                                self.refused = str(refusal)
-                                emit(
-                                    sub.events,
-                                    "main.diverged",
-                                    sub.lab.project.main_branch,
-                                    f"GitHub's {refusal}",
-                                )
+                        if not self.fetch_main():  # refused (student work): the pull request is looked at again at the next poll
                             continue
                         self.save(pr, state="merged")
                         emit(sub.events, "pr.merged", pr.id, f"{pr.id} was merged into main")  # fmt: skip
@@ -657,18 +652,39 @@ class Pulls:
         for student in sorted({r.student for r in runs.values() if r.commit in hit}):
             emit(sub.events, "capability.rejected", pr.id, f"{pr.id}, a pull request your trials ran on, was rejected: those trials no longer count", data={"agent": student})  # fmt: skip
 
-    def fetch_main(self) -> None:
+    def fetch_main(self) -> bool:
         """Bring GitHub's ``main`` into the lab (spec Sec. 5.5.6, item 4): fetch it, move the lab's ``main`` to it, and publish it to the mirror and the hidden clone.
 
-        Refused (``GitHubError``) unless the lab's ``main`` is an ancestor of GitHub's (the lab never goes back); ``StudentWorkError`` when GitHub's ``main`` fast-forwards student work (:func:`adopt_main`).
+        Called at each poll (D-250) and for each merged pull request. A ``main`` the lab already has changes nothing.
+
+        Returns
+        -------
+        bool
+            ``True`` if the lab's ``main`` is GitHub's now; ``False`` if GitHub's fast-forwards student work (:func:`adopt_main`): nothing moved,
+            and the owner is told once per refused ``main`` (``main.diverged``), which is no failure of GitHub.
+
+        Raises
+        ------
+        GitHubError
+            The fetch failed, or the lab's ``main`` is not an ancestor of GitHub's (the lab never goes back).
         """
         name = self.sub.lab.project.main_branch
         self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", self.remote, f"+{self.sub.lab.project.main_ref}:{GITHUB_MAIN_REF}")  # fmt: skip
         new = lab_git(self.project, "rev-parse", "--verify", GITHUB_MAIN_REF)
-        if not adopt_main(self.sub.root, self.sub.lab.project, new, self.sub.events):
-            raise GitHubError(
-                f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
-            )
+        if new == lab_git(self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref):  # fmt: skip
+            return True  # adopt_main moves the lab's main last, after its pushes: a main the lab has was published
+        try:
+            if adopt_main(self.sub.root, self.sub.lab.project, new, self.sub.events):
+                self.dirty = True  # the pending branch is main plus the open pull requests: rebuilt on the new main
+                return True
+        except StudentWorkError as refusal:
+            if self.refused != str(refusal):
+                self.refused = str(refusal)
+                emit(self.sub.events, "main.diverged", name, f"GitHub's {refusal}")
+            return False
+        raise GitHubError(
+            f"GitHub's {name} does not contain the lab's {name}; it was not adopted"
+        )
 
     def rebuild(self, ready: list[PullRequest]) -> None:
         """Make the pending branch from the :meth:`usable`, non-conflicting open pull requests ``ready`` (:meth:`step`, item 4), publish it to the mirror, and mark conflicts."""
