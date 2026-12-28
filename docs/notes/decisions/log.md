@@ -4460,3 +4460,15 @@ quiet moment instead.
   The driver still lands the fix only after `AL-held`, so the fix lands once the trial is held by the alert. `PRICED`
   prices `AL-held-submit`. The private planter has the same split.
 - **Reverse if:** the lab lists every hold that applies, not only the first.
+
+**D-246. P3-AL-b dates an agent's event cursor by the first check that sees it past the alert (lead, 28 Dec 2026).**
+- **Why.** Site rehearsal try 9 passed RF, DC, CAP and AL-a and failed P3-AL-b: the scripted students had finished their
+  steps and were parked, taking their news by the `post_tool` hook every 30 s. The lab nudges only an agent whose turn
+  ended, and a parked agent writes no record, so neither a nudge nor an act dated its reading of the alert. A real
+  agent that reads the alert and writes nothing for half an hour would fail the same way.
+- **What.** The row also counts the time a check first sees the agent's `last_event_seq` (moved by the hook that told
+  the news) at or past the alert's `seq`, kept by alert in `<root>/driver/al_cursor.json`. The rehearsal stage checks
+  the row right after the planter's trial is held, before it lands the fix; live, `live-check` must run within the half
+  hour, as it already had to for the nudges.
+- **Limit.** A cursor first seen after the half hour leaves the agent pending, not passed: the time it moved is unknown.
+- **Reverse if:** the lab records when it told an agent of an event.

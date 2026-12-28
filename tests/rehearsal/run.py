@@ -2021,7 +2021,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
 
     The one definition of the rows, as :func:`phase2_rows`: :func:`phase2` (stage ``phase3``) waits on each predicate, :func:`live_check` evaluates each once. A predicate reads the lab's records and the
     variables of the planter's own steps (``dc_problem``, ``cap_approach``, ``al_file``, ... of ``tests/rehearsal/p3_items.json``); it prints nothing and names no slot. A row that can no longer pass raises :class:`RowFailedError`.
-    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end and its charge to be final (``get_trial``'s ``charge_final``: measured, or never started) before it asks for the next (``CAP-wait-<n>``), else the gate refuses on reservations that the final charges take back below the share (the site rehearsal of 27 Dec 2026: a 2-seed batch reserves ~0.09 node-hours and is charged ~0.01); P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``) or last act (:func:`autoresearch.control.progress_times`) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
+    Read from the records, so a limit of each reading is named here: P3-CAP reads the lab's own accounting (:func:`accounting`: ``Submission.spent`` and ``pool``, the numbers of gate 8a, pool extensions included), so the item waits for each batch to end and its charge to be final (``get_trial``'s ``charge_final``: measured, or never started) before it asks for the next (``CAP-wait-<n>``), else the gate refuses on reservations that the final charges take back below the share (the site rehearsal of 27 Dec 2026: a 2-seed batch reserves ~0.09 node-hours and is charged ~0.01); P3-AL-b has no record of the time an agent's event cursor passed the alert, so it takes the time of the agent's last nudge (``state/agents/<id>/nudges``), last act (:func:`autoresearch.control.progress_times`) or the first check that saw its cursor past the alert (``<root>/driver/al_cursor.json``) within 30 minutes, which a later nudge or act can hide (such an agent stays PENDING; one with none after the alert FAILs): run ``live-check`` within the half hour; the
     away row checks who was stopped between ``away.on`` and ``away.off`` and runs now, not in which order; P4-PG logs in to the stand-in's console only (the owner's password is not the driver's), at the pages
     of :data:`autoresearch.console.PAGES` and one detail page of each kind it can name, and wants an id created after the baseline on the five pages that list records. P4-PI reads the sent log; ``ping-check``
     posts, so the live lab's is run by hand (and the owner confirms the Slack message and the email), the rehearsal's (inbox only) is run once here.
@@ -2091,13 +2091,24 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         if not (event := alert_event()):
             return False
         raised, progress = datetime.fromisoformat(event["at"].replace("Z", "+00:00")).timestamp(), progress_times(ctx.notebook, ctx.state)
+        # The cursor (``last_event_seq``, moved by the hook that told the news) has no time: the first check that sees it past the alert dates it,
+        # in ``<root>/driver/al_cursor.json`` by alert, so it is evidence only when the row is checked within the half hour (the stage does so;
+        # live, ``live-check``). A scripted agent parked after its steps takes its news by the hook and acts no more (site rehearsal try 9, 28 Dec 2026).
+        file = ctx.root / "driver" / "al_cursor.json"
+        seen = json.loads(file.read_text()) if file.exists() else {}
+        cursors = seen.setdefault(event["subject"], {})
+        for agent, record in agents(ctx).items():
+            if record.get("last_event_seq", 0) >= event["seq"]:
+                cursors.setdefault(agent, time.time())
+        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_durable(file, json.dumps(seen) + "\n", 0o600)
 
-        def evidence(agent: str) -> list[float]:  # the times of its last nudge (``state/agents/<id>/nudges``) and last act; the cursor (``last_event_seq``) has no time, so it is not read
+        def evidence(agent: str) -> list[float]:  # the times of its last nudge (``state/agents/<id>/nudges``), its last act and its cursor first seen past the alert
             try:
                 nudged = json.loads((ctx.state / "agents" / agent / "nudges").read_text())[1]
             except (OSError, ValueError, IndexError):
                 nudged = None
-            return [t for t in (nudged, progress.get(agent)) if t is not None and t >= raised]
+            return [t for t in (nudged, progress.get(agent), cursors.get(agent)) if t is not None and t >= raised]
 
         ran = [a for a, r in agents(ctx).items() if r["state"] == "running" and role_of(a) in (*CHECKER_ROLES, "student", "postdoc") and (r["started_at"] or "9") <= event["at"]]
         behind = [a for a in ran if not evidence(a) or min(evidence(a)) > raised + 1800]  # a later nudge or act may hide an earlier one: that agent stays pending, and only one with none after the alert fails
@@ -2283,6 +2294,7 @@ def phase2(ctx: Ctx) -> None:
         expect(ctx, "the planter's AL approach is agreed", lambda: "AL-agreed" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
         land_on_main(ctx, fix=False)
         expect(ctx, "the alert is raised and the planter's trial at the bug is held", lambda: events(ctx, "alert.raised") and "AL-held" in done_steps(ctx, ctx.planter), MAX_WAIT_MIN[ctx.phase])
+        expect(ctx, "P3-AL-b, checked within the half hour", next(r for w, r in acceptance_rows(ctx, items) if w.startswith("P3-AL-b")), 30)  # its cursors are dated only by a check
         land_on_main(ctx, fix=True)
     stop("memory headroom")  # read once, here
     for what, ready in acceptance_rows(ctx, items):

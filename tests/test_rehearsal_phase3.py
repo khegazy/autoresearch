@@ -720,7 +720,7 @@ def iso(epoch):
 def test_p3_al_b_needs_each_session_that_ran_at_the_alert_nudged_or_active_within_half_an_hour(
     lab3,
 ):
-    """No record gives the time a session's cursor passed the alert: the times of its last nudge (``nudges``) and its last act (``progress_times``) stand in for it, and the cursor is not read."""
+    """No record gives the time a session's cursor passed the alert: the times of its last nudge (``nudges``) and its last act (``progress_times``) stand in for it (a cursor before the alert is no evidence)."""
     alert_lab(lab3)
     rig, now = lab3.rig, time.time()
     raised = now - 600
@@ -749,6 +749,24 @@ def test_p3_al_b_needs_each_session_that_ran_at_the_alert_nudged_or_active_withi
     assert lab3.row("P3-AL-b")()  # nor one that started after the alert
 
 
+def test_p3_al_b_dates_a_cursor_past_the_alert_by_the_first_check_that_sees_it(lab3):
+    """Site rehearsal try 9 (28 Dec 2026): a scripted agent parked after its steps takes its news by its hook and acts no more, and the lab
+    nudges only an agent whose turn ended. Its cursor past the alert, seen by a check within the half hour, is the evidence."""
+    alert_lab(lab3)
+    rig, raised = lab3.rig, time.time() - 600
+    lab3.monkeypatch.setattr(rr, "progress_times", lambda notebook, state: {})
+    seq = lab3.event("alert.raised", "AL-0001", at=iso(raised))
+    rig.agent_record("postdoc", last_event_seq=seq)
+    rig.agent_record(PLANTER, last_event_seq=seq - 1)
+    assert not lab3.row("P3-AL-b")()  # the planter's cursor is before the alert
+    rig.agent_record(PLANTER, last_event_seq=seq + 5)
+    assert lab3.row("P3-AL-b")()
+    seen = json.loads((lab3.ctx.root / "driver" / "al_cursor.json").read_text())
+    assert set(seen["AL-0001"]) >= {"postdoc", PLANTER}
+    first = seen["AL-0001"]["postdoc"]
+    assert lab3.row("P3-AL-b")() and json.loads((lab3.ctx.root / "driver" / "al_cursor.json").read_text())["AL-0001"]["postdoc"] == first  # fmt: skip
+
+
 def test_p3_al_b_fails_for_a_session_with_no_nudge_and_no_act_after_the_alert_but_not_for_a_late_one(
     lab3,
 ):
@@ -756,10 +774,10 @@ def test_p3_al_b_fails_for_a_session_with_no_nudge_and_no_act_after_the_alert_bu
     rig, raised = lab3.rig, time.time() - 3600
     lab3.monkeypatch.setattr(rr, "progress_times", lambda notebook, state: {})
     lab3.event("alert.raised", "AL-0001", at=iso(raised))
+    rig.agent_record("postdoc", last_event_seq=0)
     rig.agent_record(
-        "postdoc", last_event_seq=99
-    )  # the cursor is not read: 99 is no evidence
-    rig.agent_record(PLANTER, last_event_seq=99)
+        PLANTER, last_event_seq=99
+    )  # past the alert, but first seen an hour after it: late, as the nudge below
     nudged_late = lab3.ctx.state / "agents" / PLANTER / "nudges"
     nudged_late.write_text(
         json.dumps([1, raised + 2400])
