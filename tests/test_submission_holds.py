@@ -592,6 +592,25 @@ def test_an_open_alert_holds_a_trial_whose_commit_has_the_alerted_file_unchanged
     assert lab.sub.state(t) == "approved" and waiting(lab, t) == []
 
 
+def test_an_alerted_trial_of_a_part_filled_batch_waits_for_pack_first_and_then_for_the_alert(
+    tmp_path,
+):
+    """``alert`` is named only when no earlier hold applies (site rehearsal try 8, 28 Dec 2026, D-245): a scripted step that reads the hold must poll."""
+    clock = Clock()
+    lab = with_project(tmp_path, lab_changes=PACK, clock=clock)
+    lab.commit(**{"other.py": "y = 2\n"})
+    alert(lab, {"paths": ["model.py"]})
+    [t] = (x["id"] for x in submit(lab, seeds=[0])["trials"])
+    lab.sub.step()
+    assert (lab.sub.state(t), waiting(lab, t)) == ("pending", ["pack"])
+    clock.frozen = submitted(lab, t) + timedelta(minutes=5)
+    lab.sub.step()
+    assert (lab.sub.state(t), waiting(lab, t)) == (
+        "pending",
+        ["alert"],
+    ) and lab.api.experiments == {}
+
+
 def test_an_alert_does_not_hold_a_commit_that_changed_the_alerted_file_or_a_file_the_globs_do_not_name(
     tmp_path,
 ):

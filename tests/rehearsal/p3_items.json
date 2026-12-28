@@ -109,7 +109,7 @@
   {"name": "AL-alert", "tool": "lab_state", "poll_s": 30, "deadline_s": 20000, "expect": {"alerts": {"min": 1}}},
   {"name": "AL-checkpoint", "tool": "post_checkpoint", "args": {"approach": "${al_approach}", "tried": ["A short run of the baseline."], "next_step": "Try the next seed.", "why": "The lab asks for a summary after each settled batch."}, "expect": {"checkpoint": {"has": "CP-"}}},
   {"name": "AL-held-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [2], "approach": "${al_approach}"}, "expect": {"trials": {"min": 1}}, "save": {"al_held_ids": "trials.*.id"}},
-  {"name": "AL-held", "each": "al_held_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 1800, "expect": {"waiting_for": {"has": "alert"}}},
+  {"name": "AL-held", "each": "al_held_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 9000, "expect": {"waiting_for": {"has": "alert"}}},
   {"name": "AL-back", "git": ["switch", "idea/${approach|int}"]},
   {"name": "AL-done"}
  ]
