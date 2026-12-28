@@ -102,7 +102,7 @@ def test_cap_asks_until_the_lab_refuses_ap_waits_for_an_approval_and_no_item_com
     cap = {s["name"]: s for s in P3_ITEMS["CAP"]}
     variants = [s for n, s in cap.items() if n.startswith("CAP-variant-")]
     assert len(variants) >= 8 and all(s["expect"] == {"ok": [True, False], "code": [None, "budget_refinement"]} for s in variants)  # fmt: skip
-    assert cap["CAP-compare"]["expect"] == {"ok": False, "code": "budget_refinement"} and cap["CAP-compare"]["args"]["comparison"] is True  # fmt: skip
+    assert cap["CAP-compare"]["expect"] == {"ok": False, "code": ["budget_refinement", "budget_problem"]} and cap["CAP-compare"]["args"]["comparison"] is True  # fmt: skip
     ap = next(s for s in P3_ITEMS["AP"] if s["name"] == "AP-submit")
     assert (
         ap["expect"]["trials.0.waiting_for"] == {"has": "approval"}
