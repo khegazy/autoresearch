@@ -4542,5 +4542,9 @@ quiet moment instead.
   approach's spend to lie between the cap and the cap plus one batch, no trial of it after the refusal, and no approval.
   Live-prepare's pricing exempts every step that expects a refusal (`ok` false): gate 7 and gate 8a both refuse before
   gate 9 holds a batch for an approval.
+- **Review (same day).** The row then no longer proved by itself that the cap refused anything (a cap reached by the last
+  variant, and the comparison refused by the pool, would pass), so P3-CAP also requires a `CAP-variant-<n>` step journaled
+  `refused`: a variant accepts no refusal code but `budget_refinement`. The pricing exemption names the two codes, so a
+  future step that expects a refusal from a later gate is still priced.
 - **Reverse if:** the noise and baseline runs stop counting against a problem's pool, or the comparison of a refinement
   gets a share of its own; then the comparison would again reach gate 8a.
