@@ -93,7 +93,11 @@ FILTERS = {
     "stem": lambda text: Path(text).stem,
     "strip": str.strip,
 }
-DEFAULT_EXPECT = {"tool": {"ok": True}, "git": {"code": 0}}
+DEFAULT_EXPECT = {
+    "tool": {"ok": True},
+    "git": {"code": 0},
+    "console": {"status": 200},
+}  # a console page that could not be read answers status 0 (:func:`console`)
 MISSING = object()
 NO_MESSAGES = (
     "reviewer",

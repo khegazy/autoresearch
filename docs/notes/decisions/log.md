@@ -4442,7 +4442,8 @@ quiet moment instead.
   - AP's batch (10 seeds, 0.22 reserved, above `AP_PER_BATCH`) runs on the planter's main problem, as AL does, so that
     it does not compete with CAP for P-cap's pool. This departs from phase3.md Sec. 6.2, which put AP on P-cap.
   - `restart_serve` waits only for the agents that ran at its stop (a skeptic the lab ended after its critique is not
-    resumed), and a console read that times out polls again.
+    resumed). A console page or login that times out or cannot connect is asked again; a form post that fails still fails
+    the step, since it may have been applied.
 - **Limits.** A lab-fault retry of a CAP trial is in flight while its original is final, so gate 8a can still refuse on
   the retry's reservation and leave the total below the share (P3-CAP then fails). The live sizing rests on medians of
   the visible runs; a site whose trials run much faster would need more variants.

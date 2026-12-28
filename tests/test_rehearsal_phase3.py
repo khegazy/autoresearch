@@ -1474,6 +1474,11 @@ def test_a_console_page_that_times_out_is_asked_again_and_a_post_that_times_out_
             ctx,
             {"name": "x", "console": "/needs", "post": "/decide", "expect": {"n": 1}},
         )
+    monkeypatch.setattr(agent, "unix_http", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("no socket")))  # fmt: skip
+    ctx.cookies = {}  # serve restarting before the login: asked again, and status 0 fails the default expectation
+    answer = agent.act(ctx, {"name": "x", "console": "/needs"})
+    assert answer["text"] == "FileNotFoundError reading the console"
+    assert agent.mismatch(answer, agent.DEFAULT_EXPECT["console"]) is not None
 
 
 def test_dc_allocate_survives_a_restart_while_it_waits_for_the_opening_runs(tmp_path):

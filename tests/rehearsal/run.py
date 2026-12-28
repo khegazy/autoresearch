@@ -2178,6 +2178,8 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
         wanted = [p for p in PAGES if p != "/pulls" or raw(ctx.private).get("github")] + [f"{p}/{i}" for p in DETAIL for i in found.get(p, [])]
         for path in wanted:
             page = stand_in_page(browser, {"console": path})
+            if page["status"] == 0:  # not read (serve restarting, or a timeout): the row prints the kind
+                raise ConnectionError(page["text"])
             if page["status"] >= 500:
                 raise RowFailedError(f"P4-PG: {path} answered {page['status']}")
             if page["status"] != 200 or (path in ("/", "/experiments", "/meetings", "/plan", "/timeline") and not any(i in page["text"] for i in new)):
@@ -2390,9 +2392,8 @@ def live_prepare(ctx: Ctx) -> None:
     print(f"evaluation.overfit_gap is {at('evaluation.overfit_gap')}: the stand-in must set it from visible numbers before any candidate (phase2.md Section 6.1, item 4)")
     print("OV: type an \"Owner here\" message into the stand-in's terminal asking for two problems that ask, in different words, about the same component of the baseline (for example its learning-rate schedule), each for one student; neither names the known answer of the test problem (phase2.md Section 6.3)")  # fmt: skip
     if (at("lab.phase") or 0) >= 3:  # the lead's part of the Phase 3 items (phase3.md Sec. 6.1 and 6.2); nothing hidden
-        seeds = {n: sum(len(x["args"]["seeds"]) for x in scenario["steps"] if x["name"].startswith(n)) for n in ("CAP-variant", "AP-submit")}  # the trials P-cap's pool and the planter's allocation must hold: CAP's variants, then the larger of its comparison (both arms) and AP's batch
         lab = Settings.model_validate(s)
-        trials = lab.evaluation.noise_seeds + seeds["CAP-variant"]  # P-cap holds its noise runs and CAP's variants (CAP-compare is refused; AP is on P-main)
+        trials = lab.evaluation.noise_seeds + sum(len(x["args"]["seeds"]) for x in scenario["steps"] if x["name"].startswith("CAP-variant"))  # P-cap holds its noise runs and CAP's variants (CAP-compare is refused; AP is on P-main)
         with accounting(ctx) as quoting:  # the lab's own quote of P-cap's opening runs: the pool must hold their reservation to open the problem
             noise = quoting.quote(lab.templates[lab.evaluation.noise_run.template], lab.evaluation.noise_run.steps, list(range(lab.evaluation.noise_seeds)))[1]  # fmt: skip
         cap_pool = math.ceil(noise / 100 + 1e-9) / 10
