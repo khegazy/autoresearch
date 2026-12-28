@@ -4571,3 +4571,32 @@ quiet moment instead.
   when GitHub's `main` moves next.
 - **Cost.** One `git fetch` of `main` every `github.poll_minutes` (5 by default).
 - **Reverse if:** the lab gets a push notification from GitHub (a webhook) instead of polling.
+
+**D-251. A replaced student's open approaches go to its successor (lead, 28 Dec 2026; found in the live Phase 3 acceptance run, P3-RF).**
+
+- **What was wrong.** A replaced student's approaches kept `student` set to the old id. `Submission.check_call` (gate 1) and
+  `FlowTools.mine` refuse every other student with `not_found`, so the successor could not submit a trial on, amend or report on
+  the approach, and the comment in `amend_approach` ("the successor inherits the approach", D-219) was false. A refinement of the
+  baseline that belonged to a replaced student also held the problem's one baseline-refinement slot (`write_approach_note`), so
+  no one could run it or file another. In the live run, A-084 (student2-g27, replaced) blocked student2-g28 on P-016 (R-0315,
+  R-0319) until the professor's `refinement_reversal` tag ended A-084 and wrote its spend off as a stopped refinement.
+- **Decision (option (a) of the issue).** `FlowTools.close_replaced`, which the replace already calls under the lab's lock,
+  now also sets `student` to the successor on every approach of the old student that is not `abandoned` and not ended by a report
+  (the professor rejected it, or approved it as closing, D-050). It appends an `Amendment` that says so (reason "the student was
+  replaced"), and the `agent.replaced` notice to the postdoc names the approaches taken over. The branch name, the rounds used and
+  the trials already run stay with the approach.
+- **What stays put, on purpose.**
+  - Runs keep the old student's id, so the old student's spend stays on its own share, which `lower_replaced_shares` lowers to what it
+    spent. The refinement's share of the pool and its rounds are counted by approach, so they carry over. The successor spends
+    only from a share the postdoc gives it (`budget_student` until then), so the hand-over adds no budget.
+  - The one-baseline-refinement limit and the per-candidate and per-ablation limits count non-abandoned approaches, so the
+    inherited approach holds its slot, and the successor cannot file a second baseline refinement while it is open.
+  - A checkpoint owed on a handed approach (`summary_due`) is now owed by the successor (before, the replaced owner was exempt), and
+    key findings and the other gates apply to the successor as to any student.
+  - Ended and abandoned approaches, the old student's reports and its closed requests stay with the old student.
+- **Not done.** The successor cannot cancel, nor is it woken for, trials the old student already submitted (`run.student` is the
+  old id); it sees them in `trials_in_flight` of its state. The successor's clone is made from the mirror, which (not verified here) may not hold the old student's unpublished `idea/N`
+  branch; the first submit on a handed approach needs that branch name in the successor's own clone.
+- **Cost.** One notebook rewrite per open approach at a replace.
+- **Reverse if:** a successor should start every approach afresh (then take option (b) of the issue: let the baseline-refinement
+  limit skip approaches of replaced students).
