@@ -82,7 +82,7 @@ from starlette.routing import Route
 
 from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
-from autoresearch.control import AwayRecord, Control, read_away, read_usage_files
+from autoresearch.control import POLL_S, AwayRecord, Control, read_away
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import (
     AUDIT_RANK,
@@ -1023,9 +1023,12 @@ class Console:
                     refusals.setdefault(entry["agent"], Counter())[
                         entry["refused_rule"]
                     ] += 1
-            usage = reads.get("usage")  # the owner's console only (``wanted``)
+            kept = (
+                None if self.standin else self.control.last_usage
+            )  # the owner's console only: the lab's own usage cycle's last readings, so this page opens no agent file
+            usage = None if self.standin else (kept[1] if kept else {})
             if usage is not None:
-                out.append("<p>Usage is the account's, as each agent's status line last wrote it (the agents share one account, so the rows differ only by when they were written): the share of the 5-hour and the 7-day limit used. It is written by the agent and not checked by the lab; the lab itself pauses all agents at <code>usage.pause_at</code>.</p>")  # fmt: skip
+                out.append(f"<p>Usage is the account's, as each agent's status line last wrote it (the agents share one account, so the rows differ only by when they were written): the share of the 5-hour and the 7-day limit used. It is written by the agent and not checked by the lab; the lab itself pauses all agents at <code>usage.pause_at</code>. Read by the lab as of {t(kept[0]) if kept else 'no time yet (nothing has been read since the lab manager started)'}; it reads every {POLL_S:g} s while agents run and the lab is not paused.</p>")  # fmt: skip
             out.append(f"<table><tr><th>agent</th><th>role</th><th>state</th><th>last activity</th><th>refusals (counts only)</th>{'<th>usage, 5-hour / 7-day (written by the agent)</th>' if usage is not None else ''}<th></th></tr>")  # fmt: skip
             for agent, r in records.items():
                 counts = (
@@ -1123,9 +1126,8 @@ class Console:
             return {"events": True}
         if (
             page == "/agents"
-        ):  # the usage of each agent but the stand-in (it writes none), for the owner's console only (docs/design/console.qmd, Sec. 5)
-            sessions = self.control.sessions
-            return {} if self.standin else {"usage": {a: sessions.root / "agents" / a / "home" for a in sessions.load()[0] if role_of(a) != "standin"}}  # fmt: skip
+        ):  # the usage shown is ``Control.last_usage``: no file is read for it
+            return {}
         if page == "/needs":
             return {
                 "threads": [
@@ -1192,13 +1194,6 @@ class Console:
                     )
                     out["notes"].append("The reader of the trials' files failed; see the lab manager's log.")  # fmt: skip
                 out["trials"] |= {line["trial"]: line for line in child.lines}
-        if wanted.get(
-            "usage"
-        ):  # the lab's own reader of the agents' ``usage.json`` (``control.usage_cycle`` uses it), in a child process with a time limit
-            try:
-                out["usage"] = read_usage_files(wanted["usage"])
-            except (TimeoutError, RuntimeError) as error:
-                out["notes"].append(f"The agents' usage readings could not be read ({type(error).__name__}).")  # fmt: skip
         try:  # :meth:`render` finds the score records in ``scores`` (``read_once``'s seed), not on the file system
             out["scores"] = {
                 ("score", x): self.sub.score_record(x) for x in wanted.get("scores", [])
@@ -2379,7 +2374,7 @@ class Console:
             if unknown := [i for i in order if i not in ideas]:
                 raise Refused(400, f"{unknown[0]} is not an idea")
             append_decision(sub.decisions, kind="priority", by=who, target="ideas", value={"order": order})  # fmt: skip
-            emit(sub.events, "priorities.changed", "ideas", "the professor put the open ideas in a new order: see professor_priorities in lab_state", data={"agent": "postdoc"})  # fmt: skip
+            emit(sub.events, "priorities.changed", "ideas", f"{who} put the open ideas in a new order: see professor_priorities in lab_state", data={"agent": "postdoc"})  # fmt: skip
             return "the order of the ideas is saved"
         if (
             path == "/idea"

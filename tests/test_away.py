@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from autoresearch.control import AwayConfig, Control, UsageConfig, read_away
 from autoresearch.digest import write_digest
-from autoresearch.durable import JsonlLog
+from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.lab_view import LabView
 from autoresearch.records import (
     Digest,
@@ -269,8 +269,8 @@ def test_away_off_writes_one_summary_of_the_period_and_no_day_takes_it_for_its_p
         "away", {"state": "off"}
     )  # an away period of seconds: shorter than any digest interval
     [summary] = list_records(book.notebook, Digest)
-    assert summary.away and re.fullmatch(r"D-\d{4}-\d\d-\d\d-away-\d{4}", summary.id)  # fmt: skip
-    assert summary.period.start == read_away(three.sessions.state).since and summary.period.end >= read_away(three.sessions.state).until  # fmt: skip
+    assert summary.away and re.fullmatch(r"D-\d{4}-\d\d-\d\d-away-\d{6}", summary.id)  # fmt: skip
+    assert summary.period.start == read_away(three.sessions.state).since and summary.period.end <= read_away(three.sessions.state).until  # fmt: skip
     assert f"the summary of your away period is digest {summary.id}" in answer["reason"]
     assert [e["data"] for e in three.events("away.off")] == [{"summary": summary.id}]
     assert (
@@ -282,6 +282,37 @@ def test_away_off_writes_one_summary_of_the_period_and_no_day_takes_it_for_its_p
         not daily.away and daily.period.start < summary.period.start
     )  # a day's digest runs from the last day's, not from the return
     assert len(list_records(book.notebook, Digest)) == 2
+
+
+def test_the_summary_is_written_while_the_lab_is_still_away_and_a_repeat_rewrites_the_same_record(
+    three, tmp_path
+):
+    book = make_phase1(tmp_path / "book", lab_changes=LATE)
+    seen = []
+
+    def summarize(since):
+        seen.append(
+            three.control.is_away()
+        )  # a crash here leaves the lab away, so the repeated ``away off`` finishes the job
+        return write_digest(book.sub, lambda: [], local(), since)
+
+    three.control.away_summary = summarize
+    three.control.command("away", {"state": "on"})
+    three.control.command("away", {"state": "off"})
+    assert seen == [True]
+    [summary] = list_records(book.notebook, Digest)
+    again = write_digest(
+        book.sub, lambda: [], local(), summary.period.start
+    )  # the same period
+    assert again == summary.id and len(list_records(book.notebook, Digest)) == 1
+    assert [e["subject"] for e in read_jsonl(book.sub.events.path) if e["event"] == "digest.ready"] == [summary.id]  # announced once  # fmt: skip
+    other = write_digest(
+        book.sub, lambda: [], local(), "2026-12-14T10:00:01Z"
+    )  # another period ending in the same minute
+    assert (
+        other == "D-2026-12-14-away-100001"
+        and len(list_records(book.notebook, Digest)) == 2
+    )
 
 
 def test_a_summary_that_fails_does_not_keep_the_owner_away(three, caplog):

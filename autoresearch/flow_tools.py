@@ -3296,6 +3296,8 @@ class FlowTools:
                 raise Refusal("invalid", f"{target} is not {'a refinement' if kind == 'refinement_reversal' else 'an approach'} that is still running")  # fmt: skip
             if kind == "approach_stop" and not reason:
                 raise Refusal("invalid", "stopping an approach needs a reason")
+            if any(c["status"] == "under_evaluation" and c["approach"] == target for c in self.trials.ranked(approach.problem)):  # as the agents see it, until the verdict's release: the refusal shows nothing hidden  # fmt: skip
+                raise Refusal("invalid", f"{target} has a candidate under evaluation: wait for its verdict, then stop the approach")  # fmt: skip
             for t in [t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent" and sub.state(t) in CANCELLABLE]:  # fmt: skip
                 try:
                     sub.cancel_now(
@@ -3304,8 +3306,6 @@ class FlowTools:
                 except Refusal:
                     pass  # the trial ended while its files were read: it is finished, and tagged below
             milli, trials = sub.spent(kinds={"agent"}, approach=target)
-            append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
-            self.rewrite(approach.model_copy(update={"status": "abandoned"}))
             if (
                 kind == "approach_stop"
             ):  # nothing is tagged: the approach stopped, its work stands
@@ -3341,8 +3341,16 @@ class FlowTools:
             summary = f"the professor rejected the result of {target}: the work built on it, {', '.join(tagged)}, is tagged and its trials no longer count"  # fmt: skip
         else:
             raise Refusal("invalid", f"{kind} is not a tag the console sets")
-        if students:
+        stops = kind in ("refinement_reversal", "approach_stop")
+        if students and not (stops and any(e["event"] == "work.tagged" and e["subject"] == target and e["data"].get("tag") == kind for e in read_jsonl(sub.events.path))):  # fmt: skip
             emit(sub.events, "work.tagged", target, summary, data={"agent": sorted(students), "tag": kind})  # fmt: skip
+        if stops:  # the news, then the decision, then the record, which makes the approach no longer running: a crash between them leaves the call to be repeated, which tells nothing twice and writes one decision
+            if not any(
+                d.kind == kind and d.target == target
+                for d in read_decisions(sub.decisions.path)
+            ):
+                append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
+            self.rewrite(approach.model_copy(update={"status": "abandoned"}))
         return {"tagged": tagged}
 
     # ------------------------------------------------------------------------------ budgets
@@ -3922,7 +3930,8 @@ class FlowTools:
             for x in m.refinements_ended
         }
         reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
-        ended = [{"approach": o, "reason": "Reversed by the professor." if o in reversed_ else by_report.get(o, "Abandoned with no report and no reversal.")} for o in sorted(over - reported) if sub.spent(kinds={"agent"}, approach=o)[1]]  # fmt: skip
+        stopped = {d.target for d in decisions if d.kind == "approach_stop"}
+        ended = [{"approach": o, "reason": "Reversed by the professor." if o in reversed_ else "Stopped by the professor." if o in stopped else by_report.get(o, "Abandoned with no report and no reversal.")} for o in sorted(over - reported) if sub.spent(kinds={"agent"}, approach=o)[1]]  # fmt: skip
         underway = [*(x.model_dump() for x in a.refinements_underway), *({"approach": x, "reason": "listed by the lab: the postdoc did not list this refinement"} for x in live if x not in listed)]  # fmt: skip
         texts = [
             *(x.reason for x in a.refinements_underway),

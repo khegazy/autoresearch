@@ -153,7 +153,7 @@ class Figure(Strict):
     """One figure of a request: the training curve of one logged measure for each of some visible trials (spec Sec. 10, item 10)."""
 
     trials: list[Annotated[str, StringConstraints(max_length=32)]] = Field(min_length=1, max_length=FIGURE_TRIALS_MAX, description="Visible trials (``T-`` ids); one line each.")  # fmt: skip
-    measure: Annotated[str, StringConstraints(pattern=rread.SERIES_KEY.pattern)] = Field(description="A name in the trials' ``out/train_log.jsonl``, such as ``loss``.")  # fmt: skip
+    measure: Annotated[str, StringConstraints(pattern=f"^{rread.SERIES_KEY.pattern}$")] = Field(description="A name in the trials' ``out/train_log.jsonl``, such as ``loss``.")  # fmt: skip
 
 
 class RequestProfessorMeeting(
@@ -438,7 +438,7 @@ class Meetings:
                 for file, svg in zip(files, svgs, strict=True):
                     write_durable(file, svg)
                 notebook_commit(sub.notebook, files, f"figures {number}")
-                sections["Figures"] = "\n".join(f"{n}. {f.measure} of {', '.join(f.trials)}: meetings/figures/{files[n - 1].name}" for n, f in enumerate(a.figures, 1)) + "\nDrawn by the lab from the trials' training logs (at most the last 8 MiB of each, thinned), not from any file an agent made for the purpose."  # fmt: skip
+                sections["Figures"] = "\n".join(f"{n}. {f.measure} of {', '.join(f.trials)}: meetings/figures/{files[n - 1].name}" for n, f in enumerate(a.figures, 1)) + f"\nDrawn by the lab from the trials' training logs (at most the last {rread.SERIES_BYTES >> 20} MiB of each, thinned), not from any file an agent made for the purpose."  # fmt: skip
             record = flow.make(Meeting, id=number, originator=me, created_at=self.now(), type=a.type, problem=a.problem, invitees=sorted({"postdoc", *a.invitees}), convener=me, thread_id=str(thread), professor="requested", status="packet", about=about)  # fmt: skip
             path = write_record(sub.notebook, record, "\n".join(show(text, "notebook", heading=h) for h, text in sections.items()), slug=slug(" ".join(a.ask.split()[:6])))  # fmt: skip
         else:
@@ -458,6 +458,9 @@ class Meetings:
         The logs are read in one child, under R-READ with its size, type and line limits (:meth:`Submission.read_files`, mode ``series``), never by following a path
         an agent gave. Only the lab's own run records decide what may be drawn: a trial that is no visible run (unknown, or hidden: ``H-``, ``L-``) is ``not_found``
         with the sentence of an unknown id, as for ``get_trial``.
+
+        Known limits: the read runs under the lab's lock and may take :data:`rread.READ_TIMEOUT_S` (30 s) at worst, and a stalled read counts in
+        :attr:`Submission.io_stalls` for the trial it stopped at, as every :meth:`Submission.read_files` does; that method has no way to leave a read out of the count, so a stall met here can count toward failing a trial that did not cause it.
 
         Raises
         ------

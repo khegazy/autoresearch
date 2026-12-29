@@ -186,7 +186,7 @@ class Refund(Budget):
 class PriorityOrder(Strict):
     """The ``value`` of a ``priority`` decision (target ``ideas``): the professor's order of the open ideas, most important first; the newest decision is the order (``LabView.priorities``)."""
 
-    order: list[Annotated[str, StringConstraints(pattern=r"^[IN]-[0-9]{4,}$")]] = Field(max_length=200)  # fmt: skip
+    order: list[Annotated[str, StringConstraints(pattern=r"^[IN]-[0-9]{4,}$")]] = Field(max_length=1000)  # fmt: skip
 
     @field_validator("order")
     @classmethod
@@ -802,11 +802,11 @@ class Request(Record):
 class Digest(Record):
     """Daily digest (Plan L1093-1095). Id and path carry the date.
 
-    The summary of an away period (``Control.set_away``; spec Sec. 10, item 4) is a digest too, with the id ``D-<date>-away-<HHMM>`` of its return, local time.
+    The summary of an away period (``Control.set_away``; spec Sec. 10, item 4) is a digest too, with the id ``D-<date>-away-<HHMMSS>`` of the period's start (UTC, to the second), so a repeat rewrites the same record.
     """
 
     KIND, PREFIX, PATH = "digest", "D", "digests/{id}.md"
-    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-away-[0-9]{4})?"
+    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-away-[0-9]{6})?"
     period: Period = own("L")
     facts: dict[str, Any] = own("L")
     memo: ident("MEMO") | None = own("L", None)

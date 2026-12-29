@@ -715,6 +715,14 @@ def test_the_usage_files_are_read_in_a_child_and_only_valid_readings_come_back(
     assert abs(readings[S1].epoch - two.clock.now) < 2
 
 
+def test_the_usage_cycle_keeps_its_last_readings_for_the_consoles_page(two):
+    assert two.control.last_usage is None  # nothing read yet
+    two.write_usage(POSTDOC, 12.5, 3)
+    two.control.usage_cycle()
+    at, readings = two.control.last_usage
+    assert at.endswith("Z") and readings[POSTDOC].five_hour.used_percentage == 12.5 and readings[S1] is None  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "text",
     [

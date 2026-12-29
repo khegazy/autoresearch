@@ -102,7 +102,7 @@ class DigestState:
     day : str
         ``YYYY-MM-DD``, the local date (in ``digest.timezone``) of the slot at ``until``; it names the digest.
         The UTC date would let two local days share one name (a day's slot moves across the UTC date
-        when the clocks change). The summary of an away period has ``YYYY-MM-DD-away-HHMM``, the local time of the return (:func:`write_digest`).
+        when the clocks change). The summary of an away period has ``YYYY-MM-DD-away-HHMMSS``, the UTC start of the period (:func:`write_digest`).
     events : list of Event
         The journal up to ``until``, oldest first (trial states before the period matter).
     decisions : list of Decision
@@ -463,8 +463,9 @@ def write_digest(
     """Load the lab's state, write the digest that ends at ``until``, and raise ``digest.ready``; return its id.
 
     ``until`` is the slot in ``digest.timezone``: its date names the digest (:class:`DigestState`). The period starts where the newest day's digest ended (a day before ``until`` for the first).
-    With ``since`` (a time of spec Sec. 0: the start of an away period, ``until`` its end, the return in ``digest.timezone``) the record is instead the one summary of that period,
-    named ``D-<date>-away-<HHMM>`` (:attr:`~autoresearch.records.Digest.away`); it is built by the same code over that period, and no day's digest takes it for its predecessor.
+    With ``since`` (a time of spec Sec. 0: the start of an away period, ``until`` its end) the record is instead the one summary of that period,
+    named ``D-<UTC date of since>-away-<HHMMSS of since>`` (:attr:`~autoresearch.records.Digest.away`), so a repeat for the same period rewrites the same record and announces nothing twice;
+    it is built by the same code over that period, and no day's digest takes it for its predecessor.
     The state is read from the lab's own records, as :class:`DigestState` documents; hidden
     events and facts are left out by :func:`build_digest`, and the pools are the agent view
     (hidden runs at their reserved size, spec Sec. 3.4). Call under the lab's lock.
@@ -483,7 +484,7 @@ def write_digest(
     )
     hidden = sub.hidden_requests()  # the digest is read by agents: nothing of a hidden request (its events, decisions, listing)
     digest, body = build_digest(DigestState(
-        since=since, until=stamp, day=until.strftime("%Y-%m-%d") + (f"-away-{until:%H%M}" if away else ""),
+        since=since, until=stamp, day=f"{since[:10]}-away-{since[11:13]}{since[14:16]}{since[17:19]}" if away else until.strftime("%Y-%m-%d"),
         events=[e for line in read_jsonl(sub.events.path) if (e := Event.model_validate(line)).subject not in hidden],
         decisions=[d for d in read_decisions(sub.decisions.path) if d.target not in hidden],
         records=[r for kind in KINDS.values() for r in list_records(sub.notebook, kind)],
@@ -500,7 +501,12 @@ def write_digest(
 
 
 def announce(sub: Submission, digest_id: str) -> None:
-    """Raise ``digest.ready`` for a digest that is written (a kill between the two leaves it unannounced: :func:`run_digests` announces it at the next start)."""
+    """Raise ``digest.ready`` once for a digest that is written (a kill between the two leaves it unannounced: :func:`run_digests` announces it at the next start; a digest written again announces nothing)."""
+    if any(
+        e["event"] == "digest.ready" and e["subject"] == digest_id
+        for e in read_jsonl(sub.events.path)
+    ):
+        return
     emit(sub.events, "digest.ready", digest_id, f"Digest {digest_id} is ready", links=(f"digests/{digest_id}.md",))  # fmt: skip
 
 

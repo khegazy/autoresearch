@@ -707,6 +707,9 @@ def test_the_priority_forms_order_the_open_ideas_for_both_consoles_and_tell_the_
     assert (
         standin.act("/priority", order="N-0003,N-0002").status_code == 200
     )  # the stand-in too; the newest decision is the order; N-0002 is parked, so no open idea
+    assert [
+        e["summary"].split(" put")[0] for e in owner.events("priorities.changed")
+    ] == ["professor", "stand_in"]  # the news names who ordered
     assert saved()[-1][0] == "stand_in" and lab.view.priorities() == ["N-0003"] and board(owner) == ["N-0003", "N-0001", "N-0004"]  # the unlisted follow, in the board's own order  # fmt: skip
     early = rig_for(
         tmp_path / "e", monkeypatch, lab=plant_lab(tmp_path / "early")

@@ -595,6 +595,29 @@ def test_invalid_decisions_are_refused(entry):
         Decision(**{**OK, **entry})
 
 
+def test_a_priority_order_holds_a_thousand_ideas_and_no_more():
+    ids = [f"N-{i:04d}" for i in range(1, 1002)]
+    assert Decision(
+        **{
+            **OK,
+            "kind": "priority",
+            "by": "professor",
+            "target": "ideas",
+            "value": {"order": ids[:1000]},
+        }
+    )
+    with pytest.raises(ValidationError):
+        Decision(
+            **{
+                **OK,
+                "kind": "priority",
+                "by": "professor",
+                "target": "ideas",
+                "value": {"order": ids},
+            }
+        )
+
+
 def test_append_decision_writes_one_line_and_one_commit_each(nb):
     log = JsonlLog(nb / "decisions.jsonl")
     for entry in VALID_DECISIONS[:3]:
