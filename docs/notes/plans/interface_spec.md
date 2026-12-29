@@ -3871,3 +3871,22 @@ Q-P3-6 follows the lead's ruling (away mode is tested live).
 
 **Names that are new:** tool `amend_item`; status `over_allowance`; `waiting_for: direction_change`; agent id
 `skeptic-<M-id>-r<round>`; pages `/findings`, `/library`, `/plan`, `/meetings/<M-id>`; the query parameter `q`.
+
+## Changelog: revision 7, the deferred items as built (29 Dec 2026)
+
+Source: the owner's instruction of 29 Dec, which reversed Q-P3-3 (`docs/notes/questions/answered.md`). Each row is an "as built"
+text beside the rule it carries out; the lead's own readings are named there and asked as Q-PG-1 to Q-PG-5.
+
+| Source | Change | Sections |
+| --- | --- | --- |
+| D-264 | `approach_stop` (decision kind, console form `/stop_approach`); usage and the student count on the Agents page | 3.4, 7 |
+| D-265 | `move` record with `keeps_session`, `notes_due`, `noted`; `propose_move` once a report waits for the professor's mark; the handoff note owed after a move | 3.3, 5.2, 8 |
+| D-266 | `set_waiting` as built: decision before record, `problem_age`, events `problem.waiting` and `waiting.review` | 5.2, 8 |
+| D-267 | `nominate_candidate(problem=)`: one nomination for each other problem; the refund's amount, cap and timing | 2.3, 5.2 |
+| D-268 | `write_direction` and `write_idea_card` for the postdoc; `communication.postdoc_batch_minutes`; `postdoc_in_session` | 2.3, 3.3, 5.2 |
+| D-269 | Figures as SVG (`figures` accepted); one away summary; decision kind `priority`, `professor_priorities`, `priorities.changed` | 3.1, 3.4, 5.2, 7, 8, 10 |
+
+**Names that are new:** tools `propose_move`, `answer_move`, `set_waiting` (built); record `move` (`MV-id`); decision kinds
+`approach_stop`, `priority`; events `move.proposed`, `move.answered`, `problem.waiting`, `waiting.review`, `priorities.changed`;
+setting `communication.postdoc_batch_minutes`; answer key `postdoc_in_session`; `lab_state` key `professor_priorities`; console
+forms `/stop_approach`, `/priority`, `/waiting`; the digest id form `D-<date>-away-<HHMMSS>`.
