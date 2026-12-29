@@ -799,6 +799,36 @@ def test_the_lab_wide_stop_reads_the_records_after_it_wrote_the_pause_record(
     assert seen[0] is True
 
 
+def test_the_watchdog_ends_an_agent_that_runs_through_a_lab_wide_pause_and_leaves_the_one_the_owner_resumed(
+    lab, two
+):
+    """Review of the stop-race fixes: a cold start that began before the stop, or a crash in the middle of it, leaves running agents under ``pause.json``."""
+    two.control.pause()
+    two.control.resume(S1)  # the owner brings this one back by name
+    two.sessions.start(POSTDOC)  # a start the pause did not see
+    assert {a: r[0] for a, r in states(two).items()} == {
+        POSTDOC: "running",
+        S1: "running",
+    }
+    two.control.watchdog_cycle()
+    assert states(two) == {
+        POSTDOC: ("paused", "owner_pause"),
+        S1: ("running", "owner_pause"),
+    }  # S1 keeps the old reason
+    assert lab.containers() == ["test-lab--student1-g1"]
+
+
+def test_the_lab_wide_stop_clears_the_exemptions_in_the_block_that_writes_the_pause_record(
+    lab, two, monkeypatch
+):
+    two.control._owner_resumed[S1] = None
+    seen = []
+    real = control_module.write_durable
+    monkeypatch.setattr(control_module, "write_durable", lambda path, text: (seen.append(dict(two.control._owner_resumed)), real(path, text))[1] if path.name == "pause.json" else real(path, text))  # fmt: skip
+    two.control.stop()
+    assert seen == [{}]
+
+
 def test_the_owners_resume_of_one_agent_does_not_exempt_it_from_a_later_lab_wide_stop(
     lab, two, monkeypatch
 ):

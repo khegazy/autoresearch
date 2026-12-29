@@ -879,17 +879,22 @@ class Control:
         """Whether ``agent`` may not start now: a lab-wide pause or stop is in force (``state/pause.json``), or away mode keeps it back (:meth:`away_blocks`).
 
         The one test of every start that is not the owner's ``resume <agent>``: :meth:`drain` (the queue) and :meth:`replace` (and so
-        :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``_owner_resumed`` until it
-        started, and until the next lab-wide pause or stop (:meth:`_stop_agents`). A file that cannot be read counts as a pause, so nothing starts by mistake.
+        :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``_owner_resumed`` (it stays there, so the watchdog leaves it running) until the next lab-wide pause or stop
+        (:meth:`_stop_agents`). A file that cannot be read counts as a pause, so nothing starts by mistake.
         """
         return self.held_by_pause(agent) or self.away_blocks(agent)
 
     def held_by_pause(self, agent: str) -> bool:
         """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began."""
-        return self.sessions.paused() and agent not in self._owner_resumed
+        with self._lock:  # the lab-wide stop writes the file and clears the exemptions in one locked block (:meth:`_stop_agents`)
+            return self.sessions.paused() and agent not in self._owner_resumed
 
     def stop_if_paused(self, agent: str) -> bool:
-        """Right after a start that :meth:`start_blocked` allowed: if a lab-wide pause or stop has been recorded since, end ``agent`` again; return whether it did (the caller queues it).
+        """If ``agent`` runs although a lab-wide pause or stop is in force and the owner did not resume it by name, end it; return whether it did (the caller queues it).
+
+        Called right after a start that :meth:`start_blocked` allowed (:meth:`replace`, :meth:`drain`) and by :meth:`watchdog_cycle` for every running
+        agent, which catches the starts of the cold start (:meth:`Sessions.resume_all` skips its agents while the file exists, but one that began before it is
+        running) and the agents of a crash in the middle of a stop.
 
         The check of :meth:`start_blocked` and the start are not one step, so a ``stop`` that writes ``state/pause.json`` between them leaves the
         agent running. The ``stop`` reads the records after it writes the file (:meth:`_stop_agents`), so it ends an agent whose start finished
@@ -1007,6 +1012,7 @@ class Control:
         ):  # first, so that a crash in the middle still leaves the lab paused, and before the records are read: an agent whose start began earlier is then in them, or ends itself (:meth:`stop_if_paused`)
             with self._lock:
                 self._lab_stop = (state, reason)
+                self._owner_resumed.clear()  # in the same block as the file: no start reads an exemption of the earlier pause
                 if reason != "usage":
                     end_probe(
                         self.sessions
@@ -1034,7 +1040,7 @@ class Control:
         with self._lock:  # a start that drain has not begun yet is called off too
             self.queue = [(t, a) for t, a in self.queue if a not in wanted]
             self._starting -= set(wanted)
-            for a in wanted:  # a later pause or stop is a new one: the owner's earlier ``resume <agent>`` does not exempt the agent from it
+            for a in wanted:  # a later pause or stop of one agent is a new one: the owner's earlier ``resume <agent>`` does not exempt it from it
                 self._owner_resumed.pop(a, None)
         with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
             done = list(pool.map(lambda a: self._try(self._stop_one, a, records[a].state, reason=reason, state=state, wind_down=self.wind_down if wind_down else None), todo))  # fmt: skip
@@ -1390,8 +1396,6 @@ class Control:
                         with self._lock:
                             self.queue.append((when, agent))
                         continue
-                    with self._lock:
-                        self._owner_resumed.pop(agent, None)
                 started.append(agent)
             except AdmissionDelayed:
                 with self._lock:
@@ -1960,6 +1964,7 @@ class Control:
     def watchdog_cycle(self) -> None:
         """Run the watchdog once (spec Sections 1.1 and 2.3, ``lab_manager.watchdog_minutes``).
 
+        0. **A lab-wide pause or stop in force.** A running agent the owner did not resume by name is ended (:meth:`stop_if_paused`), not restarted.
         1. **Dead panes.** An agent whose record says ``running`` but whose tmux pane is dead
            or missing (found with ``list-panes -F '#{pane_dead} #{pane_dead_status}'``) is started
            again with ``--resume`` and ``agent.died`` is raised with the end of its output. The
@@ -1995,6 +2000,12 @@ class Control:
         times = self.progress()
         for agent, record in records.items():
             if record.state != "running":
+                continue
+            try:  # a lab-wide pause or stop that this agent runs through (a cold start that began before it, a crash in the middle of it) ends it here, not restarts it
+                if self.stop_if_paused(agent):
+                    continue
+            except Exception:
+                logger.exception("%s: ending it for the lab-wide pause failed", agent)
                 continue
             try:
                 text = self.sessions.revive(agent)
