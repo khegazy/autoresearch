@@ -28,6 +28,7 @@ from autoresearch.records import (
     write_record,
     write_state_json,
 )
+from autoresearch.submission import SubmitTrial
 
 from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_agent, make_phase1
 from test_baseline import PHASE2, make_git_lab, refused, refused_code, trial_call
@@ -424,3 +425,73 @@ def test_the_memo_lists_every_live_refinement_whatever_the_postdoc_names(tmp_pat
     assert written.refinements_spent == {
         "A-001": lab.sub.spent(kinds={"agent"}, approach="A-001")[0]
     }
+
+
+# ---- a replaced student's approaches go to its successor (D-251) ----------------------------------
+
+
+def test_a_successor_runs_the_refinement_it_inherits_and_the_baseline_slot_stays_taken(
+    tmp_path,
+):
+    lab = make_git_lab(
+        tmp_path
+    )  # A-001 (student1-g1) refines the baseline and is agreed
+    old, new = lab.agent, make_agent("student1-g2")
+    assert trial_call(lab, comparison=True)[
+        "trials"
+    ]  # a round of the old student: stays on the approach
+    spent = lab.sub.spent(kinds={"agent"}, approach="A-001")
+    text = lab.flow.close_replaced(old.lab_id, new.lab_id)
+    approach, _ = lab.sub.find(Approach, "A-001")
+    assert (
+        approach.student == new.lab_id
+        and approach.status == "agreed"
+        and approach.branch == "idea/1"
+    )
+    assert (
+        "A-001" in text
+        and "took over" in text
+        and "origin/idea/1" in approach.amendments[-1].text
+    )
+    assert (
+        lab.sub.spent(kinds={"agent"}, approach="A-001") == spent
+    )  # what the approach spent stays charged to it
+    assert lab.sub.spent(student=old.lab_id, problem="P-001") == lab.sub.spent(kinds={"agent"}, approach="A-001")  # and to the old student's own share  # fmt: skip
+    assert lab.sub.spent(student=new.lab_id, problem="P-001")[1] == 0
+    # (1) the successor runs the next round, which is round 2: the rounds used stay counted. It spends only from a share of its own (the old share is not its).
+    with pytest.raises(Refusal) as caught:
+        lab.sub.submit_trial(new, SubmitTrial(template="poisson", overrides=[], seeds=[0, 1], approach="A-001", comparison=True))  # fmt: skip
+    assert caught.value.code == "budget_student"
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target=new.lab_id, value={"problem": "P-001", "node_hours_milli": 5000, "trials": 50})  # fmt: skip
+    runs = [lab.sub.runs[t["id"]] for t in lab.sub.submit_trial(new, SubmitTrial(template="poisson", overrides=[], seeds=[0, 1], approach="A-001", comparison=True))["trials"]]  # fmt: skip
+    assert {r.comparison.round for r in runs} == {2} and {r.student for r in runs} == {
+        new.lab_id
+    }
+    # (2) the old student is refused as a peer is
+    with pytest.raises(Refusal) as caught:
+        lab.sub.submit_trial(old, SubmitTrial(template="poisson", overrides=[], seeds=[0, 1], approach="A-001", comparison=True))  # fmt: skip
+    assert caught.value.code == "not_found"
+    assert lab.call(
+        new, "amend_approach", approach="A-001", text="a wider grid", reason="r"
+    )["ok"]
+    refused(
+        lab, old, "amend_approach", "not_found", approach="A-001", text="t", reason="r"
+    )
+    # (3) the inherited refinement still holds the one slot of the baseline's refinement
+    assert "refines its baseline already" in note(
+        lab, new, "invalid", refines="baseline"
+    )
+    # an approach that is abandoned is not handed over
+    abandoned, body = lab.sub.find(Approach, "A-001")
+    write_record(
+        lab.notebook,
+        abandoned.model_copy(update={"status": "abandoned", "student": "student8-g1"}),
+        body,
+    )
+    assert "took over" not in lab.flow.close_replaced("student8-g1", "student8-g2")
+    assert lab.sub.find(Approach, "A-001")[0].student == "student8-g1"
+    # one still in its objection window is abandoned, not handed over: its request is closed, so no one would review it
+    write_record(lab.notebook, abandoned.model_copy(update={"status": "proposed", "student": "student8-g3"}), body)  # fmt: skip
+    assert "took over" not in lab.flow.close_replaced("student8-g3", "student8-g4")
+    proposed = lab.sub.find(Approach, "A-001")[0]
+    assert proposed.status == "abandoned" and proposed.student == "student8-g3"
