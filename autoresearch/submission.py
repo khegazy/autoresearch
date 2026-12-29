@@ -1503,8 +1503,10 @@ class Submission:
         for p in list_records(self.notebook, Problem):
             key = ("waiting", p.id, f"{source} {why}")
             if (only is None or p.id in only) and any(w.problem == source for w in p.waits_on) and key not in self.warned:  # fmt: skip
-                self.warned.add(key)
                 emit(self.events, "waiting.review", p.id, f"{p.id} waits on {source}, which {why}: review the entry, and clear it with set_waiting if it no longer blocks", data={"agent": "postdoc", "on": source, "why": why})  # fmt: skip
+                self.warned.add(
+                    key
+                )  # after the write: a failed write is tried again at the next pass
 
     def allocations(self, problem: str) -> dict[str, dict[str, Any]]:
         """Return each student's current allocation on a problem, ``{student: {node_hours_milli, trials, ...}}``: the latest ``budget_allocation`` decision of each."""

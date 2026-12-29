@@ -855,7 +855,7 @@ class LabView:
         ):  # before the rules of live work: a request or trial of the student is not this approach's task
             task = "nothing; the approach was abandoned"
         elif ended:
-            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if approach.problem not in sub.left_problems(me) or any(approach.id in m.notes_due for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
+            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if (approach.problem not in sub.left_problems(me) and approach.id not in sub.noted(me)) or any(approach.id in m.notes_due for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
         elif approach.status == "proposed":
             task = f"waiting for the postdoc to agree to {approach.id}" + (
                 f" (request {note.id})" if note else ""

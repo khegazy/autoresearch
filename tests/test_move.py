@@ -349,6 +349,7 @@ def test_a_student_that_moved_away_may_move_back_and_owes_no_second_note_for_old
     # the old report that ended A-001 is no reason to rest, and its note is not written twice
     assert lab.view.stop(lab.agent)["decision"] == "block"
     assert "the handoff note for A-001 is written" in refused(lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE)  # fmt: skip
+    assert {e["approach"]: e["task"] for e in lab.view.student_view(STUDENT)["approaches"]}["A-001"] == "done; you moved to another problem"  # its own view does not ask for the note again  # fmt: skip
     # away again: nothing is owed for A-001
     assert propose(lab).get("move") == "MV-0003"
     assert "next" not in answer(lab, move="MV-0003")
