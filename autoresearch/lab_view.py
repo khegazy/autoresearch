@@ -60,6 +60,7 @@ from autoresearch.records import (
     Request,
     approach_ended,
     current_mark,
+    disowned_items,
     list_records,
     read_decisions,
     reports_awaiting_professor,
@@ -140,6 +141,9 @@ ADDRESSED = frozenset(
 )  # with ``data.agent`` (an id, or a list of ids: ``addressed_to``); ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
 
+IN_SESSION = "The postdoc is in session with the professor and will answer after."  # said to a student that files a request meanwhile (``LabView.in_session``)
+
+
 def has_work(share: dict[str, Any]) -> bool:
     """Say whether a share of a problem (a ``budget_allocation`` value) lets a student run anything: trials and node-hours both above zero.
 
@@ -196,7 +200,9 @@ class LabView:
         trials: TrialTools,
         sessions: Sessions,
         checkers: Checkers | None = None,
+        professor_attached: Callable[[], bool] = lambda: False,
     ) -> None:
+        self.professor_attached = professor_attached
         self.sub, self.trials, self.sessions, self.checkers = (
             sub,
             trials,
@@ -575,7 +581,7 @@ class LabView:
         if sub.lab.lab.phase >= 3 and agent.role in ("student", "postdoc"):  # spec Sec. 10, item 11: the convener and the postdoc see who has submitted, never what; the others only their own status  # fmt: skip
             out["meetings"] = [{"meeting": m.id, "round": m.round, "status": m.status, "deadline": m.position_deadline, "owes_position": m.id in sub.owed_positions(me), "positions_in": sorted(s.entries) if me in (m.convener, "postdoc") and (s := read_sealed(sub.state_dir, m.id)) and s.unsealed_at is None else None} for m in list_records(sub.notebook, Meeting) if m.status != "closed" and me in m.invitees]  # fmt: skip
         if agent.role == "student":
-            out |= self.student_view(me)
+            out |= self.student_view(me) | self.in_session(agent)
         elif agent.role == "postdoc":
             latest = max(
                 (d.id for d in list_records(sub.notebook, Digest)), default=None
@@ -615,11 +621,7 @@ class LabView:
                 "replaced": state == "replaced",  # its share may only be lowered (D-099)
                 "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
             } for s in students]  # fmt: skip
-            direction = max(
-                list_records(sub.notebook, Direction),
-                key=lambda d: int(d.id.split("-")[1]),
-                default=None,
-            )  # by number: DIR-100 sorts before DIR-99 as text
+            direction = self.direction()
             hidden = (
                 sub.hidden_requests()
             )  # the postdoc is not told of a hidden request
@@ -653,6 +655,36 @@ class LabView:
                 else None
             )
         return out
+
+    def in_session(self, agent: Agent) -> dict[str, str]:
+        """Return ``{postdoc_in_session: sentence}`` for a student while the professor is attached to the postdoc's session (from phase 3), else ``{}``: the one fact that a student's answer and ``lab_state`` add (Plan L146).
+
+        Nothing is held or dropped: the request is filed as usual, and the postdoc answers when he hands the terminal back.
+        """
+        return (
+            {"postdoc_in_session": IN_SESSION}
+            if agent.role == "student"
+            and self.sub.lab.lab.phase >= 3
+            and self.professor_attached()
+            else {}
+        )
+
+    def direction(self) -> Direction | None:
+        """Return the current direction, the newest one by number (``DIR-100`` sorts before ``DIR-99`` as text) that the professor has not disowned, or ``None``.
+
+        A direction the professor disowned ("not mine", spec Sec. 3.2) is not in force: the one before it is, so a disowned record can neither stay
+        current nor make the professor's direction look replaced (``FlowTools.write_direction_tool`` asks him about the current direction).
+        """
+        disowned = disowned_items(read_decisions(self.sub.decisions.path))
+        return max(
+            (
+                d
+                for d in list_records(self.sub.notebook, Direction)
+                if d.id not in disowned
+            ),
+            key=lambda d: int(d.id.split("-")[1]),
+            default=None,
+        )
 
     def ideas(self, problems: set[str] | None = None) -> list[dict[str, Any]]:
         """Return the open idea notes (of ``problems`` only, if given), as text an agent may read (R-SHOW).

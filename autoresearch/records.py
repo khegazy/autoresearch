@@ -225,29 +225,35 @@ class Record(Strict):
         return self
 
 
+# The sentence a ``professor_present`` item quotes, kept by the lab (spec Sec. 3.2, C-12 (d)); the console and the digest show
+# it. One definition, used by the kinds the postdoc may make from the professor's words (problem, idea note, alert, direction, idea card).
+QUOTE = own("L", None)
+
+
 class ExpectedEffect(Strict):
     """An idea card's expected effect."""
 
-    metric: str
-    direction: str
-    size: str
+    metric: Line
+    direction: Line
+    size: Line
 
 
 class IdeaCard(Record):
-    """Idea card (Plan L213-214). ``direction`` may be null until directions exist (Phase 3)."""
+    """Idea card (Plan L213-214). ``direction`` may be null until directions exist (Phase 3). Text fields are checked as a direction's are: ``Prose`` (no lab voice, at most 1000 characters), and a title or claim is one line."""
 
     KIND, PREFIX, PATH = "idea_card", "I", "ideas/{id}.md"
-    title: str = own("A")
+    title: Line = own("A")
     direction: ident("DIR") | None = own("A", None)
-    claim: str = own("A")
-    why: str = own("A")
+    claim: Prose = own("A", min_length=1, max_length=1000, pattern=ONE_LINE)
+    why: Prose = own("A", min_length=1, max_length=1000)
     expected_effect: ExpectedEffect = own("A")
-    kill_criterion: str = own("A")
-    cheapest_test: str = own("A")
-    nearest_prior_work: list[str] = own("A", [])
+    kill_criterion: Prose = own("A", min_length=1, max_length=1000)
+    cheapest_test: Prose = own("A", min_length=1, max_length=1000)
+    nearest_prior_work: list[Line] = own("A", [], max_length=20)
     status: Literal["proposed", "chosen", "parked", "dropped"] = own("P", "proposed")
     problem: ident("P") | None = own("P", None)
     lab_api_idea_id: str | None = own("L", None)
+    professor_words: str | None = QUOTE
 
 
 class Comment(Strict):
@@ -257,11 +263,6 @@ class Comment(Strict):
     at: Time
     text: Prose = Field(min_length=1, max_length=300)
     link: str | None = None
-
-
-# The sentence a ``professor_present`` item quotes, kept by the lab (spec Sec. 3.2, C-12 (d)); the console and the digest show
-# it. One definition, used by the kinds the postdoc may make from the professor's words (problem, idea note, alert).
-QUOTE = own("L", None)
 
 
 class IdeaNote(Record):
@@ -830,6 +831,7 @@ class Direction(Record):
     title: Prose = own("A", min_length=1, max_length=120, pattern=ONE_LINE)
     goal: Prose = own("A", min_length=1, max_length=1000)
     lab_api_idea_id: str | None = own("L", None)
+    professor_words: str | None = QUOTE
 
 
 class Move(Record):

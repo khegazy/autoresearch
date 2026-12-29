@@ -956,6 +956,21 @@ class Sessions:
         lines.append("Call mcp__lab__lab_state to see where things stand.")
         return "\n".join(lines).encode()[:8192].decode(errors="ignore")
 
+    def postdoc_clients(self) -> list[int]:
+        """Return the time of the last keyboard input (epoch seconds) of each tmux client attached to the postdoc's session: the one place that knows who is attached (spec Sec. 3.2; ``autoresearch attach <private repo> postdoc``)."""
+        out = run_tmux(self.sockets, "list-clients", "-t", f"={self.session_name('postdoc')}", "-F", "#{client_activity}", check=False)  # fmt: skip
+        return [int(t) for t in out.stdout.split() if t.isdigit()]
+
+    def professor_attached(self) -> bool:
+        """Return whether a terminal is attached to the postdoc's session, that is, the professor is in session with it (Plan L146); any failure reads as not attached (logged)."""
+        try:
+            return bool(self.postdoc_clients())
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            logger.warning(
+                "professor_attached read nothing (%s: %s)", type(error).__name__, error
+            )
+            return False
+
     def professor_typed(self, events: Path | None = None) -> list[str]:
         """Return what the professor typed to the postdoc in the last :data:`PROFESSOR_WINDOW_S` seconds, oldest first (spec Sec. 3.2, ``professor_present``).
 
@@ -987,12 +1002,7 @@ class Sessions:
         try:
             if events is not None:
                 return [e["data"]["text"] for e in tail_jsonl(events, PROFESSOR_TAIL_BYTES) if e.get("event") == "relay.sent" and recent(e.get("at"))]  # fmt: skip
-            keys = run_tmux(self.sockets, "list-clients", "-t", f"={self.session_name('postdoc')}", "-F", "#{client_activity}", check=False)  # fmt: skip
-            if not any(
-                now - int(t) <= PROFESSOR_WINDOW_S
-                for t in keys.stdout.split()
-                if t.isdigit()
-            ):
+            if not any(now - t <= PROFESSOR_WINDOW_S for t in self.postdoc_clients()):
                 return []
             record = self.read_record("postdoc")
             transcript = next(iter((self.work_dir("postdoc") / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")), None)  # fmt: skip

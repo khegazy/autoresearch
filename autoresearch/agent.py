@@ -70,7 +70,7 @@ LAB_READ_RECORD_TOOLS = frozenset({
 })  # fmt: skip
 LAB_ACT_TOOLS = frozenset({
     "submit_trial", "cancel_trial", "nominate_candidate", "agree_approach", "set_idea_note_status", "record_verdict", "raise_alert",
-    "clear_alert", "call_meeting", "write_synthesis", "allocate_budget", "extend_pool", "skip_refinement", "write_problem_statement", "amend_item", "set_waiting", "promote_finding", "set_finding_status",
+    "clear_alert", "call_meeting", "write_synthesis", "allocate_budget", "extend_pool", "skip_refinement", "write_problem_statement", "write_direction", "write_idea_card", "amend_item", "set_waiting", "promote_finding", "set_finding_status",
     "propose_move", "answer_move", "request_study", "propose_change", "submit_checker_trial", "request_review", "open_pull_request", "reply_request", "write_handoff", "what_if", "write_audit", "submit_review", "submit_investigation",
 })  # fmt: skip
 WORK_DIR = "/work"

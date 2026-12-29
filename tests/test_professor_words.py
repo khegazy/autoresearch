@@ -147,6 +147,17 @@ def test_without_a_recent_keyboard_input_nothing_counts(lab, postdoc):
     assert postdoc.professor_typed() == [SAID]
 
 
+def test_the_professor_is_attached_while_any_terminal_is_attached_to_the_postdoc(
+    lab, postdoc
+):
+    """Plan L146: attached is a tmux client of the postdoc's session, however long ago its last key was (``Sessions.professor_attached``)."""
+    assert postdoc.professor_attached() is False  # no client
+    attach(lab, seconds_ago=31 * 60)
+    assert postdoc.professor_attached() is True and postdoc.professor_typed() == []
+    (lab.sockets / "fake_tmux" / "test-lab--postdoc.clients").write_text("")  # detached
+    assert postdoc.professor_attached() is False
+
+
 def test_a_damaged_or_oversized_transcript_reads_as_nothing_and_never_raises(
     lab, postdoc
 ):
