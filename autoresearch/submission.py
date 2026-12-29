@@ -4151,7 +4151,9 @@ class Submission:
             ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.private / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
         ]  # fmt: skip
         closed = self.closed_problems()
-        for path in sorted((self.notebook / "problems").glob("P-*/problem.md")):
+        for path in sorted(
+            (self.notebook / "problems").glob("P-*/problem.md"), key=numeric_order
+        ):
             todo = [(k, c, src) for k, c, src in plan if c and (k, path.parent.name) not in have and path.parent.name not in closed]  # fmt: skip
             problem = self.find(Problem, path.parent.name)[0] if todo else None
             for kind, cases, src in todo:

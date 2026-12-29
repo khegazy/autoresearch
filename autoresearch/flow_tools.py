@@ -100,6 +100,7 @@ from autoresearch.records import (
     list_records,
     next_id,
     notebook_commit,
+    numeric_order,
     prose,
     read_decisions,
     record_path,
@@ -3741,7 +3742,9 @@ class FlowTools:
         """
         sub = self.sub
         busy = {r.student for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in IN_FLIGHT}  # fmt: skip
-        for path in sorted((sub.notebook / "problems").glob("P-*/problem.md")):
+        for path in sorted(
+            (sub.notebook / "problems").glob("P-*/problem.md"), key=numeric_order
+        ):
             for student, share in sub.allocations(path.parent.name).items():
                 key = (student, path.parent.name, share["node_hours_milli"], share["trials"])  # fmt: skip
                 if key in self._settled or student in busy or not (share["node_hours_milli"] or share["trials"]) or sub.agent_state(student) != "replaced" or (sub.state_dir / "agents" / student / "wind_down").exists():  # fmt: skip
