@@ -1371,11 +1371,14 @@ record it touches so Phase 1 results stay recognizable later.
   `.gitattributes` and so on, which an agent's own `git add -A` can pick up). Every result
   passes R-VIEW.
 - Limits on what reaches a human (review W3): at most one open approval request per
-  (requester, type, target), refused with `duplicate_open`; at most
+  (requester, type, target), refused with `duplicate_open` (for `large_compute` on an approach:
+  one per approach, whoever filed it, D-259); at most
   `communication.max_open_requests` open approval requests and professor questions per
   agent, refused with `too_many_open`. A gate that would create a request beyond the cap
   leaves the trial `pending` with `waiting_for: approval_cap` and files the request when one
-  of the agent's open requests closes.
+  of the agent's open requests closes. The agent is the trials' owner: after a replace, the
+  successor of a handed approach, in whose name an open `large_compute` request is filed again
+  at the next step (D-259).
 - The lab's hooks are served at `/lab/v1/hooks/*` on the same socket (Section 5.4). The
   proxy hands every `/lab/v1/*` request to `serve`'s `lab_tools` handler without its
   message rate limit (D-025).

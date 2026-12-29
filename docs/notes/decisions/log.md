@@ -4773,9 +4773,10 @@ quiet moment instead.
     (possibly hundreds of lines). Item 2 above is the fix; the test plants a trial that ended before the replace and checks that the old
     student, and not the successor, is told of it.
   - **Medium, not done.** Approval requests stay with the submitter. If the old student's pending trials wait for the professor's approval
-    at the replace, the request is filed, and refiled when the hand-over's amendment makes an approval stale, in the old student's name
-    and against its cap, and `approval.needed` is addressed to the old student. The successor sees the trials and what they wait for in
-    its state but is not told separately.
+    at the replace, the request stays in the old student's name and against its cap, and `approval.needed` and `approval.decided` are
+    addressed to the old student. The successor sees the trials and what they wait for in its state but is not told separately.
+    (Corrected 29 Dec: this entry first said the hand-over's amendment makes an approval stale. It does not: the subject's hash covers
+    author-written fields only, and the hand-over changes lab-written ones. Done since, D-259.)
   - **Low, not done.** No test covers `finished_students`, the postdoc's row, the `alert_hold` notice, the pull-request notice or the
     checkpoint's trial check through a hand-over: each uses the same `owners()` the other tests exercise. `owners()` reads every approach
     record, so a malformed approach file now also breaks `cancel_trial`, the news of a tool call and `finished_students` (the Stop gate
@@ -4873,3 +4874,37 @@ quiet moment instead.
   - **Low, not done.** A run of the lab's own that waits on a hold (an alert, a queue hold) keeps the lab from being called idle, and
     nobody can cancel it; a student's trial under the same hold did the same. The test covers a baseline run and not a noise or
     boundary-test run.
+
+**D-259. An open large-compute request follows its approach to the successor (lead, 29 Dec 2026; the follow-up D-255 left open).**
+- **What was wrong.** After a replace, an open `large_compute` request on a handed approach stayed in the old student's name
+  (`ApprovalRequest.requested_by`; a request is immutable). The professor's decision still worked, because the hand-over does not change
+  the subject's hash. But the successor was never told that its trials wait for an approval or that it was decided, the request was
+  missing from the successor's state and its Stop gate, it counted against the cap of a student that no longer exists, and trials the
+  cap had deferred (`approval_cap`) were later filed in the old student's name.
+- **Decision.** `Submission.apply_approvals` uses `owners()` (D-255) for every request it files:
+  1. An open request whose trials now belong to another student than its requester is closed as `stale` by `lab_manager` ("its approach
+     was handed to <successor>") and filed again, with the same subject and hash, in the successor's name.
+  2. Trials deferred by the cap are keyed and filed under their owner.
+  3. The refile after a stale approval also files as the owner.
+  The cost to the professor is one more request id on the console for the same subject, only when a replace happens while a request is
+  open. `owners()` is read only in a step in which some trial waits for an approval or for the cap.
+- **Adversarial review (Opus, of the builder's commit; both findings shown with throwaway tests).**
+  - **High, fixed.** A successor at its cap: `request_approval` moved the trials to `approval_cap` but `move` carried the old request id
+    over, so the trials stayed keyed to a request that was already stale and no step filed for them again (the Stop gate then held for
+    good). The same hole existed before, in the refile after a stale approval. The cap branch now clears the request id.
+  - **Medium, fixed.** Between the replace and the next step the successor could submit a second large batch on the approach: the
+    `duplicate_open` check compared the requester with the caller, so it missed the old student's request, and the successor ended up
+    with two open requests on one approach. The check now refuses whenever the approach has an open large-compute request, whoever
+    filed it (an approach has one student).
+  - **Low, fixed.** `owners()` ran in every step in which an approved trial waited for a job slot; the held list now holds only trials
+    that wait for an approval or for the cap.
+  - **Low, not done.** No `approval.decided` event is written when the lab closes a request as `stale` (the same as the other stale
+    paths), so the owner sees a second request with the same subject and learns why only from the decision's reason; an approve click on
+    the old id is refused cleanly (409). A decision made on the old request before the next step is applied correctly but is addressed
+    to the old student; the successor learns of it through the trial's state. For that one step the successor's state rows lack the
+    request.
+- **Tests.** `tests/test_submission.py`: a handed request (stale decision, new request, same hash, `approval.needed` to the successor,
+  approve releases the trial); a replace of another student leaves a request alone; cap-deferred trials are filed for the successor; a
+  successor at its cap (the trial waits under no request, is filed when the cap frees, and a second large batch is refused meanwhile).
+  The two hand-over tests fail with the builder's change reverted, and the last fails on the builder's commit.
+- **Reverse if:** requests should become editable records (then change `requested_by` in place instead of filing again).

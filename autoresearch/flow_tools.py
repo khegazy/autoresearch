@@ -1465,7 +1465,7 @@ class FlowTools:
         for it (D-251). The branch, the rounds used and the trials already run stay with the approach; the old student's runs keep its name (``run.student``), so what
         it spent stays on its own share (:meth:`lower_replaced_shares`) and on the approach (the refinement's share of the pool, :meth:`~autoresearch.submission.Submission.check_call`),
         and ``new`` spends only from the share the postdoc gives it. A checkpoint that was owed on a handed approach is now owed by ``new``, and so are the trials the old student already submitted on it: ``new`` may cancel them and is woken when they settle
-        (:meth:`~autoresearch.submission.Submission.owners`), while their spend and job slots stay with the old student.
+        (:meth:`~autoresearch.submission.Submission.owners`), while their spend and job slots stay with the old student. An open large-compute request for such trials (gate 9) is closed as ``stale`` by the lab's next step and filed again in ``new``'s name, and trials the cap deferred are filed as ``new`` (:meth:`~autoresearch.submission.Submission.apply_approvals`).
         The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers
         (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. It is told even when
         nothing was open, because the successor sees no problem until the postdoc gives it a share, and may stop until then

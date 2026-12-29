@@ -1818,7 +1818,7 @@ class Submission:
         if limit and (len(rounds) >= limit or (approach.refines and self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours)):  # fmt: skip
             raise Refusal("budget_refinement", f"{approach.id} has used its {limit} rounds" + (f" or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}" if approach.refines else ""))  # fmt: skip
         # Gate 9: large compute. Above per_trial for a trial, per_batch for the whole job the call ends up in (D-214): a request, the trials wait.
-        if large and any(r.requested_by == agent.lab_id and r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # fmt: skip
+        if large and any(r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # whoever filed it: after a replace it is the old student's until the next step (apply_approvals, D-259)  # fmt: skip
             raise Refusal(
                 "duplicate_open",
                 f"{approach.id} already has an open approval request for a large batch",
@@ -2310,14 +2310,14 @@ class Submission:
         """File a ``large_compute`` request for trials and hold them ``pending`` for it (gate 9).
 
         If the student already has ``communication.max_open_requests`` open requests, no request is
-        filed: the trials wait with ``waiting_for: approval_cap`` and :meth:`step` files it when
-        one closes (Sec. 5.1).
+        filed: the trials wait with ``waiting_for: approval_cap`` and no request id, and :meth:`step`
+        files it when one closes (Sec. 5.1).
         """
         opened = sum(
             1 for r, d in self.approvals() if r.requested_by == student and d is None
         )
         if opened >= self.lab.communication.max_open_requests:
-            self.move(trials, "pending", waiting_for=["approval_cap"])
+            self.move(trials, "pending", waiting_for=["approval_cap"], approval=None)  # no request holds them: one that went stale (apply_approvals) must not be kept as theirs  # fmt: skip
             return
         number = self.file_approval(student, self.subject(approach_id, trials))
         self.move(trials, "pending", waiting_for=["approval"], approval=number)
@@ -2352,17 +2352,24 @@ class Submission:
            (the approach changed, a trial was cancelled, the template changed): a ``stale`` entry
            closes the request and a new request is filed for what the trials are now.
         3. **Moot request:** an open request none of whose trials is still pending is closed as ``stale``.
-        4. **Deferred requests** (``approval_cap``) are filed when the student is under the cap.
+        4. **Handed request:** an open request whose approach now belongs to another student than the one who filed it
+           (:meth:`~autoresearch.flow_tools.FlowTools.close_replaced`) is closed as ``stale`` at once and filed again, with the same
+           subject, in the name of the approach's student (:meth:`owners`), so that it counts against that student's cap and
+           ``approval.needed`` is addressed to it. (The hand-over does not change the subject's hash: ``student`` and ``amendments`` are lab-owned fields.)
+        5. **Deferred requests** (``approval_cap``) are filed when the student that owns the trials is under the cap.
+
+        Every request filed here is filed as the owner of its trials (:meth:`owners`), not as ``run.student``, which stays the submitter.
         """
+        holding = [
+            t for t, d in self.last.items()
+            if d["state"] == "pending" and {"approval", "approval_cap"} & set(d["waiting_for"])
+        ]  # an approved trial that waits for something else keeps its ``approval`` and is not held here  # fmt: skip
+        owners = (
+            self.owners() if holding else {}
+        )  # reads every approach record: only when something is held
         held: dict[str, list[str]] = defaultdict(list)
-        for trial, data in self.last.items():
-            if data["state"] == "pending" and (
-                data.get("approval") or "approval_cap" in data["waiting_for"]
-            ):
-                held[
-                    data.get("approval")
-                    or f"cap:{self.runs[trial].student}:{self.runs[trial].approach}"
-                ].append(trial)
+        for trial in holding:
+            held[self.last[trial].get("approval") or f"cap:{owners[trial]}:{self.runs[trial].approach}"].append(trial)  # fmt: skip
         for request, decision in self.approvals():
             if (
                 request.subject.type != "large_compute"
@@ -2377,6 +2384,12 @@ class Submission:
             if decision is None or decision.value == "stale":
                 if decision is None and not trials:
                     append_decision(self.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason="no trial is waiting for it any more", request_sha256=request.sha256)  # fmt: skip
+                elif (
+                    decision is None
+                    and (owner := owners[trials[0]]) != request.requested_by
+                ):  # all its trials are on one approach
+                    append_decision(self.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason=f"its approach was handed to {owner}", request_sha256=request.sha256)  # fmt: skip
+                    self.request_approval(owner, request.subject.target, trials)
                 continue
             if not trials:
                 continue
@@ -2386,9 +2399,7 @@ class Submission:
                 self.move(trials, "pending", approval=request.id)
             else:
                 append_decision(self.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason="what was approved changed before it was applied", request_sha256=request.sha256)  # fmt: skip
-                self.request_approval(
-                    request.requested_by, request.subject.target, trials
-                )
+                self.request_approval(owners[trials[0]], request.subject.target, trials)
         for key, trials in held.items():
             if key.startswith("cap:"):
                 _, student, approach = key.split(":")

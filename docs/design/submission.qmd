@@ -190,6 +190,12 @@ A call whose largest trial is above `per_trial`, or whose total is above `per_ba
 - **Reject and send back** make the held trials `rejected` (terminal); the student may file a
   revised request at once.
 - **A moot request** (all its trials were cancelled) is closed as `stale` at the next step.
+- **A handed request.** When a student is replaced, its open approaches go to its successor, and the
+  trials' owner changes with them (`owners()`). An open request on such an approach is closed as
+  `stale` at the next step and filed again, with the same subject and hash, in the successor's name,
+  so that the successor is told (`approval.needed`) and the request counts against the successor's
+  cap. If the successor is at its cap, the trials wait with `approval_cap` and no request id until
+  one of its requests closes (D-259).
 
 ## 6. Job caps and holds (Section 5.3 gate 10, D-014, D-020)
 
