@@ -2582,7 +2582,13 @@ class FlowTools:
                     self.rewrite(f)
         for f in list_records(sub.notebook, Finding):
             if f.route != "none" and f.claim_released:
-                self.settle_finding(f)
+                try:
+                    self.settle_finding(f)
+                except Exception:  # as ``Meetings.step``: one finding's failure (a damaged resume record in ``agent_state``) must not stop the others
+                    logger.exception(
+                        "finding %s: settling its responses failed; the next pass tries again",
+                        f.id,
+                    )
 
     # ----------------------------------------------------------------------------- reports
 
