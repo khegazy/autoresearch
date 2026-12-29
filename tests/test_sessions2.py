@@ -897,3 +897,57 @@ def test_an_idle_postdoc_is_woken_by_a_students_request_report_or_approach_note(
         assert flow.call(flow.agent, "submit_report", **report_args(flow))["ok"]
     rig.control.wake()
     wait_for(lambda: run_calls(lab) == before + 1, "the nudge")
+
+
+@pytest.mark.parametrize(
+    ("what", "woken"), [("request", False), ("approach", True), ("report", True)]
+)
+def test_an_idle_postdoc_waits_for_its_batch_of_ordinary_requests_but_not_for_a_student_blocked_on_it(lab, quick, tmp_path, what, woken):  # fmt: skip
+    """Plan L428, ``communication.postdoc_batch_minutes``: a ``blocked`` request waits for the next batch; an approach note (no trial before it is agreed) and a report (waits for its mark) wake the postdoc at once."""
+    from test_flow_tools import BLOCKED, lab_with, propose, report_args
+
+    rig, flow = make_control(lab, POSTDOC), lab_with(tmp_path / "flow")
+    rig.sessions.catch_up_events = flow.view.catch_up
+    wait_for(lambda: (lab.scratch / "agents" / POSTDOC / "home" / "claude_run.json").exists(), "the fake claude")  # fmt: skip
+    rig.sessions.tools_listed.add(POSTDOC)
+    rig.control.batch_seconds = lambda: 3600.0
+    nudges = rig.control.state / "agents" / POSTDOC / "nudges"
+    nudges.parent.mkdir(parents=True, exist_ok=True)
+    nudges.write_text(
+        json.dumps([1, rig.clock.now - 600])
+    )  # nudged ten minutes ago, inside the batch
+    if what == "request":
+        assert flow.call(flow.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="stuck")["ok"]  # fmt: skip
+    elif what == "approach":
+        assert propose(flow)
+    else:
+        propose(flow)
+        flow.call(PROXY_AGENTS["postdoc"], "agree_approach", approach="A-001", decision="agreed")  # fmt: skip
+        assert flow.call(flow.agent, "submit_report", **report_args(flow))["ok"]
+    before = run_calls(lab)
+    idle(rig, POSTDOC)
+    rig.control.wake()
+    time.sleep(0.5)
+    assert run_calls(lab) == before + woken
+    if not woken:
+        rig.sessions.nudged.pop(
+            POSTDOC, None
+        )  # Sessions' own minimum interval is not under test
+        rig.clock.advance(3000)  # the batch is over
+        idle(rig, POSTDOC)
+        rig.control.wake()
+        wait_for(lambda: run_calls(lab) == before + 1, "the nudge at the end of the batch")  # fmt: skip
+
+
+def test_the_split_of_requests_into_ordinary_and_urgent_covers_every_reason():
+    from typing import get_args
+
+    from autoresearch.control import BATCHED_NEWS
+    from autoresearch.records import Request
+
+    reasons = get_args(Request.model_fields["reason"].annotation)
+    batched = {r for r in reasons if BATCHED_NEWS.search(f"[t] request.opened R-0001: {r} request from student1-g1")}  # fmt: skip
+    assert batched == {"blocked", "problem_change", "early_kill", "early_success", "overlap", "refinement"} and len(reasons) == 11  # fmt: skip
+    assert not BATCHED_NEWS.search(
+        "[t] request.replied R-0001: postdoc replied in R-0001"
+    )

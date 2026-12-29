@@ -383,6 +383,9 @@ class Communication(Keys):
     request_max_words: int = Field(
         200, ge=1
     )  # from phase 3: the most words in a request form, its text and fields together (spec Sec. 2.3, Plan L426)
+    postdoc_batch_minutes: float = Field(
+        60, ge=0, allow_inf_nan=False
+    )  # from phase 3: an idle postdoc is woken for ordinary student requests at most this often; 0 wakes it for each (spec Sec. 2.3, Plan L428; ``Control.wake``)
 
 
 class Allowances(Keys):

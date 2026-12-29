@@ -1164,6 +1164,7 @@ async def serve(
             **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating, "over_limit": parts.flow.view.checkers.over_limit, "checking": lambda agent: parts.flow.view.checkers.assignment(agent) is not None and parts.flow.view.checkers.written(agent) is None} if parts.flow is not None else {}),
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
             **({"void_review": lambda review, reason: call_locked(loop, lock, partial(parts.flow.view.checkers.void_review, review, reason), RELOAD_WAIT_S)} if parts.flow is not None and parts.flow.view.checkers is not None else {}),
+            **({"batch_seconds": lambda: (c := parts.flow.sub.lab).communication.postdoc_batch_minutes * 60 * (c.lab.phase >= 3)} if parts.flow is not None else {}),
             **({"boundary_test": lambda problem, target, per_call: call_locked(loop, lock, partial(boundary_runs, parts.flow.view.trials, problem, target, per_call), RELOAD_WAIT_S)} if parts.flow is not None else {}),
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))

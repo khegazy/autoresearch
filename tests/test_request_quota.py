@@ -429,3 +429,15 @@ def test_the_digest_counts_the_requests_from_phase_3_only():
     }  # fmt: skip
     assert "## Requests to the postdoc" in text and "R-0004" in text
     assert "requests" not in build_digest(state(phase=2, **base))[0].facts
+
+
+def test_the_batch_interval_of_the_postdoc_is_a_setting_that_may_be_zero_and_never_negative():
+    from autoresearch.submission import Communication
+
+    assert Communication().postdoc_batch_minutes == 60  # spec Sec. 2.3
+    assert (
+        Communication(postdoc_batch_minutes=0).postdoc_batch_minutes == 0
+    )  # no batching
+    for bad in (-1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            Communication(postdoc_batch_minutes=bad)
