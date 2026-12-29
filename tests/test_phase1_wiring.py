@@ -22,7 +22,7 @@ from autoresearch.records import Approach, find_record
 from autoresearch.submission import Submission
 from autoresearch.trial_tools import TrialTools
 
-from helpers import PROXY_AGENTS, make_submission
+from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_submission
 
 STUDENT = PROXY_AGENTS["student"]
 POSTDOC = PROXY_AGENTS["postdoc"]
@@ -353,9 +353,9 @@ def test_the_postdocs_professor_words_read_the_relay_events_only_in_a_stand_in_l
     lab = make_submission(tmp_path)
     asked = []
     lab.sessions = Sessions()
-    lab.sessions.professor_typed = lambda events: asked.append(events) or [
-        "go and try a wider network"
-    ]
+    lab.sessions.professor_typed = lambda events: (
+        asked.append(events) or ["go and try a wider network"]
+    )
     parts = _lab_tools(lab.sessions, lab.sub, asyncio.Lock(), 1, standin=standin)
     body = {
         "idea": "a note",
@@ -371,3 +371,21 @@ def test_the_postdocs_professor_words_read_the_relay_events_only_in_a_stand_in_l
         and got["professor_words"].startswith("accepted")
         and asked == [lab.events.path if standin else None]
     )
+
+
+@pytest.mark.parametrize("standin", [False, True])
+def test_a_student_is_told_the_postdoc_is_in_session_only_in_the_owners_lab(
+    tmp_path, standin
+):
+    """``serve`` gives the view ``Sessions.professor_attached``, and nothing in a stand-in lab (tmux clients there are the owner's, as for ``professor_typed``)."""
+    lab = make_submission(
+        tmp_path, lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 3}}
+    )
+    lab.sessions = Sessions()
+    lab.sessions.professor_attached = lambda: True
+    lab.sessions.folder_over = {}  # all that ``lab_state`` reads of a bare ``Sessions``
+    parts = _lab_tools(lab.sessions, lab.sub, asyncio.Lock(), 1, standin=standin)
+    status, got = asyncio.run(
+        parts.handler(PROXY_AGENTS["student"], "POST", "/lab/v1/tools/lab_state", {})
+    )
+    assert status == 200 and ("postdoc_in_session" in got) is (not standin)

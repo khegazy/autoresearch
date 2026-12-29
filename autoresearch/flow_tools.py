@@ -1730,6 +1730,7 @@ class FlowTools:
             "request": request.id,
             "status": record.status,
             "replaces": ids,
+            **self.view.in_session(agent),
         }
 
     def write_handoff(self, agent: Agent, a: WriteHandoff) -> dict[str, Any]:
@@ -1920,6 +1921,7 @@ class FlowTools:
             "request": record.id,
             "status": record.status,
             "allowance_left": None if left is None else max(left, 0),
+            **self.view.in_session(agent),
         }
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
@@ -2064,7 +2066,7 @@ class FlowTools:
         # student never opened the thread and waited 20 minutes at its terminal for a go-ahead the postdoc had given (D-105).
         # Masked as ``mark_reasons`` is: typed text that looks like a hidden id would make the whole event hidden, and drop the news.
         emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={**({} if status == "over_allowance" else {"agent": to}), "by": agent.lab_id, "text": HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip  # an over_allowance request wakes nobody (D-225), but its replies are still counted as rounds
-        return {"request": request.id, "status": status, "rounds_left": max(cap - used - (agent.role == "student"), 0) if phase3 else None}  # fmt: skip
+        return {"request": request.id, "status": status, "rounds_left": max(cap - used - (agent.role == "student"), 0) if phase3 else None, **self.view.in_session(agent)}  # fmt: skip
 
     # ------------------------------------------------------------------------------ findings
 
@@ -2963,7 +2965,7 @@ class FlowTools:
         )
         request = self.open_request(agent, "report_verdict", approach.problem, {"report": number}, [], f"Report ({a.stage}) on {approach.id}: {a.summary}")  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))
-        return {"report": number, "request": request.id, **({"checks": record.checks, "check_findings": [f.model_dump() for f in record.check_findings]} if record.checks != "placeholder" else {})}  # fmt: skip
+        return {"report": number, "request": request.id, **self.view.in_session(agent), **({"checks": record.checks, "check_findings": [f.model_dump() for f in record.check_findings]} if record.checks != "placeholder" else {})}  # fmt: skip
 
     def audit_block(self, report: Report) -> str | None:
         """Return why a report cannot be accepted or approved yet because a skeptic's audit is owed, or ``None`` (spec Sec. 5.5.2, item 5).

@@ -24,6 +24,8 @@ talk to students and the professor). The project's files take precedence on codi
    approach notes, faults, replies, approvals and everything from the professor wake you at once. Do not run `the-lab wait`:
    it needs an experiment label, and you have none, so it fails at once and a loop of it wastes usage. *Why:* a
    session that has ended its turn spends no tokens, and a polling loop would waste the usage that all agents share.
+   While the professor is attached to your terminal (from phase 3), the lab tells each student that files a request that you are in session with him and will answer after.
+   When he hands the terminal back, work through the requests that collected, oldest first.
 3. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your current step, write a short note of where you are, and then call the lab tool `wound_down` to say you
    are done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.

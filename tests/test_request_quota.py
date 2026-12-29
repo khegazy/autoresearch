@@ -441,3 +441,31 @@ def test_the_batch_interval_of_the_postdoc_is_a_setting_that_may_be_zero_and_nev
     for bad in (-1, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             Communication(postdoc_batch_minutes=bad)
+
+
+# ---------------------------------------------------------------------------- the postdoc in session with the professor
+
+
+@pytest.mark.parametrize("number", [2, 3])
+def test_a_student_is_told_the_postdoc_is_in_session_and_nothing_is_held(
+    tmp_path, number
+):
+    """Plan L146: while the professor is attached, the request is filed as usual and the answer and ``lab_state`` add one sentence (from phase 3)."""
+    from autoresearch.lab_view import IN_SESSION
+
+    lab = phase(tmp_path, number)
+    told = {"postdoc_in_session": IN_SESSION} if number == 3 else {}
+    assert not told.keys() & file(lab).keys()  # nobody is attached yet
+    lab.view.professor_attached = lambda: True
+    got = file(lab)
+    assert got["ok"] and got["status"] == "open" and {k: v for k, v in got.items() if k == "postdoc_in_session"} == told  # fmt: skip
+    assert request(lab, 2).status == "open"  # filed, not held and not dropped
+    state = lab.call(lab.agent, "lab_state")
+    assert {k: v for k, v in state.items() if k == "postdoc_in_session"} == told
+    assert "postdoc_in_session" not in lab.call(
+        POSTDOC, "lab_state"
+    )  # the postdoc is not told about itself
+    assert (
+        IN_SESSION
+        == "The postdoc is in session with the professor and will answer after."
+    )

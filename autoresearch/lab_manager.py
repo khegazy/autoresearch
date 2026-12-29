@@ -1548,7 +1548,13 @@ def _lab_tools(
         trials = TrialTools(submission)
         checkers = Checkers(submission, trials, sessions)
         submission.reference = trials.reference  # a comparison's reference arm (spec Sec. 5.5.4); ``submit_trial`` refuses a comparison without it
-        view = LabView(submission, trials, sessions, checkers)
+        view = LabView(
+            submission,
+            trials,
+            sessions,
+            checkers,
+            (lambda: False) if standin else lambda: sessions.professor_attached(),
+        )  # a stand-in lab ignores tmux clients: they are the owner's (``Sessions.professor_typed``)
         messenger = Messenger(
             submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
         )  # fmt: skip

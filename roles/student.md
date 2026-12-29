@@ -163,6 +163,8 @@ acted on needs nothing more.
 From phase 3 the postdoc reads ordinary requests (`blocked`, `problem_change`, `early_kill`, `early_success`, `overlap`, `refinement`) in batches, at most once per
 `communication.postdoc_batch_minutes` (60 by default), so one may wait that long: keep working on what the request does not block. A report, an approach
 note, a budget request, an alert and a fault are read at once.
+From phase 3, while the professor has the postdoc's terminal, the answer of `request_postdoc`, `write_approach_note`, `submit_report` and `report_fault`, and `lab_state`, carry
+`postdoc_in_session`: the postdoc is in session with the professor and will answer after. Your request is filed as usual; keep working on what it does not block.
 When the postdoc holds your request (`lab_state` lists it as `held`), it has told you to wait for something: end your
 turn and wait. The lab wakes you with each reply of the postdoc; act on your work again only when `lab_state` no longer
 lists the request as `held`.
