@@ -194,6 +194,9 @@ class LabView:
         self.counted: dict[
             str, tuple[int, int]
         ] = {}  # per agent: (journal seq, visible items at or before it)
+        self.handed: dict[
+            str, float
+        ] = {}  # per successor: the journal seq of the ``agent.replaced`` entry that names it; infinite if none does (``items``)
 
     def tools(self) -> list[Tool]:
         """Return ``lab_state`` and ``wound_down`` for :func:`autoresearch.lab_tools.make_handler`."""
@@ -262,7 +265,14 @@ class LabView:
             )
             if news:  # the news is for the run's owner: the successor, not the submitter, once the approach was handed over (D-251); read at the first such event
                 owners = owners or self.sub.owners()
-                news = owners.get(event.subject) == agent_id
+                to = owners.get(event.subject)
+                if (
+                    to != run.student
+                ):  # a successor is told what happens after its hand-over (the ``agent.replaced`` entry that names it), not the approach's past; before it, the submitter was told
+                    if to not in self.handed:
+                        self.handed[to] = next((e["seq"] for e in read_jsonl(self.sub.events.path) if e["event"] == "agent.replaced" and e["data"].get("successor") == to), float("inf"))  # fmt: skip
+                    to = to if event.seq > self.handed[to] else run.student
+                news = to == agent_id
             # A student that makes no progress is news for the postdoc, its first supervisor, not for the student (nudged no more):
             # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
             # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.

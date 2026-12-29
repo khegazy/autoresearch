@@ -562,6 +562,10 @@ def test_a_successor_owns_the_trials_its_predecessor_left_in_flight_on_a_handed_
     lab = make_git_lab(tmp_path)
     old, new = lab.agent, make_agent("student1-g2")
     cancel, settle = (t["id"] for t in trial_call(lab)["trials"])
+    past = plant_run(lab, "agent", 7, state="running", approach="A-001", student=old.lab_id, batch="B-000097")  # fmt: skip
+    lab.sub.move(
+        [past], "failed"
+    )  # ended before the replace: the old student was told, the successor is not
     hidden = plant_run(
         lab, "full_eval", 0, state="running", approach="A-001"
     )  # a hidden run of the approach: no student
@@ -594,6 +598,7 @@ def test_a_successor_owns_the_trials_its_predecessor_left_in_flight_on_a_handed_
         lab.sub.move([settle], step)
     assert any(settle in line and "trial.state" in line for line in news_of(lab, new))
     assert not any(settle in line for line in news_of(lab, old))
+    assert any(past in line for line in news_of(lab, old)) and not any(past in line for line in news_of(lab, new))  # fmt: skip
     # (3) the old student can no longer cancel it, nor can the successor cancel a checker's run on the approach; the successor cancels the trial
     refused(lab, old, "cancel_trial", "not_found", trial=cancel)
     refused(

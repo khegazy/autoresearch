@@ -1495,7 +1495,7 @@ class FlowTools:
             else f" {new} sees no problem"
         )
         text = f"{old} was replaced by {new}{closed}. Its trials run on.{took} until you give it a share (allocate_budget)."  # fmt: skip
-        emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc"})
+        emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc", "successor": new})  # ``successor``: where the hand-over is in the journal (``LabView.items``)  # fmt: skip
         return text
 
     def main_commit(self) -> str:

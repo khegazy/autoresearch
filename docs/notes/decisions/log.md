@@ -4661,7 +4661,7 @@ quiet moment instead.
     key findings and the other gates apply to the successor as to any student.
   - Ended and abandoned approaches, the old student's reports and its closed requests stay with the old student.
 - **Not done.** The successor cannot cancel, nor is it woken for, trials the old student already submitted (`run.student` is the
-  old id); it sees them in `trials_in_flight` of its state. The successor's clone is made from the mirror, which (not verified here) may not hold the old student's unpublished `idea/N`
+  old id); it sees them in `trials_in_flight` of its state (done since, D-255). The successor's clone is made from the mirror, which (not verified here) may not hold the old student's unpublished `idea/N`
   branch; the first submit on a handed approach needs that branch name in the successor's own clone.
 - **Review (same day, Opus).** No high finding. Medium, fixed: a `proposed` approach was handed over although the replace
   closes its request, so its objection window could expire into `student_choice_stands` with no one reviewing it; it is now
@@ -4747,3 +4747,38 @@ quiet moment instead.
     lines are. The digest's "Node-hours spent by each refinement" line now also counts ended refinements. Each memo scans the batches once
     per ended refinement that is not yet reported. The first memo after this is deployed lists every refinement that ever ended with a
     charged trial, and keeps listing them until a digest is marked read.
+
+**D-255. A successor owns the trials its predecessor left in flight on a handed approach (lead, 29 Dec 2026; the follow-up D-251 left open).**
+- **What was wrong.** D-251 hands a replaced student's open approaches to its successor, but the run records keep the old student's id
+  (on purpose: the spend stays on the old student's share). Every place that asked "is this trial this agent's" read `run.student`, so
+  the successor could not cancel a trial the old student had submitted on the approach and was not woken when one ended.
+- **Decision.** One rule, `Submission.owners()`: an `agent` run on an approach belongs to the approach's current student; every other run
+  (a checker's own, a hidden kind, a run with no approach or whose approach record is missing) belongs to `run.student`. The rule is used
+  wherever the lab decides who may act on a trial or is told about it:
+  1. `cancel_trial`: the successor may cancel; the old student gets `not_found`.
+  2. `LabView.items`: who is told that a trial ended, which is what wakes a student. A successor is told only of what happens after its
+     hand-over, which is the `agent.replaced` journal entry that names it (new key `data.successor`); before that entry the submitter was
+     told. A hand-over made before this change has no such key, and its successor is not told of the old student's trials, as before.
+  3. The Stop gate and `finished_students` (a student is busy while a trial it owns is in flight), and the postdoc's per-student row
+     `trials_in_flight`.
+  4. `checkpoint` (`early_kill` and `early_success` name "your own" trials), the `alert_hold` notice of `tag_work`, and the notice of a
+     rejected pull request (`pulls.reject`).
+- **What stays on `run.student`, on purpose.** Spend and shares (`spent`, `lower_replaced_shares`), the per-student Slurm job limits, the
+  packing of jobs, the digest's per-student figures and the progress check. A trial the successor cancels gives its reservation back to
+  the old student's share and to the approach, as any cancel of that trial would; the successor's own share is untouched. A trial on an
+  approach that was not handed over (abandoned, or ended by a report) stays its submitter's.
+- **Adversarial review (Opus, of the builder's commit).** No high finding.
+  - **Medium, fixed.** As first built, who is told was decided by the current owner alone, for every entry of the journal. A successor's
+    cursor starts at the start of the journal, so its first tool call delivered every past trial ending of the handed approach as news
+    (possibly hundreds of lines). Item 2 above is the fix; the test plants a trial that ended before the replace and checks that the old
+    student, and not the successor, is told of it.
+  - **Medium, not done.** Approval requests stay with the submitter. If the old student's pending trials wait for the professor's approval
+    at the replace, the request is filed, and refiled when the hand-over's amendment makes an approval stale, in the old student's name
+    and against its cap, and `approval.needed` is addressed to the old student. The successor sees the trials and what they wait for in
+    its state but is not told separately.
+  - **Low, not done.** No test covers `finished_students`, the postdoc's row, the `alert_hold` notice, the pull-request notice or the
+    checkpoint's trial check through a hand-over: each uses the same `owners()` the other tests exercise. `owners()` reads every approach
+    record, so a malformed approach file now also breaks `cancel_trial`, the news of a tool call and `finished_students` (the Stop gate
+    and `lab_state` already read them all). Its cost at about 100 approaches is one folder listing and 100 cached record reads per call;
+    it is called at most once per call site and never inside a loop over runs or events (estimated, not timed).
+- **Reverse if:** a successor should start with no trial in flight (then cancel the old student's trials at the replace instead).
