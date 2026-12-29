@@ -2267,7 +2267,7 @@ class Console:
             if button not in ("approve", "reject", "send_back"):
                 raise Refused(400, "approve, reject or send_back")
             append_decision(sub.decisions, kind="approval", by=who, target=request.id, value=button, reason=reason, request_sha256=request.sha256)  # fmt: skip
-            emit(sub.events, "approval.decided", request.id, f"{request.id} was decided: {button}" + (f" ({reason})" if reason else ""), data={"agent": request.requested_by, "value": button})  # fmt: skip
+            emit(sub.events, "approval.decided", request.id, f"{request.id} was decided: {button}" + (f" ({reason})" if reason else ""), data={"agent": sub.addressee(request), "value": button})  # fmt: skip
             return f"{request.id}: {button}"
         if path == "/mark":
             report, body = sub.find(Report, need("report"))

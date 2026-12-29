@@ -696,6 +696,203 @@ def test_a_proxy_that_cannot_add_the_socket_leaves_a_successor_that_the_cold_sta
     )
 
 
+@pytest.mark.parametrize("command", ["pause", "stop"])
+def test_a_replace_during_a_lab_wide_pause_or_stop_queues_the_successor_until_the_lab_resumes(lab, two, command):  # fmt: skip
+    getattr(two.control, command)()
+    assert two.control.replace(S1).endswith(
+        "waits until the lab is resumed or you are back"
+    )
+    assert [a for _, a in two.control.queue] == ["student1-g2"] and not lab.containers()
+    two.control.drain()  # the cycle's drain, with the pause still in force
+    assert states(two)["student1-g2"] == ("stopped", "created") and not lab.containers()
+    two.control.resume()
+    assert states(two)["student1-g2"][0] == "running" and "test-lab--student1-g2" in lab.containers()  # fmt: skip
+
+
+def test_a_replace_that_finishes_while_the_lab_wide_stop_winds_the_student_down_leaves_no_agent_running(lab, two, monkeypatch):  # fmt: skip
+    """The sighting of 29 Dec 2026: the replace was waiting for the student's lock, held by the stop's wind-down."""
+    replacer = threading.Thread(target=two.control.replace, args=(S1,))
+
+    def wind_down(
+        agent_id, seconds
+    ):  # the student answers; its replace goes on as soon as the stop lets go of it
+        if agent_id == S1:
+            replacer.start()
+        return True
+
+    monkeypatch.setattr(two.control, "wind_down", wind_down)
+    two.control.stop()
+    replacer.join(60)
+    assert not replacer.is_alive() and not lab.containers() and not lab.tmux_sessions()
+    assert states(two)["student1-g2"] == ("stopped", "created") and read_pause(two.sessions.state) is not None  # fmt: skip
+    two.control.resume()
+    assert states(two)["student1-g2"][0] == "running"
+
+
+def test_the_cold_start_does_not_start_an_agent_that_a_lab_wide_stop_stopped_after_it_read_the_records(lab, two):  # fmt: skip
+    """The second sighting: the stop came while ``resume_all`` was starting the agents it had read as running."""
+    records = two.sessions.load()[0]
+    two.control.stop()
+    assert two.sessions.resume_all(records) == {} and not lab.containers()
+    assert {s for s, _ in states(two).values()} == {"stopped"}
+
+
+def start_then_pause_the_lab(rig, monkeypatch):
+    """Make a lab-wide pause land just after each start, as a ``stop`` does while an agent is still starting; return the agents started."""
+    real, started = rig.sessions.start, []
+
+    def start(agent_id, *args, **kwargs):
+        record = real(agent_id, *args, **kwargs)
+        started.append(agent_id)
+        (rig.sessions.state / "pause.json").write_text(PauseRecord(cause="command", since="2026-12-29T00:00:00Z", hold_queue=False).model_dump_json())  # fmt: skip
+        return record
+
+    monkeypatch.setattr(rig.sessions, "start", start)
+    return started
+
+
+def test_the_cold_start_reads_the_pause_record_again_before_each_start(
+    lab, two, monkeypatch
+):
+    """Review of the stop-race commit: the lab-wide stop may land after the first agent started and before the second."""
+    started = start_then_pause_the_lab(two, monkeypatch)
+    assert two.sessions.resume_all(two.sessions.load()[0]) == {} and started == [
+        POSTDOC
+    ]
+
+
+def test_a_lab_wide_stop_that_lands_while_a_successor_starts_ends_it_and_queues_it(
+    lab, two, monkeypatch
+):
+    started = start_then_pause_the_lab(two, monkeypatch)
+    assert "waits until the lab is resumed" in two.control.replace(S1)
+    assert started == ["student1-g2"] and states(two)["student1-g2"] == (
+        "stopped",
+        "owner_stop",
+    )
+    assert [a for _, a in two.control.queue] == ["student1-g2"] and "test-lab--student1-g2" not in lab.containers()  # fmt: skip
+    monkeypatch.undo()
+    two.control.resume()
+    assert states(two)["student1-g2"][0] == "running"
+
+
+def test_a_queued_agent_whose_start_meets_a_lab_wide_stop_is_ended_and_stays_queued(
+    lab, two, monkeypatch
+):
+    two.control.pause(S1)
+    two.control.queue.append((two.clock(), S1))
+    start_then_pause_the_lab(two, monkeypatch)
+    assert two.control.drain() == ([], []) and states(two)[S1] == (
+        "stopped",
+        "owner_stop",
+    )
+    assert [a for _, a in two.control.queue] == [S1]
+
+
+def test_the_lab_wide_stop_reads_the_records_after_it_wrote_the_pause_record(
+    lab, two, monkeypatch
+):
+    """A start that began before the file was written is then in the records, or ends itself (``stop_if_paused``)."""
+    seen, real = [], two.sessions.load
+    monkeypatch.setattr(two.sessions, "load", lambda: (seen.append((two.sessions.state / "pause.json").exists()), real())[1])  # fmt: skip
+    two.control.stop()
+    assert seen[0] is True
+
+
+def test_the_watchdog_ends_an_agent_that_runs_through_a_lab_wide_pause_and_leaves_the_one_the_owner_resumed(
+    lab, two
+):
+    """Review of the stop-race fixes: a cold start that began before the stop, or a crash in the middle of it, leaves running agents under ``pause.json``."""
+    two.control.pause()
+    two.control.resume(S1)  # the owner brings this one back by name
+    two.sessions.start(POSTDOC)  # a start the pause did not see
+    assert {a: r[0] for a, r in states(two).items()} == {
+        POSTDOC: "running",
+        S1: "running",
+    }
+    two.control.watchdog_cycle()
+    assert states(two) == {
+        POSTDOC: ("paused", "owner_pause"),
+        S1: ("running", "owner_pause"),
+    }  # S1 keeps the old reason
+    assert lab.containers() == ["test-lab--student1-g1"]
+
+
+def test_the_watchdog_does_not_overwrite_a_pause_of_one_agent_that_landed_after_it_read_the_records(
+    lab, two, monkeypatch
+):
+    """Review of the watchdog's gate: ``stop_if_paused`` reads the record under the agent's lock."""
+    (two.sessions.state / "pause.json").write_text(PauseRecord(cause="command", since="2026-12-29T00:00:00Z", hold_queue=False).model_dump_json())  # fmt: skip
+    stale = two.sessions.load()
+    two.sessions.stop(
+        S1, reason="security", state="paused"
+    )  # the security monitor, after the load
+    monkeypatch.setattr(two.sessions, "load", lambda: stale)
+    two.control.watchdog_cycle()
+    monkeypatch.undo()  # ``states`` reads the records
+    assert states(two) == {
+        POSTDOC: ("stopped", "owner_stop"),
+        S1: ("paused", "security"),
+    }
+
+
+def test_the_lab_wide_stop_clears_the_exemptions_in_the_block_that_writes_the_pause_record(
+    lab, two, monkeypatch
+):
+    two.control._owner_resumed[S1] = None
+    seen = []
+    real = control_module.write_durable
+    monkeypatch.setattr(control_module, "write_durable", lambda path, text: (seen.append(dict(two.control._owner_resumed)), real(path, text))[1] if path.name == "pause.json" else real(path, text))  # fmt: skip
+    two.control.stop()
+    assert seen == [{}]
+
+
+@pytest.mark.parametrize("lost", ["a later stop", "a restart of serve"])
+def test_a_successor_made_during_a_pause_is_started_by_the_lab_wide_resume_even_if_its_queue_entry_is_lost(
+    lab, two, lost
+):
+    """Review of the stop-race commit: the entry is in memory only, and ``_stop_agents`` empties the queue."""
+    two.control.pause()
+    two.control.replace(S1)
+    assert [a for _, a in two.control.queue] == ["student1-g2"]
+    if lost == "a later stop":
+        two.control.stop()
+    else:
+        two.control.queue.clear()
+    assert states(two)["student1-g2"] == ("stopped", "created")
+    two.control.resume()
+    assert (
+        states(two)["student1-g2"][0] == "running"
+        and "test-lab--student1-g2" in lab.containers()
+    )
+    assert len(two.added) == 2  # the proxy was told again: ``add_agent`` is repeatable
+
+
+def test_the_owners_resume_of_one_agent_does_not_exempt_it_from_a_later_lab_wide_stop(
+    lab, two, monkeypatch
+):
+    two.control.pause()
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    two.control.resume(S1)  # waits for memory, still marked as resumed by the owner
+    assert not two.control.start_blocked(S1)
+    two.control.stop()
+    assert two.control.start_blocked(S1)
+
+
+def test_the_cold_start_leaves_a_never_started_agent_alone_while_the_lab_is_paused(
+    lab, two
+):
+    two.sessions.create(S2)
+    two.control.pause()
+    assert (
+        two.sessions.resume_all(two.sessions.load()[0]) == {} and not lab.containers()
+    )
+    assert states(two)[S2] == ("stopped", "created")
+
+
 # ---------------------------------------------------------------- the files an agent writes
 
 

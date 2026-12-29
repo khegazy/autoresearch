@@ -776,6 +776,10 @@ class Sessions:
         token = (self.state / "agents" / agent_id / "proxy_token").read_text().strip()
         return Agent(agent_id, role, token, self.read_record(agent_id).lab_api_agent_id)
 
+    def paused(self) -> bool:
+        """Whether the whole lab is paused or stopped: ``state/pause.json`` exists (:class:`~autoresearch.control.PauseRecord`). A file that cannot be read counts as a pause."""
+        return (self.state / "pause.json").exists()
+
     def _lock(self, agent_id: str) -> threading.RLock:
         return self._locks.setdefault(agent_id, threading.RLock())
 
@@ -1681,8 +1685,16 @@ class Sessions:
         self.create(new_id)
         return new_id
 
-    def start_in_order(self, agent_ids: Iterable[str]) -> dict[str, Exception]:
+    def start_in_order(
+        self,
+        agent_ids: Iterable[str],
+        records: Mapping[str, ResumeRecord] | None = None,
+    ) -> dict[str, Exception]:
         """Start agents in admission order, waiting while free memory is short.
+
+        With ``records`` (what the caller read when it chose the agents), an agent is skipped if its state or ``stop_reason`` has changed
+        since, or if a lab-wide pause or stop is in force (:meth:`paused`). Both are checked under the agent's lock, again before every
+        start and every retry after a wait for memory, so a ``stop`` or ``pause`` that comes meanwhile is not undone.
 
         Each agent waits until :meth:`start` admits it, so a later agent never starts before
         an earlier one: the postdoc first, then the order of :func:`admission_order` (spec
@@ -1698,7 +1710,10 @@ class Sessions:
         for agent_id in admission_order(agent_ids):
             while True:
                 try:
-                    self.start(agent_id)
+                    with self._lock(agent_id):
+                        now = self.read_record(agent_id)
+                        if records is None or ((now.state, now.stop_reason) == (records[agent_id].state, records[agent_id].stop_reason) and not self.paused()):  # fmt: skip
+                            self.start(agent_id)
                     break
                 except AdmissionDelayed as delay:
                     logger.warning("%s waits: %s", agent_id, delay)
@@ -1736,7 +1751,10 @@ class Sessions:
         (``stopped`` with ``stop_reason`` ``created``), or meant to run but its container did
         not start (``start_failed``; a transient failure must not keep it down for good). Every other agent's container and
         tmux session, if one survived a crash of the lab manager, is ended. The agents
-        start in admission order (:meth:`start_in_order`).
+        start in admission order (:meth:`start_in_order`), each only if its record is still as read here: the owner's lab-wide
+        ``stop`` may come while the agents are starting (the control socket is up), and a stopped agent is not started again.
+        While ``state/pause.json`` exists (:meth:`paused`) no agent starts, a waiting checker no more than the others; the lab-wide ``resume`` starts
+        the ones it names (a student that never started; a replace successor needs ``replace`` again, :meth:`Control.resume`).
 
         ``records`` were read before the control socket came up, so the owner may have
         resumed an agent since. A leftover is ended under the agent's lock, after its record
@@ -1761,7 +1779,7 @@ class Sessions:
             with self._lock(agent_id):
                 if not should_run(agent_id, self.read_record(agent_id)):
                     self.end(agent_id)
-        return self.start_in_order(wanted)
+        return self.start_in_order(wanted, records)
 
     def checker_slots(
         self, records: Mapping[str, ResumeRecord], *, retry_failed: bool = False

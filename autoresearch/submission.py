@@ -118,6 +118,7 @@ from autoresearch.records import (
     ident,
     list_records,
     next_state_id,
+    numeric_order,
     once,
     read_decisions,
     read_record,
@@ -1646,6 +1647,15 @@ class Submission:
         ):  # a moved student writes the note for the problem it left before anything else (R5-30)
             raise Refusal("invalid", f"write the handoff note for {', '.join(owed[0].notes_due)} first, with write_handoff: you moved away from {', '.join(owed[0].left)}, and the students there need what you learned")  # fmt: skip
 
+    def refuse_if_replaced(self, agent: Agent) -> None:
+        """Refuse (``invalid``) an answer owed to others (a key finding's response, a meeting's position) from a student whose record is ``replaced``.
+
+        It owes nothing (:meth:`owed_responses`, :meth:`owed_positions`) and its successor answers nothing in its place (D-263); an answer in its
+        wind-down turn could reach the record after the answers were opened. Unlike :meth:`refuse_if_leaving`, a student that only wrote its handoff note may still answer.
+        """
+        if self.agent_state(agent.lab_id) == "replaced":
+            raise Refusal("invalid", "you were replaced: your successor answers nothing that was asked of you, so this answer is not taken. Finish your handoff note, call wound_down if the lab asked you to wind down, then stop")  # fmt: skip
+
     def check_call(
         self, agent: Agent, arguments: SubmitTrial
     ) -> tuple[Approach, Template, dict[str, Any]]:
@@ -2122,8 +2132,17 @@ class Submission:
 
         The one size of a batch: :meth:`charges`, :meth:`lanes` and ``add_batch`` use it, as does
         ``launch`` (which asks Slurm for the ``approved`` ones, none of them cancelled).
+
+        A trial cancelled in an earlier attempt is in no job of a later one (D-256, low finding): its label is not the label of the batch's
+        current experiment, or that experiment has ended and a ``pending`` or ``approved`` trial waits to go into the next attempt.
         """
-        return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
+        job = self.experiment.get(self.runs[trials[0]].batch) if trials else None
+        again = bool(
+            job
+            and job["ended"]
+            and any(self.state(t) in ("pending", "approved") for t in trials)
+        )
+        return [t for t in trials if self.state(t) != "cancelled" or (not again and job and (r := self.results.get(t)) is not None and r.experiment_label == job["label"])]  # fmt: skip
 
     def observed_s(self, commit: str, template: str, steps: int) -> float | None:
         """Return the shortest clean run time in seconds of this commit, template and step count among the runs the lab has seen, or ``None`` if it has seen none (D-088).
@@ -2367,9 +2386,20 @@ class Submission:
         }
         found = [
             read_state_json(p, ApprovalRequest)
-            for p in sorted((self.state_dir / "approvals").glob("AR-*.json"))
+            for p in sorted(
+                (self.state_dir / "approvals").glob("AR-*.json"), key=numeric_order
+            )
         ]
         return [(request, decided.get(request.id)) for request in found]
+
+    def addressee(self, request: ApprovalRequest) -> str:
+        """Return the student that a decision on ``request`` is addressed to: for a large-compute request the student its approach has now (the request follows its approach, D-259), else who filed it."""
+        if (
+            request.subject.type == "large_compute"
+            and request.subject.target.startswith("A-")
+        ):
+            return self.find(Approach, request.subject.target)[0].student
+        return request.requested_by
 
     def hidden_requests(self) -> set[str]:
         """Return the ids of the approval requests whose subject is hidden (:attr:`Subject.hidden`): the one list that every view of approvals, events and decisions to the postdoc, a student or the stand-in leaves out. The owner's console and the request's own investigator are shown them."""
@@ -2818,7 +2848,9 @@ class Submission:
         """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
         cleared = self.cleared_alerts()
         found: list[Alert | None] = []
-        for path in sorted((self.notebook / "alerts").glob("AL-*.md")):
+        for path in sorted(
+            (self.notebook / "alerts").glob("AL-*.md"), key=numeric_order
+        ):
             if path.stem not in cleared:
                 try:
                     found.append(
@@ -4207,7 +4239,9 @@ class Submission:
             ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.private / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
         ]  # fmt: skip
         closed = self.closed_problems()
-        for path in sorted((self.notebook / "problems").glob("P-*/problem.md")):
+        for path in sorted(
+            (self.notebook / "problems").glob("P-*/problem.md"), key=numeric_order
+        ):
             todo = [(k, c, src) for k, c, src in plan if c and (k, path.parent.name) not in have and path.parent.name not in closed]  # fmt: skip
             problem = self.find(Problem, path.parent.name)[0] if todo else None
             for kind, cases, src in todo:

@@ -1105,6 +1105,17 @@ def path_name(cls: type[Record], ident_: str) -> str:
     return ident_ if "{id}" in cls.PATH else ident_.removeprefix(f"{cls.PREFIX}-")
 
 
+def numeric_order(path: Path) -> list[str | int]:
+    """Return a sort key that orders the numbers in a path by value, so ``AR-10000`` comes after ``AR-9999`` (a text sort puts it before; ids are zero-padded only to :data:`WIDTH`).
+
+    The one key for every sort of files named by id: :func:`glob_records`, ``Submission.approvals``, ``Submission.open_alerts`` and the graduation report.
+    """
+    return [
+        int(part) if part.isdigit() else part
+        for part in re.split(r"([0-9]+)", path.as_posix())
+    ]
+
+
 def glob_records(
     root: Path, cls: type[Record], ident_: str | None = None
 ) -> list[Path]:
@@ -1120,10 +1131,13 @@ def glob_records(
     # A meeting's `M-*{_slug}` would be `**`, which pathlib refuses; a digest's commentary (`D-<date>.commentary.md`) is no record.
     # A meeting's `<date>_M-1000*` also matches M-10000: an id is never followed by a digit.
     return sorted(
-        p
-        for p in root.glob(re.sub(r"\*+", "*", pattern))
-        if not p.name.endswith(".commentary.md")
-        and not (ident_ and re.search(rf"{re.escape(ident_)}[0-9]", p.name))
+        (
+            p
+            for p in root.glob(re.sub(r"\*+", "*", pattern))
+            if not p.name.endswith(".commentary.md")
+            and not (ident_ and re.search(rf"{re.escape(ident_)}[0-9]", p.name))
+        ),
+        key=numeric_order,
     )
 
 

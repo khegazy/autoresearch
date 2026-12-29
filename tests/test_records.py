@@ -1371,3 +1371,24 @@ def test_read_once_reads_each_kind_and_log_once_gives_copies_and_ends_with_the_b
     assert [a.id for a in list_records(nb, Alert)] == [
         "AL-0001"
     ]  # real reads again once the block has ended
+
+
+def test_files_named_by_id_are_listed_by_the_number_in_the_name_beyond_the_id_width(
+    tmp_path,
+):
+    """A text sort puts ``AL-10000`` before ``AL-9999``; ``numeric_order`` is the one key (``glob_records``, the approvals, the alerts)."""
+    for n in (9999, 10000, 2):
+        (tmp_path / "alerts").mkdir(exist_ok=True)
+        (tmp_path / "alerts" / f"AL-{n:04d}.md").touch()
+    assert [p.stem for p in records.glob_records(tmp_path, Alert)] == ["AL-0002", "AL-9999", "AL-10000"]  # fmt: skip
+    names = [Path(f"AR-{n:04d}.json") for n in (10000, 9999, 2)]
+    assert [p.stem for p in sorted(names, key=records.numeric_order)] == [
+        "AR-0002",
+        "AR-9999",
+        "AR-10000",
+    ]
+    assert [p.stem for p in sorted(names)] == [
+        "AR-0002",
+        "AR-10000",
+        "AR-9999",
+    ]  # the text order it replaces

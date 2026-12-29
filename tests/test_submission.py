@@ -1090,6 +1090,18 @@ def test_an_open_request_on_a_handed_approach_goes_stale_at_once_and_is_filed_ag
     assert big.sub.state(trial["id"]) == "approved"
 
 
+def test_a_decision_on_a_handed_request_is_addressed_to_the_successor_even_before_the_next_step(
+    big,
+):
+    """D-259, low finding: the console's ``approval.decided`` went to the replaced student that filed the request."""
+    old, new = "student1-g1", make_agent("student1-g2")
+    large(big)
+    [(request, _)] = approvals(big)
+    assert big.sub.addressee(request) == old
+    big.flow.close_replaced(old, new.lab_id)
+    assert big.sub.addressee(request) == new.lab_id  # no step has refiled it yet
+
+
 def test_a_request_on_an_approach_that_was_not_handed_is_left_alone_by_a_replace(big):
     [trial] = large(big)
     big.flow.close_replaced(
@@ -1377,6 +1389,24 @@ def test_a_failed_submission_is_submit_error_unless_slurm_names_a_limit_and_then
         "submit_error",
     )
     assert lab.sub.spent(problem="P-001") == (0, 0)
+
+
+def test_a_trial_cancelled_in_an_earlier_attempt_is_in_no_job_of_a_later_one(tmp_path):
+    """D-256, low finding: ``in_job`` counted it, so the later attempt's trials were charged the size of a job one trial larger."""
+    clock = Clock()
+    lab = make_submission(tmp_path, clock=clock)
+    a, b, c = (t["id"] for t in submit(lab, seeds=[0, 1, 2])["trials"])
+    lab.sub.step()
+    lab.api.set("e1", "failed", error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit")  # fmt: skip
+    lab.sub.step()
+    cancel(lab, a)  # cancelled while the batch waits, with the label of attempt 1
+    assert lab.sub.state(a) == "cancelled" and lab.sub.results[a].experiment_label
+    assert lab.sub.in_job([a, b, c]) == [b, c]
+    clock.advance(seconds=6)
+    lab.sub.step()
+    assert [e["meta"]["lab_attempt"] for e in lab.api.experiments.values()] == [1, 2]
+    assert lab.sub.in_job([a, b, c]) == [b, c]
+    assert lab.sub.charges([a, b, c])[a] == 0 and lab.sub.charges([a, b, c])[b] == lab.sub.job_milli(lab.sub.walltime([b, c]), 2) // 2  # fmt: skip
 
 
 def test_the_server_refusing_the_experiment_fails_the_batch_and_an_outage_waits_and_tries_again(

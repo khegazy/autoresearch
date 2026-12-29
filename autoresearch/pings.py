@@ -191,7 +191,11 @@ GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause
 # can last longer); ``audit_pending`` (the detail names the report and the audits owed; the same hour). Not in it: the boundary rules
 # (``bad_path``, ``route``, ``role``, ...), whose fixed text distinct probes share, the attack rules, and ``unreviewed`` (no review exists or
 # the call is not a minor change: an attempt at unreviewed code counts every time).
-POLICY_REPEAT_SECONDS = {"invalid": 60, "review_pending": 3600, "audit_pending": 3600}
+WAIT_RULES = (
+    "review_pending",
+    "audit_pending",
+)  # "not yet": the same call again is one wait, not a new mistake (the digest counts them once per hour too)
+POLICY_REPEAT_SECONDS = {"invalid": 60, **dict.fromkeys(WAIT_RULES, 3600)}
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
 CHECK_TEXT = "[ping-check] synthetic event, please ignore"  # the text of every event :meth:`Pinger.send_check` sends
 CHECK_SEQ = (

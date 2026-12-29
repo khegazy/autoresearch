@@ -177,6 +177,16 @@ def test_a_replaced_invitee_does_not_hold_the_positions_sealed(mt):
     )  # still counted as expected
 
 
+def test_a_replaced_student_may_not_give_a_position_and_the_others_may(mt):
+    """D-263, first low finding: in its wind-down turn a replaced student's position is refused, with a sentence that says what to do."""
+    call(mt)
+    mt.sub.agent_state = lambda agent: "replaced" if agent == "student2-g1" else "running"  # fmt: skip
+    reason = refused(mt.tool(TWO, "submit_position", meeting="M-0001", text="late"), "invalid")  # fmt: skip
+    assert "successor answers nothing" in reason and "handoff" in reason
+    assert "student2-g1" not in read_sealed(mt.sub.state_dir, "M-0001").entries
+    assert mt.tool(ONE, "submit_position", meeting="M-0001", text="p")["sealed"] is True
+
+
 def test_a_student_may_not_call_a_third_meeting_on_a_problem(mt):
     for n in (1, 2):
         assert call(mt)["meeting"] == f"M-000{n}"

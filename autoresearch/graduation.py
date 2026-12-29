@@ -43,6 +43,7 @@ from autoresearch.records import (
     Report,
     Review,
     list_records,
+    numeric_order,
     read_decisions,
     read_state_json,
 )
@@ -312,7 +313,7 @@ def graduation_report(
     decisions = read_decisions(notebook / "decisions.jsonl")
     count = Counter(e.event for e in events if not e.data.get("hidden"))
     planted = Counter(["passed" if e.event == "planted.passed" else e.data.get("reason", "failed") for e in events if e.event in ("planted.passed", "planted.failed")])  # fmt: skip
-    requests = [r for r in (read_state_json(p, ApprovalRequest) for p in sorted((state / "approvals").glob("AR-*.json"))) if r.subject.type != "hidden_patch_run"]  # fmt: skip
+    requests = [r for r in (read_state_json(p, ApprovalRequest) for p in sorted((state / "approvals").glob("AR-*.json"), key=numeric_order)) if r.subject.type != "hidden_patch_run"]  # fmt: skip
     decided = {d.target: d for d in decisions if d.kind == "approval"}
     accepted = [d for d in decisions if d.kind == "acceptance"]
     marks = Counter(d.value for d in decisions if d.kind == "mark")

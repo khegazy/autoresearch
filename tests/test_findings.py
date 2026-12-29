@@ -577,6 +577,63 @@ def test_a_replaced_student_does_not_hold_the_responses_sealed(tmp_path):
     assert [e["summary"] for e in read_jsonl(lab.events.path) if e["event"] == "key_finding.finalized"] == [f"the responses to key finding {fid} are unsealed: 1 use; 1 of 2 did not answer"]  # still counted as expected  # fmt: skip
 
 
+def test_one_findings_failed_settling_does_not_stop_the_others_and_is_logged(
+    tmp_path, caplog
+):
+    """D-263: ``unseal`` calls ``agent_state``, which raises on a damaged resume record; the next finding is still settled."""
+    lab = lab2(tmp_path)
+    lab.sessions.load = lambda: ({a: None for a in ("postdoc", "student1-g1", "student2-g1", "student3-g1")}, {})  # fmt: skip
+    first, second = pushed(lab), pushed(lab, claim="a second claim")
+    for fid in (first, second):
+        lab.call(READER, "respond_key_finding", finding=fid, response="use", reason="r")
+    inside, calls = [], []
+    real = lab.flow.settle_finding
+
+    def settle(f):  # the damaged record is met by the first settling only
+        inside.append(True)
+        try:
+            real(f)
+        finally:
+            inside.pop()
+
+    def agent_state(
+        agent,
+    ):  # the first call made while settling finds a damaged record; the next ones find student3 replaced
+        if inside:
+            calls.append(agent)
+            if len(calls) == 1:
+                raise ValueError("damaged resume record")
+        return "replaced" if agent == "student3-g1" else "running"
+
+    lab.flow.settle_finding = settle
+    lab.sub.agent_state = agent_state
+    lab.flow.step()
+    assert (
+        read_sealed(lab.sub.state_dir, first).unsealed_at is None
+    )  # failed, and tried again next pass
+    assert read_sealed(lab.sub.state_dir, second).unsealed_at is not None
+    assert f"finding {first}: settling its responses failed" in caplog.text and "damaged resume record" in caplog.text  # fmt: skip
+    lab.flow.step()
+    assert read_sealed(lab.sub.state_dir, first).unsealed_at is not None
+
+
+def test_a_replaced_student_may_not_respond_to_a_key_finding_even_after_the_file_was_opened(
+    tmp_path,
+):
+    """D-263, first low finding: its answer in the wind-down turn would be recorded after the tally said it did not answer."""
+    lab = lab2(tmp_path)
+    lab.sessions.load = lambda: ({a: None for a in ("postdoc", "student1-g1", "student2-g1", "student3-g1")}, {})  # fmt: skip
+    fid = pushed(lab)
+    lab.agent_states[READER.lab_id] = "replaced"
+    for _ in range(
+        2
+    ):  # sealed, then unsealed at the next step (the replaced student is not waited for)
+        reason = refused(lab, READER, "respond_key_finding", "invalid", finding=fid, response="use", reason="late")  # fmt: skip
+        assert "successor answers nothing" in reason and "handoff" in reason
+        lab.flow.step()
+    assert read_sealed(lab.sub.state_dir, fid).entries == {} and find_record(lab.notebook, Finding, fid)[0].responses == {}  # fmt: skip
+
+
 def test_the_last_expected_response_unseals_the_file_at_once_and_each_student_responds_once(
     tmp_path,
 ):

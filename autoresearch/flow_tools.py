@@ -103,6 +103,7 @@ from autoresearch.records import (
     list_records,
     next_id,
     notebook_commit,
+    numeric_order,
     prose,
     read_decisions,
     record_path,
@@ -2570,9 +2571,10 @@ class FlowTools:
         Raises
         ------
         Refusal
-            ``not_found`` for no such finding, ``invalid`` if it is not a pushed key finding that expects your response or you answered it already.
+            ``not_found`` for no such finding, ``invalid`` if it is not a pushed key finding that expects your response, you answered it already, or you were replaced (:meth:`~autoresearch.submission.Submission.refuse_if_replaced`).
         """
         sub, me = self.sub, agent.lab_id
+        sub.refuse_if_replaced(agent)
         f, _ = sub.find(Finding, a.finding)
         sealed = (
             read_sealed(sub.state_dir, f.id)
@@ -2757,7 +2759,13 @@ class FlowTools:
                     self.rewrite(f)
         for f in list_records(sub.notebook, Finding):
             if f.route != "none" and f.claim_released:
-                self.settle_finding(f)
+                try:
+                    self.settle_finding(f)
+                except Exception:  # as ``Meetings.step``: one finding's failure (a damaged resume record in ``agent_state``) must not stop the others
+                    logger.exception(
+                        "finding %s: settling its responses failed; the next pass tries again",
+                        f.id,
+                    )
 
     # ----------------------------------------------------------------------------- reports
 
@@ -4097,7 +4105,9 @@ class FlowTools:
         """
         sub = self.sub
         busy = {(r.student, r.problem) for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in IN_FLIGHT}  # fmt: skip
-        for path in sorted((sub.notebook / "problems").glob("P-*/problem.md")):
+        for path in sorted(
+            (sub.notebook / "problems").glob("P-*/problem.md"), key=numeric_order
+        ):
             for student, share in sub.allocations(path.parent.name).items():
                 key = (student, path.parent.name, share["node_hours_milli"], share["trials"])  # fmt: skip
                 if key in self._settled or key[:2] in busy or not (share["node_hours_milli"] or share["trials"]):  # fmt: skip
