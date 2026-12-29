@@ -3755,7 +3755,9 @@ class FlowTools:
         Each released candidate of kind ``candidate`` that is ``accepted`` on a problem other than its approach's own gets one ``budget_allocation`` decision
         by ``lab_manager`` (the ``refund`` of its value, its ``reason`` saying why), once for each (approach, other problem): what has been refunded is
         read from the decision log, so a restart or a repeated pass credits nothing more. The charge is what the lab's counter
-        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own trials on its own problem at the first pass after the release;
+        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own trials on its own problem submitted by the candidate's
+        nomination, worked out at the first pass after the release at which every one of those trials has a final charge
+        (:meth:`~autoresearch.submission.Submission.charge_is_final`; until then nothing is written);
         each part is cut down to a whole milli-node-hour and a whole trial, so the lab never credits more than the share. The problem's pool grows by the
         credit (:meth:`~autoresearch.submission.Submission.pool`); the student's share grows by it too unless the student is replaced (its share
         may only be lowered, D-099) or has no share to work with (the postdoc took it back), and then only the pool does and the postdoc is told. Read
@@ -3772,7 +3774,12 @@ class FlowTools:
             approach = sub.find(Approach, c.approach)[0]
             if c.problem == approach.problem or (c.approach, c.problem) in paid:
                 continue
-            used, count = sub.spent(kinds={"agent"}, student=approach.student, problem=approach.problem, approach=approach.id)  # fmt: skip
+            # What the candidate rests on: the approach's trials submitted by its nomination, so a trial made while the verdict was awaited adds
+            # nothing; and only once the charge of each is final, so the credit is worked out once and never from a charge that may still change.
+            base = [t for t in sub.approach_trials(approach.id, frozenset({"agent"})) if sub.runs[t].submitted_at <= c.nominated_at]  # fmt: skip
+            if not all(sub.charge_is_final(t) for t in base):
+                continue
+            used, count = sub.spent(kinds={"agent"}, student=approach.student, problem=approach.problem, approach=approach.id, until=c.nominated_at)  # fmt: skip
             refund = {
                 "candidate": c.id,
                 "node_hours_milli": int(share * used),

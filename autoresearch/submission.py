@@ -1410,6 +1410,7 @@ class Submission:
         kinds: set[str] | None = None,
         student: str | None = None,
         agent_view: bool = False,
+        until: str | None = None,
         **where: str,
     ) -> tuple[int, int]:
         """Return ``(milli-node-hours, trials)`` charged to the runs that match; the one counter of Sec. 2.5.
@@ -1426,6 +1427,8 @@ class Submission:
             number an agent sees depends on how long a hidden run took or on whether one failed (spec
             Sec. 3.4, R-VIEW; Q-BUDGET-2 (a)). Only the runs of a nomination given up before its jobs were
             accepted (``unrun``, :meth:`release`) cost nothing. The pool of a problem is counted this way.
+        until : str, optional
+            Count only runs submitted at or before this time (a ``Time``: fixed-width ASCII, so it orders as text).
         **where
             ``problem`` or ``site``: fields of the run record that must equal the value.
         """
@@ -1435,6 +1438,7 @@ class Submission:
             run = self.runs[trial]
             return not (
                 (kinds and run.kind not in kinds)
+                or (until is not None and run.submitted_at > until)
                 or any(getattr(run, k) != v for k, v in where.items())
                 or (student is not None and (run.student != student or self.last[trial].get("failure") in LAB_FAULTS))
             )  # fmt: skip

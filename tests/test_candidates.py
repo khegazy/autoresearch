@@ -30,9 +30,11 @@ from autoresearch.records import (
     Candidate,
     Intent,
     Problem,
+    append_decision,
     read_decisions,
     write_record,
 )
+from autoresearch.submission import CancelTrial
 from autoresearch.trial import utc_now
 from autoresearch.trial_tools import Reference, round_to
 
@@ -1270,7 +1272,9 @@ def test_stage_evaluator_lays_the_private_evaluator_over_the_working_one(tmp_pat
 # ------------------------------------------------------------------------ a candidate judged on another problem (R5-24)
 
 
-def cross_lab(tmp_path, answer="addresses", phase=3, refund=0.25):
+def cross_lab(
+    tmp_path, answer="addresses", phase=3, refund=0.25, ready=("P-001", "P-002")
+):
     """A phase 3 lab (``phase``) whose A-001 (P-001) has an intent that answered ``answer`` about P-002, a problem with its own baseline commit.
 
     Phase 3 asks for a passed review and the lab's git branch: the review (``Checkers.require``) and the push of the reference are stood in for.
@@ -1283,12 +1287,15 @@ def cross_lab(tmp_path, answer="addresses", phase=3, refund=0.25):
     write_record(lab.notebook, Intent(id="IN-0001", originator="student1-g1", created_at=utc_now(), problem="P-001", text="t", method_family="m", component_changed="c", data_used="none", author="student1-g1", other_problems={"P-002": {"answer": answer, "reason": "r"}}))  # fmt: skip
     approach, body = lab.sub.find(Approach, "A-001")
     write_record(lab.notebook, approach.model_copy(update={"intent": "IN-0001"}), body)
-    lab.sub.ready |= {"P-001", "P-002"}
+    lab.sub.ready |= set(ready)
     return lab
 
 
 def test_a_candidate_is_judged_on_another_problem_by_its_numbering_pool_and_reference_and_by_the_one_path(tmp_path):  # fmt: skip
     lab = cross_lab(tmp_path)
+    lab.sub.cancel_trial(
+        lab.agent, CancelTrial(trial="T-000001")
+    )  # the student's visible trial is given up before it starts: its charge is final (nothing)
     got = nominate(lab, problem="P-002")
     assert (got["candidate"], got["number"]) == ("C-P-002-01", 1)
     [c] = lab.tools.candidates()
@@ -1336,3 +1343,14 @@ def test_a_problem_that_does_not_exist_or_an_approach_without_an_intent_is_refus
     assert (
         nominate(lab, problem="P-001")["candidate"] == "C-P-001-01"
     )  # the approach's own problem, named, is the default path
+
+
+def test_a_problem_whose_opening_runs_are_not_finished_or_that_is_closed_is_refused_and_nothing_is_reserved(tmp_path):  # fmt: skip
+    lab = cross_lab(tmp_path, ready=("P-001",))
+    refused = nominate(lab, problem="P-002")
+    assert refused["code"] == "invalid" and "not open" in refused["reason"] and not lab.sub.reservations  # fmt: skip
+    lab.sub.ready.add("P-002")
+    lab.write_report("RP-001", stage="close", problem="P-002")
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    closed = nominate(lab, problem="P-002")
+    assert closed["code"] == "invalid" and "not open" in closed["reason"] and lab.tools.candidates() == []  # fmt: skip

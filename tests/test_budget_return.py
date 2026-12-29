@@ -137,11 +137,9 @@ def test_a_share_lowered_to_a_reserved_charge_is_lowered_again_when_the_charge_s
 
 # ------------------------------------------------------------------------ the cross-problem refund (R5-24, D-041)
 
-NOW = "2026-12-14T10:00:00Z"
-
 
 def refund_lab(tmp_path, share=0.25, phase=3, trials=8):
-    """A lab whose A-001 (student1-g1, on P-001) ran ``trials`` trials; P-002 and P-003 exist. Eight trials share one job and are charged 144 milli-node-hours; three, 18."""
+    """A lab whose A-001 (student1-g1, on P-001) ran ``trials`` trials; P-002 and P-003 exist. Every job ran 60 s on one node and its charge is measured."""
     changes = {"lab": {**SUBMISSION_LAB["lab"], "phase": phase}, "budget": {**SUBMISSION_LAB["budget"], "cross_problem_refund_share": share}}  # fmt: skip
     lab = make_phase1(tmp_path, lab_changes=changes)
     for number in (2, 3):
@@ -149,19 +147,32 @@ def refund_lab(tmp_path, share=0.25, phase=3, trials=8):
     lab.sub.ready |= {"P-001", "P-002", "P-003"}
     made = lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=list(range(trials)), approach="A-001"))["trials"]  # fmt: skip
     lab.sub.step()
-    lab.api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
+    labels = [f"e{n}" for n in range(1, -(-trials // 4) + 1)]  # four trials to a job
+    for label in labels:
+        lab.api.set(label, "running", slurm_job_id="42", slurm_state="RUNNING")
     lab.sub.step()
-    end_job(lab, "e1")
+    for label in labels:
+        end_job(lab, label)
     for _ in range(5):
         lab.sub.step()
-    assert len(made) == trials
+    assert len(made) == trials and all(
+        lab.sub.charge_is_final(t["id"]) for t in made
+    )  # every charge is measured
     return lab
 
 
-def judged(lab, problem, verdict="accepted", number=1, approach="A-001", released=True):
+def judged(
+    lab,
+    problem,
+    verdict="accepted",
+    number=1,
+    approach="A-001",
+    released=True,
+    nominated_at=None,
+):
     """Write a candidate of ``approach`` on ``problem`` with ``verdict``, and its ``acceptance`` entry if ``released``, as the lab does."""
     ident = f"C-{problem}-{number:02d}"
-    record = Candidate(id=ident, problem=problem, number=number, nominated_at=NOW, level=0.01, commit="e" * 40, approach=approach, trials=[], best_trials=[], review="placeholder", challenger_runs=[], best_runs=[], verdict=verdict)  # fmt: skip
+    record = Candidate(id=ident, problem=problem, number=number, nominated_at=nominated_at or utc_now(), level=0.01, commit="e" * 40, approach=approach, trials=[], best_trials=[], review="placeholder", challenger_runs=[], best_runs=[], verdict=verdict)  # fmt: skip
     path = lab.tools.candidate_dir / problem / f"{ident}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(record.model_dump_json())
@@ -180,20 +191,20 @@ def news(lab):
 
 def test_an_acceptance_on_another_problem_credits_a_quarter_of_the_charge_to_the_share_and_the_pool_once(tmp_path):  # fmt: skip
     lab = refund_lab(tmp_path)
-    assert lab.sub.spent(kinds={"agent"}, student=STUDENT, problem=PROBLEM, approach="A-001") == (144, 8)  # what the refund is a quarter of  # fmt: skip
+    assert lab.sub.spent(kinds={"agent"}, student=STUDENT, problem=PROBLEM, approach="A-001") == (40, 8)  # two jobs of 20 milli-node-hours each; what the refund is a quarter of  # fmt: skip
     problem = lab.sub.find(Problem, PROBLEM)[0]
     pool = lab.sub.pool(problem)
     ident = judged(lab, "P-002")
     lab.flow.step()
     [decision] = refunds(lab)
     assert (decision.by, decision.target, decision.kind) == ("lab_manager", STUDENT, "budget_allocation")  # fmt: skip
-    assert decision.value == {"problem": PROBLEM, "node_hours_milli": 5000 + 36, "trials": 50 + 2, "refund": {"candidate": ident, "node_hours_milli": 36, "trials": 2}}  # 144 / 4 and 8 / 4  # fmt: skip
+    assert decision.value == {"problem": PROBLEM, "node_hours_milli": 5000 + 10, "trials": 50 + 2, "refund": {"candidate": ident, "node_hours_milli": 10, "trials": 2}}  # 40 / 4 and 8 / 4  # fmt: skip
     assert ident in decision.reason and "P-002" in decision.reason
     assert lab.sub.allocations(PROBLEM)[STUDENT]["trials"] == 52
     after = lab.sub.pool(problem)
-    assert (after.node_hours - pool.node_hours, after.trials - pool.trials, after.days) == (36, 2, pool.days)  # fmt: skip
+    assert (after.node_hours - pool.node_hours, after.trials - pool.trials, after.days) == (10, 2, pool.days)  # fmt: skip
     [told] = news(lab)
-    assert told["data"]["agent"] == [STUDENT, "postdoc"] and "0.036 node-hours and 2 trials" in told["summary"] and ident in told["summary"]  # fmt: skip
+    assert told["data"]["agent"] == [STUDENT, "postdoc"] and "0.010 node-hours and 2 trials" in told["summary"] and ident in told["summary"]  # fmt: skip
     assert not any(h in told["summary"] for h in ("H-", "L-", "HB-", "HW-")) and len(told["summary"]) < 200  # fmt: skip
     lab.flow.step()  # a repeated pass
     again = FlowTools(
@@ -237,7 +248,7 @@ def test_a_second_other_problem_credits_again_but_a_second_acceptance_on_the_sam
     lab.flow.step()
     got = refunds(lab)
     assert [d.value["refund"]["candidate"] for d in got] == [first, second]
-    assert got[1].value["trials"] == 54 and got[1].value["node_hours_milli"] == 5072  # the share carries both credits  # fmt: skip
+    assert got[1].value["trials"] == 54 and got[1].value["node_hours_milli"] == 5020  # the share carries both credits  # fmt: skip
     assert lab.sub.pool(lab.sub.find(Problem, PROBLEM)[0]).trials == 2000 + 4
 
 
@@ -253,11 +264,13 @@ def test_the_credit_is_cut_down_to_whole_milli_node_hours_and_trials(tmp_path):
 def test_a_replaced_student_is_not_given_the_credit_only_the_pool_and_the_postdoc_hears(tmp_path):  # fmt: skip
     lab = refund_lab(tmp_path)
     lab.agent_states[STUDENT] = "replaced"
+    lab.flow.lower_replaced_shares()  # the lab lowers its share to what it spent (D-099): the credit does not raise it again
+    share = lab.sub.allocations(PROBLEM)[STUDENT]["trials"]
     pool = lab.sub.pool(lab.sub.find(Problem, PROBLEM)[0])
     judged(lab, "P-002")
     lab.flow.step()
     [decision] = refunds(lab)
-    assert decision.value["trials"] == 50 and decision.value["refund"]["trials"] == 2  # D-099: a replaced share is never raised  # fmt: skip
+    assert decision.value["trials"] == share and decision.value["refund"]["trials"] == 2  # D-099: a replaced share is never raised  # fmt: skip
     assert lab.sub.pool(lab.sub.find(Problem, PROBLEM)[0]).trials == pool.trials + 2
     [told] = news(lab)
     assert told["data"]["agent"] == "postdoc" and "cannot use them" in told["summary"]
@@ -294,3 +307,34 @@ def test_the_setting_has_a_default_of_a_quarter_and_refuses_a_value_outside_0_to
     )
     with pytest.raises(ValueError, match="cross_problem_refund_share"):
         Settings.model_validate({**SUBMISSION_LAB, "budget": {**SUBMISSION_LAB["budget"], "cross_problem_refund_share": 1.5}})  # fmt: skip
+
+
+def test_the_credit_rests_on_the_trials_made_by_the_nomination_and_waits_until_their_charges_are_final(tmp_path):  # fmt: skip
+    lab = refund_lab(tmp_path)
+    lab.sub.fetch = lambda agent, approach, bundle: "d" * 40
+    lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=[9], approach="A-001"))  # one more trial, still pending  # fmt: skip
+    judged(lab, "P-002")
+    lab.flow.step()
+    assert refunds(lab) == [] and news(lab) == []  # its charge may still change
+    lab.sub.step()
+    lab.api.set("e3", "running", slurm_job_id="43", slurm_state="RUNNING")
+    lab.sub.step()
+    end_job(lab, "e3")
+    for _ in range(5):
+        lab.sub.step()
+    lab.flow.step()
+    [decision] = refunds(lab)
+    assert decision.value["refund"]["trials"] == 2  # a quarter of 9 trials, cut down
+    lab.flow.step()
+    assert len(refunds(lab)) == 1
+
+
+def test_a_trial_made_after_the_nomination_adds_nothing_to_the_credit(tmp_path):
+    lab = refund_lab(tmp_path)
+    runs = sorted(lab.sub.runs)
+    for later in runs[4:]:  # four of the eight trials come after the nomination
+        lab.sub.runs[later].submitted_at = "2999-01-01T00:00:00Z"
+    judged(lab, "P-002", nominated_at="2998-01-01T00:00:00Z")
+    lab.flow.step()
+    [decision] = refunds(lab)
+    assert decision.value["refund"] == {"candidate": "C-P-002-01", "node_hours_milli": 5, "trials": 1}  # the first job: a quarter of 20 and of 4  # fmt: skip

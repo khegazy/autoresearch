@@ -406,7 +406,7 @@ class TrialTools:
         Raises
         ------
         Refusal
-            ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the ``problem`` is not one the intent addresses, or the approach refines the baseline; the case set is
+            ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the ``problem`` is not one the intent addresses, or the approach refines the baseline, or that problem is not ready or is closed; the case set is
             incomplete, or two job slots exceed ``jobs.total_max``, or, at phase 2, the commit is new and fails the lab's tree check against ``main`` so no review can start, D-184), ``review_pending``, ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered`` (also: a ``problem`` before phase 3),
             ``full_evals_exhausted``, ``budget_problem`` or ``budget_site``.
         """
@@ -447,6 +447,10 @@ class TrialTools:
             )
             if answer is None or answer.answer != "addresses" or approach.refines:
                 raise Refusal("invalid", f"{approach.id} may be judged on {problem.id} only if its intent answered that it addresses {problem.id}, and not as a refinement of the baseline")  # fmt: skip
+            if (
+                problem.id not in sub.ready or problem.id in sub.closed_problems()
+            ):  # an open problem only: its opening runs are over (spec Sec. 5.5.5) and the professor has not closed it
+                raise Refusal("invalid", f"{problem.id} is not open for candidates: its opening runs are not finished, or the professor closed it")  # fmt: skip
         existing = self.candidates(problem.id)
         # A commit may be nominated once more, and only after its earlier candidate was released as ``not_judged``: that verdict means
         # the hidden evaluation ended without a judgment, which the lab's fault or the commit's own failure can cause, and the lab does
