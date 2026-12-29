@@ -1131,6 +1131,38 @@ def test_trials_the_cap_deferred_are_filed_for_the_successor_of_a_handed_approac
     assert lab.sub.runs[capped["id"]].student == old
 
 
+def test_a_handed_request_waits_for_the_successors_cap_and_refuses_a_second_large_batch_until_it_is_filed(
+    tmp_path,
+):
+    """Review of D-259: at its cap the successor's handed trial waits under no request and is filed when the cap frees; an open request on an approach refuses a second large batch whoever filed it."""
+    lab = make_phase1(
+        tmp_path,
+        approach={"trial_steps": 20000},
+        lab_changes=tight(problem__default={"node_hours": 100, "trials": 100, "days": 7}, project={"test": 1000})
+        | {"communication": {"max_open_requests": 1}},
+    )  # fmt: skip
+    old, new = "student1-g1", make_agent("student1-g2")
+    for who in (old, new.lab_id):
+        append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target=who, value={"problem": "P-001", "node_hours_milli": 100000, "trials": 50})  # fmt: skip
+    path = next(lab.notebook.glob("problems/*/approaches/A-001.md"))
+    (path.parent / "A-002.md").write_text(
+        path.read_text().replace("id: A-001", "id: A-002").replace(old, new.lab_id)
+    )
+    submit(lab, approach="A-002", agent=new)  # the successor's one open request
+    handed = submit(lab)["trials"][0]["id"]
+    lab.flow.close_replaced(old, new.lab_id)
+    assert refusal(lab, agent=new, seeds=[1]).code == "duplicate_open"  # the old student's request is still open on A-001  # fmt: skip
+    lab.sub.step()
+    assert (lab.sub.last[handed]["approval"], lab.sub.last[handed]["waiting_for"]) == (None, ["approval_cap"])  # fmt: skip
+    [own] = [r for r, d in approvals(lab) if d is None]
+    assert own.subject.target == "A-002"
+    decide(lab, own, "reject", reason="no")
+    lab.sub.step()
+    [filed] = [r for r, d in approvals(lab) if d is None]
+    assert (filed.requested_by, filed.subject.target) == (new.lab_id, "A-001")
+    assert (lab.sub.last[handed]["approval"], lab.sub.last[handed]["waiting_for"]) == (filed.id, ["approval"])  # fmt: skip
+
+
 def test_a_request_whose_trials_are_all_gone_closes_as_stale_on_the_next_step(big):
     [trial] = large(big)
     big.sub.cancel_trial(big.agent, CancelTrial(trial=trial["id"]))

@@ -1818,7 +1818,7 @@ class Submission:
         if limit and (len(rounds) >= limit or (approach.refines and self.spent(kinds={"agent"}, approach=approach.id)[0] >= self.lab.refinement.budget_share * self.pool(problem).node_hours)):  # fmt: skip
             raise Refusal("budget_refinement", f"{approach.id} has used its {limit} rounds" + (f" or its {self.lab.refinement.budget_share:g} share of the pool of {problem.id}" if approach.refines else ""))  # fmt: skip
         # Gate 9: large compute. Above per_trial for a trial, per_batch for the whole job the call ends up in (D-214): a request, the trials wait.
-        if large and any(r.requested_by == agent.lab_id and r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # fmt: skip
+        if large and any(r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # whoever filed it: after a replace it is the old student's until the next step (apply_approvals, D-259)  # fmt: skip
             raise Refusal(
                 "duplicate_open",
                 f"{approach.id} already has an open approval request for a large batch",
@@ -2310,14 +2310,14 @@ class Submission:
         """File a ``large_compute`` request for trials and hold them ``pending`` for it (gate 9).
 
         If the student already has ``communication.max_open_requests`` open requests, no request is
-        filed: the trials wait with ``waiting_for: approval_cap`` and :meth:`step` files it when
-        one closes (Sec. 5.1).
+        filed: the trials wait with ``waiting_for: approval_cap`` and no request id, and :meth:`step`
+        files it when one closes (Sec. 5.1).
         """
         opened = sum(
             1 for r, d in self.approvals() if r.requested_by == student and d is None
         )
         if opened >= self.lab.communication.max_open_requests:
-            self.move(trials, "pending", waiting_for=["approval_cap"])
+            self.move(trials, "pending", waiting_for=["approval_cap"], approval=None)  # no request holds them: one that went stale (apply_approvals) must not be kept as theirs  # fmt: skip
             return
         number = self.file_approval(student, self.subject(approach_id, trials))
         self.move(trials, "pending", waiting_for=["approval"], approval=number)
@@ -2362,8 +2362,8 @@ class Submission:
         """
         holding = [
             t for t, d in self.last.items()
-            if d["state"] == "pending" and (d.get("approval") or "approval_cap" in d["waiting_for"])
-        ]  # fmt: skip
+            if d["state"] == "pending" and {"approval", "approval_cap"} & set(d["waiting_for"])
+        ]  # an approved trial that waits for something else keeps its ``approval`` and is not held here  # fmt: skip
         owners = (
             self.owners() if holding else {}
         )  # reads every approach record: only when something is held
