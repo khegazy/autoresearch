@@ -902,10 +902,15 @@ class Control:
         did (``_lab_stop``: its state and reason, so the lab-wide ``resume`` or the usage rule's end of the pause starts it); a pause file
         that an earlier run of ``serve`` left cannot race a start of this one, so the default is only for the type's sake.
         """
-        if not self.held_by_pause(agent):
-            return False
-        state, reason = self._lab_stop or ("stopped", "owner_stop")
-        self.sessions.stop(agent, reason=reason, state=state)
+        with self.sessions._lock(
+            agent
+        ):  # the record is read under the lock the stop takes: a pause of this one agent that landed since the caller read it (``security``) is not overwritten
+            if self.sessions.read_record(
+                agent
+            ).state != "running" or not self.held_by_pause(agent):
+                return False
+            state, reason = self._lab_stop or ("stopped", "owner_stop")
+            self.sessions.stop(agent, reason=reason, state=state)
         logger.warning("%s started as the lab was paused; ended again", agent)
         return True
 

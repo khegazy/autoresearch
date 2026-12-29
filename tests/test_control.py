@@ -818,6 +818,24 @@ def test_the_watchdog_ends_an_agent_that_runs_through_a_lab_wide_pause_and_leave
     assert lab.containers() == ["test-lab--student1-g1"]
 
 
+def test_the_watchdog_does_not_overwrite_a_pause_of_one_agent_that_landed_after_it_read_the_records(
+    lab, two, monkeypatch
+):
+    """Review of the watchdog's gate: ``stop_if_paused`` reads the record under the agent's lock."""
+    (two.sessions.state / "pause.json").write_text(PauseRecord(cause="command", since="2026-12-29T00:00:00Z", hold_queue=False).model_dump_json())  # fmt: skip
+    stale = two.sessions.load()
+    two.sessions.stop(
+        S1, reason="security", state="paused"
+    )  # the security monitor, after the load
+    monkeypatch.setattr(two.sessions, "load", lambda: stale)
+    two.control.watchdog_cycle()
+    monkeypatch.undo()  # ``states`` reads the records
+    assert states(two) == {
+        POSTDOC: ("stopped", "owner_stop"),
+        S1: ("paused", "security"),
+    }
+
+
 def test_the_lab_wide_stop_clears_the_exemptions_in_the_block_that_writes_the_pause_record(
     lab, two, monkeypatch
 ):
