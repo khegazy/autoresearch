@@ -390,7 +390,7 @@ project, not inside one problem. The professor's answers of 14 December 2026 add
 that one problem waits on another, a look at every other problem before a new approach, a
 rule for shared fixes, and meetings across problems (D-040); and a candidate can be judged on
 a second problem it addresses, with a refund if it is accepted there (D-041). Spec revisions
-R5-23 and R5-24 carry the details. None of this is built yet (Phases 2 and 3).
+R5-23 and R5-24 carry the details. None of this is built yet (Phases 2 and 3), except the candidate on a second problem and its refund (`nominate_candidate`'s `problem`, `FlowTools.credit_refunds`).
 
 **Figure 4a. How results travel between problems.**
 

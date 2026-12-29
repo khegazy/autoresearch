@@ -93,6 +93,9 @@ budget:
   review: 2
   # From phase 3: lowering the professor's share of a problem by more than this fraction asks you first.
   professor_share_cut: 0.25
+  # From phase 3: the share of an approach's charged node-hours and trials credited back to its student and its problem's pool when
+  # its candidate is accepted on another problem it addresses (once for each other problem); 0 turns the refund off.
+  cross_problem_refund_share: 0.25
 
 # Optional. From phase 3: how long an idle postdoc lets students' ordinary requests collect before it reads them together. Alerts, budget
 # stops, reports and approach notes, and everything from you wake it at once. 0 wakes it for every request.

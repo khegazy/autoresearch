@@ -100,7 +100,12 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    it could reveal hidden material, so never wait for one. Before you nominate the same commit again, check your own
    visible trials of that commit for crashes, failures or runs much slower than the baseline, and fix those first.
    You may nominate a commit once more after a `not_judged`, not a third time, and each nomination costs one of the
-   problem's full evaluations.
+   problem's full evaluations. From phase 3 you may also give a `problem` other than your approach's own, but only one that
+   your approach's intent answered `addresses`: that problem's evaluator, acceptance rule, current best, candidate numbering and
+   full evaluations then apply, and the lab pays for the hidden runs from that problem's pool. If its acceptance rule accepts the
+   candidate there, the lab credits `budget.cross_problem_refund_share` (0.25) of what your approach was charged back to your share
+   and the pool of your own problem, once for each other problem, and tells you (`budget.allocated`). *Why:* a solution that solves
+   a second problem should not cost its author the compute of solving it.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
    `trial_ids` and `candidates` that support it, `summary`, and `body`. The `stage` says where the approach is: `screen`

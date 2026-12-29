@@ -177,11 +177,22 @@ class PoolExtension(Pool):
     )  # node-hours added to the problem's ``budget.review`` (Phase 2, ``extend_pool``)
 
 
+class Refund(Budget):
+    """The ``refund`` of a ``budget_allocation`` decision: what the lab credited back for ``candidate``, accepted on a problem other than its approach's own (R5-24)."""
+
+    candidate: Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")]
+
+
 class BudgetAllocation(Budget):
-    """The ``value`` of a ``budget_allocation`` decision (target: the student): its share of one problem's pool; ``approval`` as in :class:`PoolExtension`."""
+    """The ``value`` of a ``budget_allocation`` decision (target: the student): its share of one problem's pool; ``approval`` as in :class:`PoolExtension`.
+
+    ``refund`` (phase 3, ``FlowTools.credit_refunds``) is set only on the lab's own decision for a cross-problem refund: the share and the problem's pool
+    both grow by it (:meth:`~autoresearch.submission.Submission.pool`), the share only if the student can use it.
+    """
 
     problem: ident("P")
     approval: ident("AR") | None = None
+    refund: Refund | None = None
 
 
 # ---------------------------------------------------------------------------------------

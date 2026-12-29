@@ -18,18 +18,30 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from autoresearch import pings, rread, scoring
 from autoresearch.lab_tools import Refusal
 from autoresearch.pings import Event
-from autoresearch.records import Candidate, read_decisions
-from autoresearch.trial_tools import round_to
+from autoresearch.records import (
+    Approach,
+    Candidate,
+    Intent,
+    Problem,
+    append_decision,
+    read_decisions,
+    write_record,
+)
+from autoresearch.submission import CancelTrial
+from autoresearch.trial import utc_now
+from autoresearch.trial_tools import Reference, round_to
 
 from helpers import (
     BIG_BUDGET,
     ROOMY,
+    SUBMISSION_LAB,
     Clock,
     make_phase1,
     orphans_go_to_init,
@@ -61,7 +73,14 @@ def crafted_child(monkeypatch):
 
 
 def make_lab(
-    tmp_path, k=K, cases=None, delta=0.05, evaluation=None, jobs=None, **kwargs
+    tmp_path,
+    k=K,
+    cases=None,
+    delta=0.05,
+    evaluation=None,
+    jobs=None,
+    lab_changes=None,
+    **kwargs,
 ):
     """A lab with its case set written and one visible trial that ran commit ``e`` x 40 (what a nomination needs)."""
     changes = {
@@ -69,6 +88,7 @@ def make_lab(
         "acceptance": {"primary_score": {"name": "rel_l2"}, "delta": delta, "alpha": 0.05, "seeds": k},
         **({"evaluation": evaluation} if evaluation else {}),
         **({"jobs": jobs} if jobs else {}),
+        **(lab_changes or {}),
     }  # fmt: skip
     lab = make_phase1(tmp_path, problem={"baseline_commit": BEST}, site_changes=ROOMY, lab_changes=changes, **kwargs)  # fmt: skip
     write_case_set(lab, CASES if cases is None else cases)
@@ -1247,3 +1267,90 @@ def test_stage_evaluator_lays_the_private_evaluator_over_the_working_one(tmp_pat
     plain = tmp_path / "plain"
     scoring.stage_evaluator(repo, commits[0], plain)
     assert not (plain / "evaluator").exists()
+
+
+# ------------------------------------------------------------------------ a candidate judged on another problem (R5-24)
+
+
+def cross_lab(
+    tmp_path, answer="addresses", phase=3, refund=0.25, ready=("P-001", "P-002")
+):
+    """A phase 3 lab (``phase``) whose A-001 (P-001) has an intent that answered ``answer`` about P-002, a problem with its own baseline commit.
+
+    Phase 3 asks for a passed review and the lab's git branch: the review (``Checkers.require``) and the push of the reference are stood in for.
+    """
+    changes = {"lab": {**SUBMISSION_LAB["lab"], "phase": phase}, "budget": {**BIG_BUDGET, "cross_problem_refund_share": refund}}  # fmt: skip
+    lab = make_lab(tmp_path, lab_changes=changes)
+    lab.sub.checkers = SimpleNamespace(require=lambda *args, **kwargs: None)
+    lab.tools.reference = lambda problem, publish=False, ablating=None: Reference(problem.baseline_commit, f"lab/reference/{problem.id}", "baseline", None)  # fmt: skip
+    write_record(lab.notebook, Problem(id="P-002", question="q", success_test="s", baseline="b", site="test", originator="postdoc", created_at=utc_now(), baseline_commit=BEST))  # fmt: skip
+    write_record(lab.notebook, Intent(id="IN-0001", originator="student1-g1", created_at=utc_now(), problem="P-001", text="t", method_family="m", component_changed="c", data_used="none", author="student1-g1", other_problems={"P-002": {"answer": answer, "reason": "r"}}))  # fmt: skip
+    approach, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, approach.model_copy(update={"intent": "IN-0001"}), body)
+    lab.sub.ready |= set(ready)
+    return lab
+
+
+def test_a_candidate_is_judged_on_another_problem_by_its_numbering_pool_and_reference_and_by_the_one_path(tmp_path):  # fmt: skip
+    lab = cross_lab(tmp_path)
+    lab.sub.cancel_trial(
+        lab.agent, CancelTrial(trial="T-000001")
+    )  # the student's visible trial is given up before it starts: its charge is final (nothing)
+    got = nominate(lab, problem="P-002")
+    assert (got["candidate"], got["number"]) == ("C-P-002-01", 1)
+    [c] = lab.tools.candidates()
+    assert (c.problem, c.approach) == ("P-002", "A-001") and (lab.tools.candidate_dir / "P-002" / "C-P-002-01.json").exists()  # fmt: skip
+    assert {lab.sub.runs[t].problem for t in hidden_runs(lab)} == {
+        "P-002"
+    }  # the hidden runs are paid by P-002's pool
+    assert lab.sub.spent(kinds={"full_eval"}, problem="P-001") == (0, 0) and lab.sub.spent(kinds={"full_eval"}, problem="P-002")[1] > 0  # fmt: skip
+    advance(lab, scores(challenger=0.5))
+    assert verdict_of(lab) == "accepted"
+    lab.tools.step()
+    lab.flow.step()
+    [refund] = [d for d in read_decisions(lab.decisions.path) if d.kind == "budget_allocation" and d.value.get("refund")]  # fmt: skip
+    assert refund.value["refund"]["candidate"] == "C-P-002-01" and refund.value["problem"] == "P-001"  # fmt: skip
+    assert (
+        lab.call(lab.agent, "leaderboard", problem="P-002")["candidates"][0]["status"]
+        == "accepted"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "phase", "code"),
+    [
+        ("informs", 3, "invalid"),
+        ("unrelated", 3, "invalid"),
+        ("addresses", 1, "not_offered"),
+    ],
+)
+def test_a_problem_other_than_the_approachs_is_refused_unless_the_intent_addresses_it_and_the_lab_is_at_phase_3(tmp_path, answer, phase, code):  # fmt: skip
+    lab = cross_lab(tmp_path, answer=answer, phase=phase)
+    refused = nominate(lab, problem="P-002")
+    assert refused["ok"] is False and refused["code"] == code
+    assert lab.tools.candidates() == [] and hidden_runs(lab) == [] and not lab.sub.reservations  # nothing is made or reserved  # fmt: skip
+    assert nominate(cross_lab(tmp_path / "control"), problem="P-002")["candidate"] == "C-P-002-01"  # the same call where it is allowed  # fmt: skip
+
+
+def test_a_problem_that_does_not_exist_or_an_approach_without_an_intent_is_refused(
+    tmp_path,
+):
+    lab = cross_lab(tmp_path)
+    assert nominate(lab, problem="P-009")["code"] == "not_found"
+    approach, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, approach.model_copy(update={"intent": None}), body)
+    assert nominate(lab, problem="P-002")["code"] == "invalid"
+    assert (
+        nominate(lab, problem="P-001")["candidate"] == "C-P-001-01"
+    )  # the approach's own problem, named, is the default path
+
+
+def test_a_problem_whose_opening_runs_are_not_finished_or_that_is_closed_is_refused_and_nothing_is_reserved(tmp_path):  # fmt: skip
+    lab = cross_lab(tmp_path, ready=("P-001",))
+    refused = nominate(lab, problem="P-002")
+    assert refused["code"] == "invalid" and "not open" in refused["reason"] and not lab.sub.reservations  # fmt: skip
+    lab.sub.ready.add("P-002")
+    lab.write_report("RP-001", stage="close", problem="P-002")
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    closed = nominate(lab, problem="P-002")
+    assert closed["code"] == "invalid" and "not open" in closed["reason"] and lab.tools.candidates() == []  # fmt: skip
