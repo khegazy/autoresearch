@@ -122,6 +122,7 @@ from autoresearch.records import (
     read_record,
     read_state_json,
     record_sha256,
+    waiting_spans,
     write_state_json,
 )
 from autoresearch.scoring import create_run
@@ -1464,6 +1465,22 @@ class Submission:
             return self.lab.budget.problem.default
         return PoolSize.model_construct(node_hours=chosen.node_hours_milli, trials=chosen.trials, days=chosen.days)  # fmt: skip
 
+    def problem_age(self, problem: Problem) -> timedelta:
+        """Return how long ``problem`` has been open on the day clock of gate 7: the time since it was written, less the time it waited on other problems (R5-23, from its ``waiting`` decisions)."""
+        now = self.clock()
+        waited = sum(((end or now) - start for start, end in waiting_spans(read_decisions(self.decisions.path), problem.id)), timedelta())  # fmt: skip
+        return now - datetime.fromisoformat(problem.created_at) - waited
+
+    def ask_waiting_review(
+        self, source: str, why: str, only: set[str] | None = None
+    ) -> None:
+        """Ask the postdoc to review the entry of each problem (of ``only``, if given) that waits on ``source``: ``source`` ``why`` (R5-23; the event ``waiting.review``, journal only)."""
+        for p in list_records(self.notebook, Problem):
+            if (only is None or p.id in only) and any(
+                w.problem == source for w in p.waits_on
+            ):
+                emit(self.events, "waiting.review", p.id, f"{p.id} waits on {source}, which {why}: review the entry, and clear it with set_waiting if it no longer blocks", data={"agent": "postdoc", "on": source})  # fmt: skip
+
     def allocations(self, problem: str) -> dict[str, dict[str, Any]]:
         """Return each student's current allocation on a problem, ``{student: {node_hours_milli, trials, ...}}``: the latest ``budget_allocation`` decision of each."""
         return {
@@ -1510,8 +1527,7 @@ class Submission:
             if (
                 used + need_milli > pool.node_hours
                 or count + need_trials > pool.trials
-                or self.clock() - datetime.fromisoformat(problem.created_at)
-                > timedelta(days=pool.days)
+                or self.problem_age(problem) > timedelta(days=pool.days)
             ):
                 raise Refusal("budget_problem", f"the pool of {problem.id} has {max(pool.node_hours - used, 0) / 1000:g} node-hours and {max(pool.trials - count, 0)} trials left, and is open for {pool.days} days; this call needs {need_milli / 1000:g} node-hours and {need_trials} trials")  # fmt: skip
         if student is not None:

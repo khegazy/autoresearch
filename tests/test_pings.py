@@ -193,6 +193,7 @@ SPEC_EVENTS = {
     "key_finding.released", "key_finding.held", "finding.retracted", "finding.asked", "finding.answered",  # key findings (package E, D-138; spec Sec. 8)
     "meeting.opened", "meeting.unsealed", "meeting.critiqued", "meeting.professor_replied", "meeting.closed",  # meetings (phase 3, M1, M2, D-226, D-262): news for the invitees, journal only
     "direction.waiting", "direction.decided",  # a direction change waits for the professor, and is decided (D-224)
+    "problem.waiting", "waiting.review",  # a problem's waits_on changed, and the postdoc is asked to review an entry (R5-23): journal-only
     "away.on", "away.off",  # away mode (package AW, Phase 3): journal-only
 }  # fmt: skip
 

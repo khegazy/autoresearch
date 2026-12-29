@@ -26,7 +26,7 @@ and an eighth, ``checks``, lists the period's catches by id: reviews that failed
 did not pass (with the target, the verdict, the cells that did not match and the comparisons with unequal compute), reports that failed the lab's
 config check (with the codes of the failures), and the ``citation.flagged`` events per author (D-222). Each is a fact of the lab's own records or of a
 non-hidden event; no finding's text, key or detail is read.
-From phase 3 a ninth, ``requests``, counts the requests to the postdoc: unwarranted marks per student and problem, requests made over the allowance, allowances restored in
+From phase 3 a ninth, ``problems_waiting`` (the problems that wait on others, with the ids and the days so far; R5-23), and a tenth, ``requests``, counts the requests to the postdoc: unwarranted marks per student and problem, requests made over the allowance, allowances restored in
 the period, and requests that used every round and extension in the period (ids only; spec Sec. 5.2, ``reply_request``).
 """
 
@@ -68,6 +68,7 @@ from autoresearch.records import (
     disowned_items,
     list_records,
     read_decisions,
+    waiting_spans,
     write_record,
 )
 from autoresearch.submission import FINISHED, POOLED, DigestConfig, Submission
@@ -320,6 +321,11 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
             "reports": {r.id: sorted({f.check for f in r.check_findings}) for r in records if isinstance(r, Report) and in_period(r.created_at) and r.checks == "failed"},
             "citations_flagged": dict(sorted(Counter(who if isinstance(who := e.data.get("agent") or "unknown", str) else who[0] for e in events if e.event == "citation.flagged" and in_period(e.at)).items())),  # by author: ``data.agent`` lists the author first, then the postdoc
         }  # fmt: skip
+    if (
+        s.phase >= 3
+    ):  # the problems that wait on others (R5-23): the ids they wait on and the days of the present wait, never the issue's text
+        last = {d.target: d for d in decisions if d.kind == "waiting"}
+        facts["problems_waiting"] = {p: {"on": [w["problem"] for w in d.value["waits_on"]], "days": (dt.datetime.fromisoformat(s.until) - waiting_spans(decisions, p)[-1][0]).days} for p, d in sorted(last.items()) if d.value["waits_on"]}  # fmt: skip
     memo = None
     if (
         s.phase >= 3
@@ -379,6 +385,8 @@ def _text(digest: Digest) -> str:
         lines.append(
             f"- {p}: {pool}{v['candidates_nominated']} candidates nominated; verdicts released: {verdicts}."
         )
+    if "problems_waiting" in f:
+        lines += ["", "## Problems that wait on others", "", *(f"- {p} waits on {', '.join(v['on'])}, for {v['days']} days so far." for p, v in f["problems_waiting"].items()), *([] if f["problems_waiting"] else ["- none."])]  # fmt: skip
     pd = f["postdoc"]
     lines += ["", "## The postdoc's decisions", "",
               f"- New approaches agreed: {', '.join(pd['approaches_agreed']) or 'none'}; objections made: {pd['approach_objections']}.",

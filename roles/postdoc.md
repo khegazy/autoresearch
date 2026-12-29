@@ -88,6 +88,12 @@ talk to students and the professor). The project's files take precedence on codi
   problem at all in `waiting_for_share`, a successor included: give each one a share, or ask the professor what it
   should work on. A `replaced` student's share may only be lowered, so give the share to its successor. `problems` shows each student's share and what it has spent. Once a replaced student
   has nothing in flight, the lab lowers its share to what it spent and tells you (`budget.allocated`): the rest is free for you to allocate. The professor's own items are locked to you. From phase 3, `amend_item` edits an existing problem, direction or idea card: fields that are not locked change at once, and a locked field (the question or success test of a problem, the claim, kill criterion or expected effect of an idea card, the goal of a direction, or moving an item into or out of a direction of his) of an item that counts as the professor's is not changed: the lab asks him (`request` in the answer), holds the trials of the approaches the change touches until he decides, and tells their students. An `allocate_budget` that cuts the professor's share by more than `budget.professor_share_cut` is asked of him in the same way.
+- **Problems that wait on each other (from phase 3).** When a problem cannot go on until an issue of another open problem is settled, call `set_waiting`
+  with the `problem` and its `waits_on`, a list of `{problem, issue}` that names each open problem it waits on and what it waits for; an empty list clears
+  it. While the list is not empty the waiting problem's day clock stops, so give its students other open work on it with `reply_request`. The lab tells you
+  (`waiting.review`) when a problem you wait on posts a key finding or puts code on the pending branch, or when a student of the waiting problem answers
+  `use` or `test` to one of its findings: read it, then change the entry or clear it as soon as the issue no longer blocks. The lab removes an entry itself when
+  that problem closes, and `lab_state` lists every problem that waits (`waiting`). *Why:* a stopped clock that is never restarted would hold a pool open for ever.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
   see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of
   `not_judged` means the hidden evaluation ended without a judgment: the cause may be the lab, or the commit failing on

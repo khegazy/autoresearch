@@ -699,7 +699,7 @@ class Pulls:
                 self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref
             ),
         )
-        self.included = set()
+        before, self.included = self.included, set()
         for pr in ready:
             merged = merge_commit(self.project, tip, pr.head, f"pending: {pr.id}")
             if merged is None:
@@ -711,6 +711,13 @@ class Pulls:
         lab_git(self.project, "update-ref", "refs/lab/pending", tip)
         lab_git(self.project, "push", "--quiet", str(sub.root / "mirror.git"), f"+{tip}:refs/heads/{PENDING_BRANCH}")  # fmt: skip
         self.dirty = False
+        for pr in ready:
+            if (
+                pr.id in self.included - before
+            ):  # a problem that waits on this one is asked to review its entry (R5-23)
+                sub.ask_waiting_review(
+                    pr.problem, f"put code of {pr.id} on the pending branch"
+                )
 
     def reference_runs(self) -> None:
         """Bring a shared bug fix into each open problem's reference and rerun it (spec Sec. 5.5.6, item 6; D-144).

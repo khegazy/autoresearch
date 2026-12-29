@@ -586,6 +586,28 @@ def test_the_pending_branch_is_main_plus_each_open_covered_pull_request(gh):
     assert gh.sub.runs[other].pending_capabilities == []
 
 
+def test_a_pull_request_that_enters_the_pending_branch_asks_the_postdoc_about_a_problem_waiting_on_its_problem_once(
+    gh,
+):
+    from autoresearch.durable import read_jsonl
+    from autoresearch.records import Problem, WaitsOn, write_record
+
+    write_record(gh.p.notebook, Problem(id="P-002", originator="postdoc", created_at=NOW, question="q", success_test="s", baseline="b", site="test", waits_on=[WaitsOn(problem="P-001", issue="x")]))  # fmt: skip
+
+    def reviews():
+        return [
+            e for e in read_jsonl(gh.p.events.path) if e["event"] == "waiting.review"
+        ]
+
+    gh.opened()
+    gh.pulls.step()
+    [asked] = reviews()
+    assert (asked["subject"], asked["data"]["agent"], asked["data"]["on"]) == ("P-002", "postdoc", "P-001") and "PR-7" in asked["summary"]  # fmt: skip
+    gh.pulls.dirty = True
+    gh.pulls.step()
+    assert len(reviews()) == 1  # the pull request was on the branch already
+
+
 def test_a_conflict_goes_back_to_the_author_and_stays_out_until_updated(gh):
     sha, _ = gh.opened(name="shared.py")
     git(gh.project, "checkout", "-q", "main")

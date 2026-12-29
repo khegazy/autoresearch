@@ -92,6 +92,7 @@ from autoresearch.flow_tools import (
     FlowTools,
     RaiseAlert,
     SetFindingStatus,
+    SetWaiting,
     audits_of,
 )
 from autoresearch.investigator import (
@@ -209,7 +210,7 @@ FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments",
     "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message", "/meeting": "/meetings",
-    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
+    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/waiting": "/", "/idea": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
 }  # fmt: skip
 NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/findings": "Findings", "/library": "Library", "/plan": "Plan", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
 # The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
@@ -223,7 +224,7 @@ STANDIN_EVENTS = frozenset({
 # runs), ``config_reload``, ``capability_rejected``, ``takeover``, ``reference_change``, ``digest_read`` and ``originator_disowned``.
 STANDIN_DECISIONS = frozenset({
     "approval", "mark", "direction_decision", "method_disagreement", "refinement_reversal", "budget_allocation", "pool_extension",
-    "allowance_restore", "alert_cleared",
+    "allowance_restore", "alert_cleared", "waiting",
 })  # fmt: skip
 STAGES = {
     "open": ("open", "proposed"),
@@ -1517,7 +1518,16 @@ class Console:
             )
             best = pv["current_best"]
             pool = pv["pool_left"]
-            out.append(f"<article><h3>{self.link(p.id)}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>"
+            waits = ""
+            if (
+                sub.lab.lab.phase >= 3
+            ):  # R5-23: what the problem waits on, and the form that sets or clears it (the one writer is FlowTools.set_waiting)
+                lines = "\n".join(
+                    f"{w['problem']}: {w['issue']}" for w in pv["waits_on"]
+                )
+                box = f'<p><textarea name="waits_on" rows="2" cols="60" placeholder="one line for each problem it waits on, as P-002: the issue; empty clears it">{t(lines)}</textarea></p>'
+                waits = f"<p>Waits on: {t(', '.join(w['problem'] for w in pv['waits_on']) or 'no problem')}. While it waits its day clock is stopped.</p>{form('/waiting', {'problem': p.id}, box, ('set what it waits on',))}"  # fmt: skip
+            out.append(f"<article><h3>{self.link(p.id)}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>{waits}"
                        f"<p>Pool left: {pool['node_hours']:g} node-hours, {pool['trials']} trials, {pool['days']} days. Next trial blocked by: {t(gate['code']) if gate else 'nothing'}.</p>"
                        f"<p>Current best: {t(best['candidate']) + ' (full score ' + fmt(best['full_rounded']) + ', rounded)' if best else 'the baseline'}. Students: {', '.join(self.link(s) for s in on) or 'none'}.</p>"
                        f'<p><a href="/experiments?problem={p.id}">experiments</a>, <a href="/leaderboard">leaderboard</a>, lab runs: {self.link(p.id)}</p>')  # fmt: skip
@@ -2291,6 +2301,18 @@ class Console:
             if "\n" in title or len(title) > 120 or len(goal) > 1000:
                 raise Refused(400, "the title is one line of at most 120 characters, the goal at most 1000 characters")  # fmt: skip
             return f"{self.flow.write_direction(who, title, goal)} is the direction now"
+        if (
+            path == "/waiting"
+        ):  # the one writer is FlowTools.set_waiting, as the professor (R5-23); from phase 3
+            if sub.lab.lab.phase < 3:
+                raise Refused(404, "no such page")
+            rows = [
+                x.partition(":")
+                for x in form.get("waits_on", "").splitlines()
+                if x.strip()
+            ]
+            made = self.flow.set_waiting(SimpleNamespace(lab_id=who), SetWaiting(problem=need("problem"), waits_on=[{"problem": p.strip(), "issue": i.strip()} for p, _, i in rows]))  # fmt: skip
+            return f"{made['problem']} waits on {', '.join(made['waits_on']) or 'no problem'}"
         if (
             path == "/idea"
         ):  # the one writer is FlowTools.post_idea_note, which checks the caps and the ids

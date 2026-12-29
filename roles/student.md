@@ -215,6 +215,7 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
    it, ask its author with `ask_finding_author`; an open question lets you submit until the author answers. Other
    students' responses stay sealed until all are in or the deadline passes, so do not wait for them. If the postdoc
    retracts a finding you relied on, you owe a new response.
+   If `lab_state` lists `waits_on` for your problem, the postdoc has stopped its day clock until the issues named there are settled: work on the open work of the problem that does not depend on them.
 9. **Answer questions on your own findings** with `answer_finding_question`, using the `msg_id` in `lab_state`. You
    cannot stop while one is open.
 
