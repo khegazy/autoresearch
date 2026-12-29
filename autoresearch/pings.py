@@ -149,6 +149,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "meeting.unsealed": ("journal", False, "research"),  # a round's positions were unsealed (all in, or the deadline passed): they are in the meeting's thread, the skeptic's critique follows (``Meetings.step``; ``lab_view.ADDRESSED``)
     "meeting.professor_replied": ("journal", False, "research"),  # the professor (or the stand-in) wrote in a meeting's thread or decided at a meeting with the professor: news for the invitees, the postdoc included (``data.agent``; ``Console.act``; ``lab_view.ADDRESSED``)
     "meeting.critiqued": ("journal", False, "research"),  # the critique of a round is in (the skeptic's, or the lab's "not finished"): news for the postdoc and the convener, who write the synthesis (``Meetings.write_critique``)
+    "meeting.closed": ("journal", False, "research"),  # the postdoc's synthesis (or the minutes of a meeting with the professor) closed a meeting: news for the other invitees, who may hold action items (``Meetings.write_synthesis``; D-262)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
     "away.on": ("journal", False, "research"),  # the owner turned away mode on (``Control.set_away``, Phase 3): journal only; urgent pings go on as routed
     "away.off": ("journal", False, "research"),  # the owner turned away mode off; the students resume (``Control.away_cycle``)

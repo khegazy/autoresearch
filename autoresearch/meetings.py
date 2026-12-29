@@ -584,7 +584,7 @@ class Meetings:
         In this order, so that a crash repeats what is left (a repeated call can write the board entries twice): the board, the thread's message, the sealed
         file of a next round, the record. A closed meeting copies the board once into ``Meeting.board`` (spec Sec. 10, item 9). For a meeting with the professor
         (:meth:`request_professor_meeting`) this writes the minutes, in place of a synthesis, once, with ``close`` true, and only after the professor's decision (``professor: attending``), so a request cannot be closed to free its slot and ask again. ``questions_for_professor`` go
-        into the record only; the postdoc asks them with ``ask_professor``.
+        into the record only; the postdoc asks them with ``ask_professor``. The journal gets ``meeting.closed`` or, for a next round, ``meeting.opened``.
 
         Raises
         ------
@@ -658,7 +658,9 @@ class Meetings:
                 ),
             )
         self.save(meeting.model_copy(update=update), f"{body}\n{show(chr(10).join(lines), 'notebook', heading=f'{what}, by {agent.lab_id}')}")  # fmt: skip
-        if not a.close:
+        if a.close:  # the journal's only record that a meeting ended: without it a closed meeting cannot be told, from the journal, from one left waiting (D-262)
+            emit(sub.events, "meeting.closed", meeting.id, f"meeting {meeting.id} is closed (decisions: {len(a.decisions)}, action items: {len(a.action_items)}): read the {'minutes' if live else 'synthesis'} in its thread", data={"agent": [i for i in meeting.invitees if i != agent.lab_id]})  # fmt: skip
+        else:
             emit(sub.events, "meeting.opened", meeting.id, f"meeting {meeting.id} opens round {update['round']}: give your position with submit_position before {update['position_deadline']}", data={"agent": meeting.invitees})  # fmt: skip
         return {
             "meeting": meeting.id,
