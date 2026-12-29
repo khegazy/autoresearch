@@ -24,7 +24,7 @@ from autoresearch.records import (
 from autoresearch.submission import SubmitTrial
 
 from helpers import SUBMISSION_LAB, end_job
-from test_flow_tools import APPROACH, BLOCKED, PEER, POSTDOC, lab_with, refused
+from test_flow_tools import APPROACH, BLOCKED, NOTE, PEER, POSTDOC, lab_with, refused
 from test_lab_view import news
 
 STUDENT = "student1-g1"
@@ -347,6 +347,118 @@ def test_a_student_that_moved_away_may_move_back(tmp_path):
     assert "P-001" in lab.view.working_on(
         STUDENT
     )  # P-001 is its problem again, and P-002 is left
+
+
+# ----------------------------------------------------------------------------- review findings, and the handoff note of a moving student
+
+
+def test_a_proposal_is_refused_for_a_student_that_does_not_exist_or_is_leaving(tmp_path):  # fmt: skip
+    lab = moving(tmp_path)
+    assert "not a student that is working" in refused(lab, POSTDOC, "propose_move", "invalid", student="student7-g4", to_problem="P-002", reason=REASON)  # fmt: skip
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)[
+        "ok"
+    ]  # the student is leaving: the lab replaces it within seconds
+    assert "give its successor a share of P-002" in refused(lab, POSTDOC, "propose_move", "invalid", student=STUDENT, to_problem="P-002", reason=REASON)  # fmt: skip
+    assert list_records(lab.notebook, Move) == []
+
+
+def test_a_leaving_student_does_not_answer(tmp_path):
+    lab = moving(tmp_path)
+    propose(lab)
+    marker = (
+        lab.sub.state_dir / "agents" / STUDENT / "handoff"
+    )  # written by hand: write_handoff is refused while the proposal is open
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("problems/P-001/handoff.md")
+    assert "you are being replaced" in refused(lab, lab.agent, "answer_move", "invalid", move="MV-0001", decision="accept", reason="x")  # fmt: skip
+    assert list_records(lab.notebook, Move)[0].status == "open" and problem_moves(lab) == []  # fmt: skip
+
+
+def test_a_proposal_may_wait_with_a_report_for_the_professors_mark_and_is_accepted_once_the_approach_ended(tmp_path):  # fmt: skip
+    lab = moving(tmp_path, ended=False)
+    lab.write_report("RP-001", stage="screen")
+    assert "A-001 in progress" in refused(lab, POSTDOC, "propose_move", "invalid", student=STUDENT, to_problem="P-002", reason=REASON)  # no mark yet  # fmt: skip
+    append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-001", value="accepted_by_postdoc", record_sha256="a" * 64, verdict="bad")  # fmt: skip
+    assert propose(lab)[
+        "ok"
+    ]  # the report waits for the professor, and so does the proposal
+    assert "A-001 in progress" in refused(lab, lab.agent, "answer_move", "invalid", move="MV-0001", decision="accept", reason="x")  # fmt: skip
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="rejected_by_professor", record_sha256="a" * 64, reason="r")  # fmt: skip
+    assert "answer the postdoc's proposal MV-0001 first" in refused(lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE)  # fmt: skip
+    assert answer(lab)["ok"]
+
+
+@pytest.mark.parametrize("waits", [True, False])
+def test_a_student_that_moved_to_the_problem_its_own_waits_on_keeps_its_session_after_the_handoff_note(tmp_path, waits):  # fmt: skip
+    lab = moving(tmp_path)
+    if waits:
+        assert lab.call(POSTDOC, "set_waiting", problem="P-001", waits_on=[{"problem": "P-002", "issue": "the loss of P-002 must be settled first"}])["ok"]  # fmt: skip
+    propose(lab)
+    answer(lab)
+    got = lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
+    marker = lab.sub.state_dir / "agents" / STUDENT / "handoff"
+    assert (
+        got["ok"] and got["handoff"] == "HO-P-001"
+    )  # the note for the problem it leaves is written either way
+    if waits:  # the owner's one exception (Q-PLAN-10 (c), R5-30): no marker, so the lab does not replace it
+        assert "you keep this session: P-001 waits on P-002" in got["session"]
+        assert not marker.exists() and STUDENT not in lab.view.finished_students()
+        assert lab.call(POSTDOC, "allocate_budget", problem="P-002", student=STUDENT, node_hours=2, trials=10)["ok"]  # fmt: skip
+        intent = {"text": "a new idea", "problem": "P-002", "method_family": "pinn", "component_changed": "loss", "data_used": "none", "links": []}  # fmt: skip
+        assert lab.call(lab.agent, "post_intent", **intent)[
+            "ok"
+        ]  # it works on, in the same session
+    else:  # any other move: a fresh agent takes the slot, as at every approach end (D-049)
+        assert "session" not in got and marker.exists() and STUDENT in lab.view.finished_students()  # fmt: skip
+
+
+@pytest.mark.parametrize("dies_at", ["append_decision", "rewrite"])
+def test_an_answer_cut_short_by_a_crash_is_completed_by_the_repeated_answer(tmp_path, monkeypatch, dies_at):  # fmt: skip
+    import autoresearch.flow_tools as flow_tools
+
+    lab = moving(tmp_path)
+    propose(lab)
+
+    def crash(*args, **kwargs):
+        raise KeyboardInterrupt("serve died")
+
+    with monkeypatch.context() as m:
+        m.setattr(*((flow_tools, "append_decision") if dies_at == "append_decision" else (lab.flow, "rewrite")), crash)  # fmt: skip
+        with pytest.raises(KeyboardInterrupt):
+            answer(lab)
+    assert (
+        list_records(lab.notebook, Move)[0].status == "open"
+    )  # the record is written last, so the proposal is still open
+    assert len(problem_moves(lab)) == (0 if dies_at == "append_decision" else 1)
+    if (
+        dies_at == "rewrite"
+    ):  # the decision stands: a different answer now would put two answers in the log
+        assert "answered already (accept)" in refused(lab, lab.agent, "answer_move", "invalid", move="MV-0001", decision="decline", reason="x")  # fmt: skip
+    assert answer(lab)["ok"]
+    assert list_records(lab.notebook, Move)[0].status == "accepted" and len(problem_moves(lab)) == 1  # fmt: skip
+    told = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "move.answered"]
+    assert len(told) == (
+        2 if dies_at == "append_decision" else 1
+    )  # the news is repeated rather than lost
+
+
+def test_the_share_of_the_problem_left_settles_while_the_student_runs_trials_on_the_new_one(tmp_path):  # fmt: skip
+    lab = moving(tmp_path)
+    in_flight(lab)
+    propose(lab)
+    answer(lab)
+    end_job(lab, "e1")
+    for _ in range(5):
+        lab.sub.step()
+    [trial] = list(
+        lab.sub.runs
+    )  # a trial of the same student in flight on P-002: the old run copied under a new id
+    lab.sub.runs["T-elsewhere"] = lab.sub.runs[trial].model_copy(update={"problem": "P-002"})  # fmt: skip
+    lab.sub.last["T-elsewhere"] = {**lab.sub.last[trial], "state": "running"}
+    lab.flow.step()
+    assert (
+        share(lab)["trials"] == 1
+    )  # busy is counted for each problem: the unspent share of P-001 is back in its pool
 
 
 # ----------------------------------------------------------------------------- the phase gate

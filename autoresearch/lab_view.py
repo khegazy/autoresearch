@@ -736,7 +736,7 @@ class LabView:
         and ``ablation`` and ``closing`` only the stage a student wrote.
 
         ``task`` (what the student does or waits for): the session is not running; the approach was abandoned; the
-        approach ended (writing the handoff, or done); the approach waits for the
+        approach ended (writing the handoff, or done, or done on a problem the student moved away from); the approach waits for the
         postdoc's agreement; a large batch waits for the professor's approval; a report waits for the postdoc's
         verdict or the professor's mark; a report is being revised; a candidate is under hidden evaluation; trials
         are in flight; a request is open; else working, followed by
@@ -827,11 +827,7 @@ class LabView:
         ):  # before the rules of live work: a request or trial of the student is not this approach's task
             task = "nothing; the approach was abandoned"
         elif ended:
-            task = (
-                "done; waiting to be replaced"
-                if me in self.finished_students()
-                else "writing the handoff note"
-            )
+            task = "done; waiting to be replaced" if me in self.finished_students() else "done; you moved to another problem (write the handoff note for this one if you have not)" if approach.problem in sub.left_problems(me) else "writing the handoff note"  # fmt: skip
         elif approach.status == "proposed":
             task = f"waiting for the postdoc to agree to {approach.id}" + (
                 f" (request {note.id})" if note else ""
