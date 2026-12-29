@@ -4938,3 +4938,35 @@ quiet moment instead.
   reason never reaches the log, an investigator's refusal logs none). The two new tests fail with the change reverted.
 - **Reverse if:** the request log should hold everything for the owner (then filter investigators in the digest and in the stand-in's
   agents page instead of in the log).
+
+**D-261. The postdoc cannot end its turn while a meeting waits for its synthesis (lead, 29 Dec 2026; seen in the live test lab).**
+- **What was wrong.** In the live lab the postdoc called meeting M-0002 on a new problem. The positions were unsealed and the skeptic's
+  critique came in two minutes later (`meeting.critiqued`, 16:24 UTC). The postdoc then agreed the students' approaches in two turns
+  and ended each turn without `write_synthesis`. Nothing in the lab would ever remind it: the event is delivered once, the Stop rule
+  let the postdoc go "always", no deadline applies after the positions, and nothing reads a meeting in the status `synthesis`. The
+  meeting would have stayed open for good, with no decisions or action items on its board.
+- **Decision.** The Stop rule blocks the postdoc while any meeting has the status `synthesis`, with "Meeting <id> awaits your synthesis:
+  call write_synthesis (lab_state lists it)", from Phase 3, the way it already holds an invitee that owes a position (D-226). The usual
+  bound applies: after `STOP_LIMIT` blocks in a row the stop is allowed and `agent.stop_gate_exhausted` is raised. A meeting with the
+  professor never has that status (it stays `packet` until the professor decides), so it is not held.
+- **Why the gate and not a reminder.** The lab has one way to make an agent do what it owes before it rests, and the same failure
+  (told once, then forgotten) was fixed with it for positions, findings' questions and assignments. A second mechanism would be more
+  code for the same effect.
+- **Adversarial review (Opus; findings shown with throwaway tests).** No high finding: in every state the review could reach, the
+  postdoc can clear the block (`close: true`, no action items).
+  - **Medium, fixed.** `postdoc.turn` was written at every firing of the hook, a blocked one included, and the objection windows count
+    those events (`communication.objection_turns`, 2 by default). One real turn that was blocked once and then allowed counted as two,
+    which ends an open window; a turn blocked to the bound counted as nine. The same distortion existed for an owed position (D-226),
+    where it ended at the deadline. A turn is now an allowed stop only.
+  - **Medium, fixed in part.** If the synthesis cannot be written (the lab's messaging server keeps failing, a damaged record), the
+    block comes back at every later turn: eight blocks, then the stop is allowed with `agent.stop_gate_exhausted` (journal only, not
+    a ping), and after three nudges without progress `agent.no_progress` is raised once. Fixed: the rule now applies from Phase 3
+    only, so a lab whose phase was lowered, where the tool is not offered, does not block. Not done: no way out other than that bound.
+  - **Low, fixed.** The postdoc's role file said its Stop is always allowed; the count of blocks in a row was not reset when the
+    postdoc stopped with nothing owed; the test did not check the convener or the step before the critique.
+  - **Low, not done.** While the lab asks agents to finish for a stop of the lab (wind-down), the postdoc is still held for an owed
+    synthesis, as an invitee already was for a position; writing it takes one call. The meeting records are read twice per postdoc stop.
+- **Tests.** `tests/test_meetings.py`: before the critique the postdoc's stop is allowed; after it the stop is blocked with the
+  sentence and writes no `postdoc.turn`, and neither the convener nor another invitee is told to synthesise; after `write_synthesis`
+  the stop is allowed and is one turn.
+- **Reverse if:** a meeting should be allowed to end without a synthesis (then close it by a deadline instead).

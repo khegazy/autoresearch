@@ -11,6 +11,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import make_handler
 from autoresearch.meetings import Meetings
 from autoresearch.records import Meeting, append_decision, find_record
@@ -284,6 +285,29 @@ def test_the_stop_gate_holds_an_invitee_that_owes_a_position(mt):
         hours=13
     )  # the deadline passed: the gate lets go before the lab unseals
     assert stop(POSTDOC)["decision"] == "allow"
+
+
+def test_the_stop_gate_holds_the_postdoc_until_it_writes_the_synthesis(mt):
+    """D-261 (live run, 29 Dec 2026): the postdoc is told once that the critique is in; without the gate a meeting stayed open for good."""
+    call(mt)
+    stop = lambda agent: mt.route(agent, "GET", "/lab/v1/hooks/stop")[1]  # noqa: E731
+
+    def turns():
+        return sum(e["event"] == "postdoc.turn" for e in read_jsonl(mt.sub.events.path))
+
+    for agent in (ONE, TWO, POSTDOC):
+        mt.tool(agent, "submit_position", meeting="M-0001", text="p")
+    mt.meetings.step()  # unsealed: the critique is the skeptic's to write, nothing is the postdoc's yet
+    assert stop(POSTDOC)["decision"] == "allow" and turns() == 1
+    mt.tool(mt.agent("skeptic-M-0001-r1"), "submit_critique", meeting="M-0001", text="c")  # fmt: skip
+    held = stop(POSTDOC)
+    assert held["decision"] == "block" and "M-0001 awaits your synthesis: call write_synthesis" in held["reason"]  # fmt: skip
+    assert (
+        turns() == 1
+    )  # a blocked stop is not a turn: it must not use up an objection window
+    assert all("write_synthesis" not in stop(a)["reason"] for a in (ONE, TWO))  # only the postdoc owes it, not the convener  # fmt: skip
+    mt.tool(POSTDOC, "write_synthesis", meeting="M-0001", outcome="o", close=True)
+    assert stop(POSTDOC)["decision"] == "allow" and turns() == 2
 
 
 def test_the_meeting_thread_is_lab_managed_and_the_news_reaches_the_invitees(mt):

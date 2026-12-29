@@ -432,8 +432,9 @@ class LabView:
     def stop(self, agent: Agent) -> Json:
         """Answer the ``Stop`` hook (spec Sec. 5.4, rule table): ``{decision: allow|block, reason}``.
 
-        The postdoc is always allowed, and each call is one postdoc turn (journal event
-        ``postdoc.turn``). The other roles of phase 1 are allowed. From phase 2 a skeptic, reviewer or investigator is allowed once its record is written, while a trial of its own is in flight, or while the queue is held (:meth:`~autoresearch.checkers.Checkers.holds`), else blocked with "Your assignment <id> is not submitted yet." (the same 8-block bound). A student is allowed while a trial of its own is in
+        The postdoc is allowed, except while a meeting waits for its synthesis (status ``synthesis``: the critique is in and only its
+        ``write_synthesis`` moves the meeting on; D-261) or its own position is owed, and each allowed call is one postdoc turn (journal event
+        ``postdoc.turn``; a blocked call is not a turn). The other roles of phase 1 are allowed. From phase 2 a skeptic, reviewer or investigator is allowed once its record is written, while a trial of its own is in flight, or while the queue is held (:meth:`~autoresearch.checkers.Checkers.holds`), else blocked with "Your assignment <id> is not submitted yet." (the same 8-block bound). A student is allowed while a trial of its own is in
         flight (:data:`~autoresearch.submission.IN_FLIGHT`, also while it waits for the scorer: the live run of 20 Dec 2026
         blocked a student whose trial had finished, and it polled until the score came), a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
         waits for an answer, the lab is paused for usage or its
@@ -448,10 +449,22 @@ class LabView:
         self.sessions.idle_since[me] = (
             time.time()
         )  # a turn ends here unless the answer is "block" (below)
+        meetings, answer = sub.lab.lab.phase >= 3, None
+        if meetings and (owed := sub.owed_positions(me)):  # spec Sec. 10, item 11 (D-226): never while a meeting's position is owed and its deadline has not passed  # fmt: skip
+            answer = self.gate(me, False, f"Meeting {', '.join(owed)} awaits your position: call submit_position (lab_state lists it).")  # fmt: skip
+        elif meetings and agent.role == "postdoc" and (owed := [m.id for m in list_records(sub.notebook, Meeting) if m.status == "synthesis"]):  # the critique is in and only the postdoc can close the round: nothing else would ever remind it (live run, 29 Dec 2026; D-261)  # fmt: skip
+            answer = self.gate(me, False, f"Meeting {', '.join(owed)} awaits your synthesis: call write_synthesis (lab_state lists it).")  # fmt: skip
         if agent.role == "postdoc":
-            emit(sub.events, "postdoc.turn", me, "the postdoc's Stop hook fired")
-        if sub.lab.lab.phase >= 3 and (owed := sub.owed_positions(me)):  # spec Sec. 10, item 11 (D-226): never while a meeting's position is owed and its deadline has not passed  # fmt: skip
-            return self.gate(me, False, f"Meeting {', '.join(owed)} awaits your position: call submit_position (lab_state lists it).")  # fmt: skip
+            answer = answer or self.gate(
+                me, True, ""
+            )  # nothing owed: allowed, and the count of blocks in a row starts again
+            if (
+                answer["decision"] == "allow"
+            ):  # a blocked stop is not a turn: counted as one, a single real turn would end every open objection window (D-261 review)
+                emit(sub.events, "postdoc.turn", me, "the postdoc's Stop hook fired")
+            return answer
+        if answer:
+            return answer
         if (
             self.checkers and agent.role in CHECKER_ROLES and sub.lab.lab.phase >= 2
         ):  # spec Sec. 5.4, rule table

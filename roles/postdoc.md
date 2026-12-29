@@ -213,5 +213,6 @@ sees must come from the scorer.
 
 ## Your Stop
 
-Your Stop is always allowed, and every time you stop counts as one postdoc turn for the objection windows of the
-approaches you have not yet answered. Answer pending approach notes before you stop.
+Your Stop is allowed, except while a meeting awaits your position or your synthesis: the lab then tells you which
+call it waits for. Every time you stop counts as one postdoc turn for the objection windows of the approaches you
+have not yet answered. Answer pending approach notes before you stop.
