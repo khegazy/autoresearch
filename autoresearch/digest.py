@@ -343,6 +343,11 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
     return digest, _text(digest)
 
 
+def _count(n: int, noun: str) -> str:
+    """Return ``n`` and ``noun`` in the singular for one (``1 finding``, ``2 findings``)."""
+    return f"{n} {noun}{'s' * (n != 1)}"
+
+
 def _text(digest: Digest) -> str:
     """Write the facts as the digest's markdown body (the layout of Phase 1)."""
     f = digest.facts
@@ -377,7 +382,7 @@ def _text(digest: Digest) -> str:
             or "none"
         )
         lines.append(
-            f"- {p}: {pool}{v['candidates_nominated']} candidates nominated; verdicts released: {verdicts}."
+            f"- {p}: {pool}{_count(v['candidates_nominated'], 'candidate')} nominated; verdicts released: {verdicts}."
         )
     pd = f["postdoc"]
     lines += ["", "## The postdoc's decisions", "",
@@ -404,8 +409,8 @@ def _text(digest: Digest) -> str:
     if "checks" in f:
         c = f["checks"]
         lines += ["", "## Checks that caught something", "",
-                  f"- Reviews failed or not finished: {', '.join(f'{i} ({v['verdict']}, {v['findings']} findings)' for i, v in c['reviews'].items()) or 'none'}.",
-                  f"- Audits not passed: {', '.join(f'{i} of {v['target']} ({v['verdict']}; {v['cells_not_matching']} cells not matching, {v['comparisons_unequal']} comparisons with unequal compute)' for i, v in c['audits'].items()) or 'none'}.",
+                  f"- Reviews failed or not finished: {', '.join(f'{i} ({v['verdict']}, {_count(v['findings'], 'finding')})' for i, v in c['reviews'].items()) or 'none'}.",
+                  f"- Audits not passed: {', '.join(f'{i} of {v['target']} ({v['verdict']}; {_count(v['cells_not_matching'], 'cell')} not matching, {_count(v['comparisons_unequal'], 'comparison')} with unequal compute)' for i, v in c['audits'].items()) or 'none'}.",
                   f"- Reports that failed the config check: {', '.join(f'{i} ({', '.join(codes)})' for i, codes in c['reports'].items()) or 'none'}.",
                   f"- Citations flagged, by author: {', '.join(f'{who} {n}' for who, n in c['citations_flagged'].items()) or 'none'}."]  # fmt: skip
     if "requests" in f:

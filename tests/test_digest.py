@@ -536,7 +536,7 @@ def test_the_record_is_a_digest_of_the_date_and_the_body_states_the_facts():
     )
     for line in (
         "student1-g1: 1 finished, 1 failed, 1 pending; 1.875 node-hours charged; A-001 (agreed), A-003 (agreed).",
-        "P-001: pool used 3.875, left 6.125 node-hours; 1 candidates nominated; verdicts released: C-1 accepted (score 0.25).",
+        "P-001: pool used 3.875, left 6.125 node-hours; 1 candidate nominated; verdicts released: C-1 accepted (score 0.25).",
         "Approval requests: AR-0001.",
         "Questions: Q-0001.",
         "Reports awaiting mark: RP-001.",
@@ -596,6 +596,7 @@ def checks(**over):
         rec("review", "RV-003", verdict="pass"),  # not listed: it passed
         rec("review", "RV-004", created_at=BEFORE, findings=[FINDING]),  # before the period
         rec("review", "RV-005", created_at=UNTIL, findings=[FINDING]),  # at the end: out
+        rec("review", "RV-006", findings=[FINDING]),  # listed: 1 finding, said in the singular
         rec("audit", "AU-001", rederived=[CELL, {**CELL, "match": True}, CELL], compute_compared=[COMPARE, {**COMPARE, "equal": True}], method_vs_code=LEAK),
         rec("audit", "AU-002", verdict="concerns", target="C-P-001-01"),  # listed, nothing counted
         rec("audit", "AU-003", verdict="pass", rederived=[CELL]),  # not listed: it passed
@@ -628,6 +629,7 @@ def test_the_checks_group_lists_each_catch_in_the_period_by_id():
     assert f["reviews"] == {
         "RV-001": {"verdict": "fail", "findings": 2},
         "RV-002": {"verdict": "not_finished", "findings": 0},
+        "RV-006": {"verdict": "fail", "findings": 1},
     }
     assert f["audits"] == {
         "AU-001": {"target": "RP-001", "verdict": "fail", "cells_not_matching": 2, "comparisons_unequal": 1},
@@ -641,8 +643,8 @@ def test_the_checks_text_names_the_catches():
     _, text = build_digest(checks())
     for line in (
         "## Checks that caught something",
-        "Reviews failed or not finished: RV-001 (fail, 2 findings), RV-002 (not_finished, 0 findings).",
-        "AU-001 of RP-001 (fail; 2 cells not matching, 1 comparisons with unequal compute)",
+        "Reviews failed or not finished: RV-001 (fail, 2 findings), RV-002 (not_finished, 0 findings), RV-006 (fail, 1 finding).",
+        "AU-001 of RP-001 (fail; 2 cells not matching, 1 comparison with unequal compute)",
         "Reports that failed the config check: RP-010 (no_effect, not_varied).",
         "Citations flagged, by author: postdoc 1, student1-g1 2.",
     ):
