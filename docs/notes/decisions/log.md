@@ -4814,3 +4814,16 @@ quiet moment instead.
     test, and all passed).
 - **Reverse if:** long queue waits make the held reservation a real obstacle. Then either record the Slurm job id in the batch's job record
   and cancel an accepted job that has not started, or price an all-cancelled live job at what an empty job can cost while keeping it not final.
+
+**D-258. The lab's own baseline and noise runs count as work in flight (lead, 29 Dec 2026; seen in the live test lab).**
+- **What happened.** At 05:39 UTC the postdoc opened P-019 and the lab queued the 20 trials of its baseline measurement. At 05:41 the lab
+  sent the urgent ping `lab.idle`: "no trial or evaluation is in flight and no student has had a turn". The lab had been quiet for 30
+  minutes before the problem was opened, and `LabView.in_flight` did not count the baseline trials.
+- **Why.** `in_flight` counted the runs that carry a student. That was its way of leaving hidden runs out (D-101: the ping reaches the
+  stand-in, so it may tell nothing of the hidden evaluation), but the lab's own baseline and noise runs are visible `T-` trials with no
+  student either.
+- **Decision.** `in_flight` counts the runs of `scoring.VISIBLE_KINDS`, the kinds whose records the agents are shown. A student's and a
+  checker's trials count as before; `baseline`, `noise` and `boundary_test` runs now count too. Hidden kinds still do not.
+- **Why it matters beyond the ping.** The same answer resets the clock of the stall rule (`Control._stall_check`), which pauses a
+  stand-in lab after `stall_pause_hours`. A long baseline measurement with no student turn could have counted toward that pause.
+- **Test.** `tests/test_lab_view.py`: a baseline run in flight keeps the lab busy and a hidden one does not.

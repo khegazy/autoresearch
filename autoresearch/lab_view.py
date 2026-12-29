@@ -64,6 +64,7 @@ from autoresearch.records import (
     read_decisions,
     reports_awaiting_professor,
 )
+from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sealed import read_sealed
 from autoresearch.sessions import CHECKER_ROLES, Sessions, role_of
 from autoresearch.show import show
@@ -368,14 +369,17 @@ class LabView:
         )
 
     def in_flight(self) -> bool:
-        """Return whether a student's trial is in flight (:data:`~autoresearch.submission.IN_FLIGHT`: queued, running or waiting for the scorer), or a candidate is under evaluation, as the agents see them.
+        """Return whether a trial the agents can see is in flight (:data:`~autoresearch.submission.IN_FLIGHT`: queued, running or waiting for the scorer), or a candidate is under evaluation, as the agents see them.
 
-        Hidden runs carry no student, and a candidate shows ``under_evaluation`` until its verdict's release time, so the
-        answer says nothing an agent may not know of the hidden evaluation (``Control.idle``'s ``lab.idle``, D-101).
+        A trial the agents can see is one of :data:`~autoresearch.scoring.VISIBLE_KINDS`: a student's or a checker's, and the
+        lab's own baseline and noise runs, which carry no student (a new problem's baseline measurement was called an idle lab
+        two minutes after it started, live run of 29 Dec 2026, D-258). Hidden kinds do not count, and a candidate shows
+        ``under_evaluation`` until its verdict's release time, so the answer says nothing an agent may not know of the hidden
+        evaluation (``Control.idle``'s ``lab.idle``, D-101).
         """
         sub = self.sub
         # a candidate is ``under_evaluation`` until its verdict is released (``TrialTools.ranked``); released ones are a subset
-        return any(r.student and sub.state(t) in IN_FLIGHT for t, r in sub.runs.items()) or len(self.trials.released_candidates()) < len(self.trials.candidates())  # fmt: skip
+        return any(r.kind in VISIBLE_KINDS and sub.state(t) in IN_FLIGHT for t, r in sub.runs.items()) or len(self.trials.released_candidates()) < len(self.trials.candidates())  # fmt: skip
 
     def finished_students(self) -> dict[str, str]:
         """Return ``{student: notebook path of its handoff note}`` for every student that wrote one and has no agent trial in flight (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`).
