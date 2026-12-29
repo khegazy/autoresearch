@@ -113,6 +113,8 @@ class FakeControl:
             {r: [] for r in CHECKER_ROLES},
         )  # ``Sessions.checker_slots``: (held, waiting) per checker role; a test sets it
         self.sessions = SimpleNamespace(
+            root=lab.private
+            / "sessions",  # the agents' homes: ``root/agents/<agent>/home``
             checker_slots=lambda records: self.slots,
             load=lambda: (records, {}),
             api=lab.api.client,
@@ -632,6 +634,55 @@ def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):
         and "message_size 1" in page
         and "/secret" not in page
     )
+
+
+def usage_file(rig, agent, text):
+    """Write an agent's ``.lab/usage.json`` (what its status line writes) under the fake control's sessions root."""
+    home = rig.control.sessions.root / "agents" / agent / "home" / ".lab"
+    home.mkdir(parents=True)
+    (home / "usage.json").write_text(text)
+
+
+def test_the_owners_agents_page_shows_each_agents_last_usage_reading_and_the_stand_ins_does_not(
+    tmp_path,
+):
+    reading = {
+        "at": "2026-12-14T09:30:00Z",
+        "five_hour": {"used_percentage": 12.5},
+        "seven_day": {"used_percentage": 40},
+    }
+    rigs = {who: Rig(tmp_path / who, who) for who in ("professor", "stand_in")}
+    for rig in rigs.values():
+        assert rig.login().status_code == 303
+        usage_file(rig, "postdoc", json.dumps(reading))
+        usage_file(
+            rig,
+            "student1-g1",
+            json.dumps({**reading, "five_hour": {"used_percentage": 150}}),
+        )  # out of range: refused
+    page = rigs["professor"].get("/agents").text
+    assert (
+        "12.5% / 40%, read 2026-12-14T09:30:00Z" in page
+        and "written by the agent" in page
+        and "150" not in page
+    )
+    row = re.search(r"<tr><td>student1-g1</td>.*?</tr>", page).group()
+    assert row.split("</td>")[-3].endswith(
+        "<td>none"
+    )  # the usage cell of a file that is not a valid reading
+    assert (
+        "12.5%" not in rigs["stand_in"].get("/agents").text
+        and "usage, 5-hour" not in rigs["stand_in"].get("/agents").text
+    )
+
+
+def test_the_agents_page_says_so_when_the_usage_files_cannot_be_read(rig, monkeypatch):
+    def stuck(homes):
+        raise TimeoutError("an earlier reader of the usage files is still stuck")
+
+    monkeypatch.setattr(console, "read_usage_files", stuck)
+    page = rig.get("/agents")
+    assert page.status_code == 200 and "usage readings could not be read (TimeoutError)" in page.text and "student1-g1" in page.text  # fmt: skip
 
 
 def test_the_digest_page_marks_read_and_disowns_items(rig):

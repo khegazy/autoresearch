@@ -150,7 +150,7 @@ The Phase 1 pages:
   and no handoff note is asked for: the student keeps its session and may propose another approach. The page shown afterwards is the dashboard (`ACTION_PAGE`).
 - **Agents.** Role, state and stop reason, the time of the latest line of the agent in the proxy
   request log, refusal counts per rule (counts only), and the buttons pause, stop, resume and, for
-  students only, replace. From `lab.phase` 3, an away-mode switch (form `/away`, button `on` or `off`) calls `Control.command("away")`.
+  students only, replace, and (owner's console) the usage of each agent (Section 5). From `lab.phase` 3, an away-mode switch (form `/away`, button `on` or `off`) calls `Control.command("away")`.
 - **Leaderboard.** `TrialTools.ranked` for each problem: rank, candidate, status, the full score
   rounded to `delta`, and the working mean. It never returns the ranking keys.
 - **Digest.** Every digest with the postdoc's commentary, newest first, `?q=` a case-blind text search (printable ASCII, at
@@ -228,8 +228,10 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
   killed `serve` are replaced at the next start. `serve` also draws the stand-in's password and copies
   `<private>/standin_materials/` into the stand-in's home once (a copy made beside and moved in; `materials`
   is the mark of a finished copy; never overwritten, because the stand-in's reports are written there).
-- **Token use** on the Agents page ("when a lab-side reading exists") is not shown; `Control` does not keep
-  the last reading in a form the console can read.
+- **Token use** on the Agents page is shown on the owner's console only, as what the lab already reads: `control.read_usage_files` (the reader the usage rule uses, in a child process with a time limit)
+  reads each agent's `~/.lab/usage.json`, which the agent's status line writes from `rate_limits`, and the row shows the share of the 5-hour and the 7-day limit used and the time of the reading.
+  These are account-level figures (all agents share one account, so rows differ only by when they were written), not tokens per session; the lab keeps no per-session token count. The numbers are agent-written and
+  labelled so (R-SHOW); a missing or invalid file shows "none". The page is read in `Console.wanted` and `Console.read`, outside the lab's lock. The stand-in's page has no usage column (`docs/roles/standin.qmd`).
 - **Comments in `lab.yaml`** stay when the settings form changes it: it reads and writes the file round trip
   (`ruamel.yaml`), so only the changed values differ, apart from extra spaces that aligned values after a key
   (D-081; until then `yaml.safe_dump` lost every comment, which the first live run showed). A key the form adds to

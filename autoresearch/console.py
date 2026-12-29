@@ -82,7 +82,7 @@ from starlette.routing import Route
 
 from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
-from autoresearch.control import AwayRecord, Control, read_away
+from autoresearch.control import AwayRecord, Control, read_away, read_usage_files
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import (
     AUDIT_RANK,
@@ -850,7 +850,7 @@ class Console:
             banner = await run(self.act, path, form, prepared)
         # The research pages in three steps (plan Sec. 3.7): what to read, found under the lab's lock (which also
         # refuses an unknown id); the trials' files, the thread and the journal, read outside it; the page, composed under it.
-        wanted = await run_locked(self.lock, self.wanted, page, ident) if (ident is None and page in ("/", "/experiments")) or (method == "GET" and (ident or page in ("/timeline", "/needs"))) else {}  # fmt: skip  # the dashboard and the experiments list also come after a form (ACTION_PAGE)
+        wanted = await run_locked(self.lock, self.wanted, page, ident) if (ident is None and page in ("/", "/experiments", "/agents")) or (method == "GET" and (ident or page in ("/timeline", "/needs"))) else {}  # fmt: skip  # the dashboard and the experiments list also come after a form (ACTION_PAGE)
         reads = await asyncio.to_thread(self.read, wanted) if wanted else {}
 
         def build() -> str:
@@ -1015,7 +1015,10 @@ class Console:
                     refusals.setdefault(entry["agent"], Counter())[
                         entry["refused_rule"]
                     ] += 1
-            out.append("<table><tr><th>agent</th><th>role</th><th>state</th><th>last activity</th><th>refusals (counts only)</th><th></th></tr>")  # fmt: skip
+            usage = reads.get("usage")  # the owner's console only (``wanted``)
+            if usage is not None:
+                out.append("<p>Usage is the account's, as each agent's status line last wrote it (the agents share one account, so the rows differ only by when they were written): the share of the 5-hour and the 7-day limit used. It is written by the agent and not checked by the lab; the lab itself pauses all agents at <code>usage.pause_at</code>.</p>")  # fmt: skip
+            out.append(f"<table><tr><th>agent</th><th>role</th><th>state</th><th>last activity</th><th>refusals (counts only)</th>{'<th>usage, 5-hour / 7-day (written by the agent)</th>' if usage is not None else ''}<th></th></tr>")  # fmt: skip
             for agent, r in records.items():
                 counts = (
                     ", ".join(
@@ -1026,7 +1029,7 @@ class Console:
                 buttons = ("pause", "stop", "resume") + (
                     ("replace",) if role_of(agent) == "student" else ()
                 )
-                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(r.state)} {t(r.stop_reason or '')}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td><td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
+                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(r.state)} {t(r.stop_reason or '')}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
             out.append("</table>")
             if sub.lab.lab.phase >= 3:
                 away, unreadable = self.away_period()
@@ -1105,6 +1108,11 @@ class Console:
             return {"scores": [x for x, r in sub.runs.items() if r.kind in VISIBLE_KINDS], "outputs": page == "/" and not self.standin}  # fmt: skip
         if page == "/timeline":
             return {"events": True}
+        if (
+            page == "/agents"
+        ):  # the usage of each agent but the stand-in (it writes none), for the owner's console only (docs/design/console.qmd, Sec. 5)
+            sessions = self.control.sessions
+            return {} if self.standin else {"usage": {a: sessions.root / "agents" / a / "home" for a in sessions.load()[0] if role_of(a) != "standin"}}  # fmt: skip
         if page == "/needs":
             return {
                 "threads": [
@@ -1171,6 +1179,13 @@ class Console:
                     )
                     out["notes"].append("The reader of the trials' files failed; see the lab manager's log.")  # fmt: skip
                 out["trials"] |= {line["trial"]: line for line in child.lines}
+        if wanted.get(
+            "usage"
+        ):  # the lab's own reader of the agents' ``usage.json`` (``control.usage_cycle`` uses it), in a child process with a time limit
+            try:
+                out["usage"] = read_usage_files(wanted["usage"])
+            except (TimeoutError, RuntimeError) as error:
+                out["notes"].append(f"The agents' usage readings could not be read ({type(error).__name__}).")  # fmt: skip
         try:  # :meth:`render` finds the score records in ``scores`` (``read_once``'s seed), not on the file system
             out["scores"] = {
                 ("score", x): self.sub.score_record(x) for x in wanted.get("scores", [])
