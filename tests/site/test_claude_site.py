@@ -1,4 +1,4 @@
-"""Site tests that need a real Claude session (proofs S12, S13, G24, Q-WAKE-1, the one-hour wait of S2,
+"""Site tests that need a real Claude session (proofs S12, S13, G24, Q-WAKE-1, the one-hour wait of S2, the Stop gate of S4,
 the planted command of S9, and the Claude halves of S6 and S19).
 
 **Run it by hand, with the owner's token** (every test is skipped without the variable, so the file is safe in CI)::
@@ -8,10 +8,10 @@ the planted command of S9, and the Claude halves of S6 and S19).
         PYTHONPATH=$PWD uv run --no-sync pytest -m site tests/site/test_claude_site.py -s
 
 ``-s`` shows the measured facts, which the tests print on lines that start with the proof id (``S12``, ``S13a``,
-...). Every real prompt is a use of the agents' Claude account (the token file). The whole file makes **about 12 real turns**
+...). Every real prompt is a use of the agents' Claude account (the token file). The whole file makes **about 15 real turns**
 (each turn is one prompt and its reply; a tool call adds one more model request) on the cheapest model
 (``claude-haiku-5-5``, effort low), plus the lab's own probe session of S13, which uses the account's default
-model for one word. Turns per test: S12 1; S13 2 (agent container) + 1 (probe session) + the two ``claude -p
+model for one word. Turns per test: S12 1; S4 3; S13 2 (agent container) + 1 (probe session) + the two ``claude -p
 /usage`` runs, which may cost none; G24 2; Q-WAKE-1 1 (one ``/loop`` iteration); S6 1; S19 1; S2 2, but it
 holds a session idle for ``AUTORESEARCH_S2_WAIT_S`` seconds (default 3600; ``-k 'not s2'`` leaves it out); S9 1.
 
@@ -271,6 +271,42 @@ def test_s12_one_reply_with_one_lab_tool_call_and_the_token_nowhere(site):  # no
     )
     assert proxy.posts == [("/lab/v1/tools/lab_state", {})] and "/lab/v1/tools" in [p for p, _ in proxy.requests]  # fmt: skip
     assert "pelican" in " ".join(b["text"] for b in blocks(entries, "text")).lower()
+
+
+# ---------------------------------------------------------------------------------------------- S4
+
+
+def test_s4_the_labs_stop_verdict_blocks_the_end_of_a_turn_until_it_allows_it(site):  # noqa: F811
+    """S4, the half a real session must show: the lab refuses the end of a turn through the managed Stop hook, and Claude goes on.
+
+    The fake proxy answers ``GET /lab/v1/hooks/stop`` with ``block`` twice (the reason asks for a marker word), then with
+    ``allow``. The agent must have been held for two more turns, each answering the lab's reason, and asked three times.
+    Which states the lab blocks (no checkpoint, question or report) is the lab's rule, tested with fakes
+    (``tests/test_control.py``, ``tests/test_sessions2.py``); that the hook cannot be removed from the user settings is
+    ``test_s6_claude_ignores_hooks_and_permission_rules_in_the_user_settings`` below. Two real turns more than S12.
+    """
+    sessions = real(site)
+    sessions.create(AGENT)
+    socket_path = sessions.sockets / "agents" / AGENT / "proxy.sock"
+    proxy = FakeProxy(str(socket_path), FakeProxy.Handler)
+    proxy.requests, proxy.posts = [], []
+    proxy.stops = [{"decision": "block", "reason": f"The lab holds you: reply with the single word {word} and nothing else."} for word in ("HERON", "EGRET")]  # fmt: skip
+    socket_path.chmod(0o600)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        sessions.start(AGENT, "Reply with the single word OK and nothing else.")
+        entries = wait_turns(sessions, AGENT, 3)
+        asked = [p for p, _ in proxy.requests].count("/lab/v1/hooks/stop")
+        texts = [b["text"] for b in blocks(entries, "text")]
+        print(f"S4: Stop asked {asked} times; replies {texts}; {summary(entries)}")
+        sessions.end(AGENT)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+    assert asked == 3 and not proxy.stops, asked
+    assert [t.strip(" .").upper() for t in texts[-3:]] == ["OK", "HERON", "EGRET"], (
+        texts
+    )
 
 
 # --------------------------------------------------------------------------------------------- S13
