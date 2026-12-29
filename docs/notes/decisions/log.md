@@ -4707,3 +4707,26 @@ quiet moment instead.
   the merge of #143.
 - **Reverse if:** the owner wants memos to list every refinement that ran a round in the memo's period (then `write_memo`
   adds those that ended, and P3-RF needs no held report).
+
+**D-254. The refinement memo carries the refinements that ended since they were last reported (lead, 29 Dec 2026; the owner's decision after D-253).**
+- **Why.** D-253 found that a refinement that starts and ends between two memos appears in no memo, because `refinements_underway` lists only
+  live refinements. The owner wants that information carried into the next memo.
+- **What is changed.**
+  1. `Memo` has a new lab-filled field `refinements_ended: list[Refinement]` (`approach`, `reason`). `WriteMemo` takes only the author fields,
+     so the postdoc cannot write it.
+  2. `FlowTools.write_memo` fills it with every refinement approach that is not live (by the rule that fills `refinements_underway`), has at least
+     one `agent` trial that was charged (`Submission.spent(kinds={"agent"}, approach=...)` returns a trial count above 0), and is in no earlier
+     memo's `refinements_ended`. Each ended refinement is thus reported once, in the first memo written after it ended, whether or not an
+     earlier memo listed it as underway. Nothing new is stored: it is derived from the memos, approaches, reports and decision log.
+  3. Each entry's `reason` is written by the lab from records only: "Ended by report RP-nnn, marked <mark>." (the `approach_ended` test the live
+     rule uses), "Reversed by the professor." (a `refinement_reversal` decision on the approach), or "Abandoned with no report and no reversal."
+  4. `refinements_spent` also has an entry for each ended refinement listed in the memo.
+  5. If the postdoc lists as underway a refinement that the lab reports as ended in the same memo, `write_memo` refuses with `invalid`, naming
+     the approach (the lab's ended entry wins; otherwise the approach would be in both lists). A postdoc entry for a refinement that is not live
+     and was reported as ended by an earlier memo is accepted as before.
+  6. The console shows the ended refinements in the "Needs you" memo (each line marked "(ended)") and under "Refinements ended" on the memos page.
+     `roles/postdoc.md` says in one clause that the lab adds them. Rehearsal row P3-RF accepts a refinement in either list of a memo.
+- **Not done.** The digest's `facts["memo"]` and its text still carry only `refinements_spent` and `waiting_approvals`. A refinement whose
+  trials were all cancelled before any charge (a reversal gives a cancelled trial's reservation back) has no charged trial and is not listed.
+- **Reverse if:** the postdoc should be allowed to list an ended refinement as underway (then drop the refusal in item 5), or an ended
+  refinement should be reported whatever it spent (then drop the trial-count test).
