@@ -457,7 +457,10 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def chart_svg(
-    lines: list[list[list[float]]], title_html: str, time_x: bool = False
+    lines: list[list[list[float]]],
+    title_html: str,
+    time_x: bool = False,
+    standalone: bool = False,
 ) -> str:
     """Return an inline SVG chart of ``lines`` (each a list of ``[x, y]``), one ``<polyline>`` per line, or ``""`` if no point is finite.
 
@@ -465,7 +468,8 @@ def chart_svg(
     ``s<index mod 8>`` (styled by :data:`CSS`), and ``title_html`` must already be escaped (:meth:`Console.t`); no
     agent string reaches an attribute. The y axis is base-10 logarithmic when every value is above 0, else linear;
     x is linear (a time in seconds since the epoch when ``time_x``). Each axis has 5 tick labels. A line keeps its
-    last 400 finite points (the ``series`` read already thins a curve to the extremes of 100 buckets).
+    last 400 finite points (the ``series`` read already thins a curve to the extremes of 100 buckets). With ``standalone`` the chart
+    is a file of its own (a meeting's figure, :meth:`~autoresearch.meetings.Meetings.draw_figures`): it names the SVG namespace and carries :data:`CSS`.
     """
     lines = [
         [p for p in line if math.isfinite(p[0]) and math.isfinite(p[1])][-400:]
@@ -481,7 +485,8 @@ def chart_svg(
     x1, y1 = (x1 if x1 > x0 else x0 + 1), (y1 if y1 > y0 else y0 + 1)
     sx = lambda x: SVG_PAD + (x - x0) / (x1 - x0) * (SVG_W - 2 * SVG_PAD)  # noqa: E731
     sy = lambda y: SVG_H - SVG_PAD - (to_y(y) - y0) / (y1 - y0) * (SVG_H - 2 * SVG_PAD)  # noqa: E731
-    out = [f'<svg class="chart" viewBox="0 0 {SVG_W} {SVG_H}" role="img"><title>{title_html}</title>', f'<text x="{SVG_PAD}" y="14">{title_html}{" (log scale)" if log else ""}</text>']  # fmt: skip
+    own = ' xmlns="http://www.w3.org/2000/svg"' if standalone else ""
+    out = [f'<svg class="chart"{own} viewBox="0 0 {SVG_W} {SVG_H}" role="img">{f"<style>{CSS}</style>" if standalone else ""}<title>{title_html}</title>', f'<text x="{SVG_PAD}" y="14">{title_html}{" (log scale)" if log else ""}</text>']  # fmt: skip
     out.append(f'<line class="axis" x1="{SVG_PAD}" y1="{SVG_H - SVG_PAD}" x2="{SVG_W - SVG_PAD}" y2="{SVG_H - SVG_PAD}"/><line class="axis" x1="{SVG_PAD}" y1="{SVG_PAD}" x2="{SVG_PAD}" y2="{SVG_H - SVG_PAD}"/>')  # fmt: skip
     for k in range(5):
         y, x = y0 + k * (y1 - y0) / 4, x0 + k * (x1 - x0) / 4

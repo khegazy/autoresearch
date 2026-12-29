@@ -5,12 +5,15 @@ The tool tests use the phase 3 rig of ``test_meetings`` (real ``Sessions``, fake
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
 from autoresearch import flow_tools
-from autoresearch.meetings import Meetings, RequestProfessorMeeting
+from autoresearch.meetings import Meetings
 from autoresearch.records import (
     Meeting,
     Report,
@@ -564,12 +567,98 @@ def test_an_infinite_or_not_a_number_cost_is_refused(mt):  # noqa: F811
     )
 
 
-def test_figures_are_deferred_and_the_request_refuses_them(mt):  # noqa: F811
-    """The Plan draws figures later (spec Sec. 10, item 10, Phase 3 plan Sec. 3): the tool has no ``figures`` field and says so."""
-    assert "figures" not in RequestProfessorMeeting.model_fields
-    got = request(mt, figures=[{"trials": ["T-000001"], "measure": "rel_l2"}])
-    assert got["ok"] is False and "figures" in got["reason"]
-    assert list_records(mt.p.notebook, Meeting) == []
+def logged(mt, lines=None, **kw):  # noqa: F811
+    """A scored visible trial whose ``out/train_log.jsonl`` holds ``lines`` (default: a falling ``loss`` and a ``lr``)."""
+    mt.sub.fetch = lambda agent, approach, bundle: mt.head
+    for report in glob_records(
+        mt.p.notebook, Report
+    ):  # the rig's report makes the placeholder ids exist; a figure needs none
+        report.unlink()
+    x = trial(mt, **kw)
+    out = mt.sub.root / "trials" / x / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    rows = lines or [{"step": s, "loss": 1.0 / (s + 1), "lr": 0.1} for s in range(20)]
+    (out / "train_log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return x
+
+
+def test_figures_are_drawn_by_the_lab_from_visible_logs_and_the_path_is_in_the_request(
+    mt,  # noqa: F811
+):
+    one, two = logged(mt), logged(mt, seed=1)
+    made = request(
+        mt,
+        supporting="See the figures.",
+        figures=[
+            {"trials": [one, two], "measure": "loss"},
+            {"trials": [one], "measure": "lr"},
+        ],
+    )
+    assert made["ok"] is not False, made
+    files = sorted((mt.p.notebook / "meetings" / "figures").iterdir())
+    assert [f.name for f in files] == ["M-0001_1.svg", "M-0001_2.svg"]
+    svg = ET.fromstring(files[0].read_text())  # noqa: S314  (the lab's own file; a check that it is well-formed XML)
+    assert svg.tag == "{http://www.w3.org/2000/svg}svg" and len(svg.findall(".//{http://www.w3.org/2000/svg}polyline")) == 2  # fmt: skip
+    assert f"loss: s0 {one}, s1 {two}" in files[0].read_text()
+    _, body = record(mt)
+    assert re.findall(r"^## (.+)$", body, re.MULTILINE)[-1] == "Figures"
+    assert (
+        f"> 1. loss of {one}, {two}: meetings/figures/M-0001_1.svg" in body
+        and "M-0001_2.svg" in body
+    )
+    assert subprocess.run(["git", "-C", str(mt.p.notebook), "status", "--porcelain", "--", "meetings"], capture_output=True, text=True).stdout == ""  # committed with the record  # fmt: skip
+    assert (
+        len(request(mt, supporting="See the figures.")["meeting"])
+        and "Figures" not in record(mt, "M-0002")[1]
+    )
+
+
+def test_a_figure_of_a_hidden_unknown_or_unlogged_trial_is_refused_and_nothing_is_written(
+    mt,  # noqa: F811
+):
+    one = logged(mt)
+    for kind, x in (("full_eval", "H-000001"), ("planted", "L-000001")):
+        mt.sub.runs[x] = mt.sub.runs[one].model_copy(update={"trial": x, "kind": kind})
+    unknown = refused(
+        request(
+            mt,
+            supporting="See the figures.",
+            figures=[{"trials": ["T-999999"], "measure": "loss"}],
+        ),
+        "not_found",
+    )
+    assert unknown == "no trial T-999999"
+    for x in (
+        "H-000001",
+        "L-000001",
+    ):  # the sentence of an unknown id, so nothing tells a hidden id from a made-up one
+        assert refused(request(mt, supporting="See the figures.", figures=[{"trials": [one, x], "measure": "loss"}]), "not_found") == unknown.replace("T-999999", x)  # fmt: skip
+    assert "no_such_measure" in refused(request(mt, supporting="See the figures.", figures=[{"trials": [one], "measure": "no_such_measure"}]), "invalid")  # fmt: skip
+    for bad in ([{"trials": [one] * 6, "measure": "loss"}], [{"trials": [one], "measure": "loss"}] * 4, [{"trials": [], "measure": "loss"}], [{"trials": [one], "measure": "../../x"}]):  # fmt: skip
+        assert request(mt, supporting="See the figures.", figures=bad)["ok"] is False
+    assert (
+        list_records(mt.p.notebook, Meeting) == []
+        and not (mt.p.notebook / "meetings" / "figures").exists()
+    )
+    assert not mt.p.api.posts  # no thread was opened
+
+
+def test_a_log_that_is_a_link_is_never_followed_and_a_hidden_score_is_never_drawn(mt):  # noqa: F811
+    one = logged(mt)
+    log = mt.sub.root / "trials" / one / "out" / "train_log.jsonl"
+    secret = mt.p.notebook.parent / "secret.jsonl"
+    secret.write_text(json.dumps({"step": 0, "loss": 12345.0}) + "\n")
+    log.unlink()
+    log.symlink_to(secret)
+    assert "logged no point" in refused(
+        request(
+            mt,
+            supporting="See the figures.",
+            figures=[{"trials": [one], "measure": "loss"}],
+        ),
+        "invalid",
+    )
+    assert not (mt.p.notebook / "meetings" / "figures").exists()
 
 
 def test_a_second_decision_is_refused(tmp_path):

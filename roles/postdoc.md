@@ -132,7 +132,7 @@ talk to students and the professor). The project's files take precedence on codi
      Results are placeholders. A question for the professor stays in the record: ask him with `ask_professor`.
   3. **The professor attends** when he must decide in person (a result that changes others' work, a finished problem, a direction change that needs
      discussion, a fault in shared code). Call `request_professor_meeting` with the `type` (for example `result_review`), the `problem`, the `ask`, `why_now`, `options` (each with `option`, `node_hours`, `days`),
-     your `recommendation`, `supporting` (ids, scores as placeholders), `disagreement` (a student's position in its words) and `if_no_answer`; it counts
+     your `recommendation`, `supporting` (ids, scores as placeholders), `disagreement` (a student's position in its words), `if_no_answer` and, if a curve helps, up to 3 `figures` (each `{trials, measure}`: up to 5 of your students' visible trials and a name from their `train_log.jsonl`, such as `loss`; the lab draws them and files the paths in the request); it counts
      against `communication.max_open_requests`. `record_verdict` with `affects_others` files one for an accepted result itself, so do not file a second.
      `write_synthesis` is refused until he has decided in the console; work goes on meanwhile.
 - **The board (from phase 2).** When `lab_state` shows a `phase` of 2 or more, students post intents and answer a
