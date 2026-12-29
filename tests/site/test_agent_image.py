@@ -2,7 +2,7 @@
 is walled as designed (WP3b-1). Needs podman-hpc and the pinned the_lab.api clone
 (``scripts/install_the_lab_api.sh``); needs no Claude token (the token is a dummy).
 
-Run with ``uv run pytest -m site tests/site`` after ``source scripts/dev_env.sh``. Findings
+Run with ``scripts/site_proofs.sh test_agent_image.py`` after ``source scripts/dev_env.sh`` (one site file at a time). Findings
 are written up in ``docs/design/agent_image.qmd`` and ``docs/sites/perlmutter.qmd``.
 """
 

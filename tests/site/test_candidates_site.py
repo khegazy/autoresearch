@@ -24,7 +24,9 @@ trial image (``docs/design/trials.qmd``) with NumPy, the pinned install, and the
 
     source scripts/dev_env.sh
     AUTORESEARCH_GPU_ALLOCATION=<gpu-allocation> \\
-      $AUTORESEARCH_SCRATCH/venvs/09b2/bin/python -m pytest -m site tests/site/test_candidates_site.py -s
+      scripts/site_proofs.sh test_candidates_site.py
+
+(the runner's header names the other variables it needs, and the environment it runs the file with).
 """
 
 from __future__ import annotations

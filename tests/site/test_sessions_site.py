@@ -9,10 +9,12 @@ and ``docs/design/sessions.qmd``. Every container, tmux server and folder made h
 """
 
 import os
+import shlex
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -259,6 +261,10 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
     ``sleep`` stands in for Claude and writes no transcript, so the session is started new
     again (``restarts`` stays 0); the resume path with a transcript is tested with the fakes
     (``tests/test_lab_manager.py``).
+
+    Then proof S10, its terminal half: ``autoresearch attach`` in a terminal (``script`` gives it one, as VS Code's terminal
+    does) reaches the resumed postdoc's pane in its container, the owner's typing shows there, and after a detach the
+    session runs on with no client. Not shown: a real Claude on the other side, and VS Code's markdown preview.
     """
     command, config = ["sleep", "600"], cold.private / "lab.yaml"
     cold.sessions(agent_command=command).create(
@@ -281,6 +287,20 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
     wait_for(lambda: (cold.sockets / "step").read_text() == "13" and lock_status(cold.state)[0] == "alive", "the second cold start", 180)  # fmt: skip
     new = podman("inspect", "--format", "{{.Id}}", name).stdout.strip()
     assert new and new != old and records(cold)["postdoc"]["restarts"] == 0
+    assert podman("ps", "--format", "{{.Names}}").stdout.split().count(name) == 1
+    attach = [sys.executable, "-m", "autoresearch.lab_manager", "attach", str(cold.private), "postdoc"]  # fmt: skip
+    owner = subprocess.Popen(["script", "-qec", shlex.join(attach), "/dev/null"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env={**os.environ, "TERM": "xterm"})  # fmt: skip
+    try:
+        owner.stdin.write(b"owner-was-here")
+        owner.stdin.flush()
+        wait_for(lambda: "owner-was-here" in run_tmux(cold.sockets, "capture-pane", "-p", "-t", f"={name}:").stdout, "the owner's typing in the postdoc's pane")  # fmt: skip
+        assert run_tmux(cold.sockets, "list-clients", "-t", f"={name}").stdout.strip()
+        run_tmux(cold.sockets, "detach-client", "-s", f"={name}")
+        assert owner.wait(30) == 0
+    finally:
+        owner.kill()
+        owner.wait()
+    assert run_tmux(cold.sockets, "list-clients", "-t", f"={name}").stdout == ""
     assert podman("ps", "--format", "{{.Names}}").stdout.split().count(name) == 1
     stop_serve(cold)
     second.wait(30)

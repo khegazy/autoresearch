@@ -20,7 +20,9 @@ allocation in ``AUTORESEARCH_GPU_ALLOCATION`` (never written into the repository
 
     source scripts/dev_env.sh
     AUTORESEARCH_GPU_ALLOCATION=<gpu-allocation> \\
-      $AUTORESEARCH_SCRATCH/venvs/09b2/bin/python -m pytest -m site tests/site/test_baseline_site.py -s
+      scripts/site_proofs.sh test_baseline_site.py
+
+(the runner's header names the other variables it needs, and the environment it runs the file with).
 
 This test was written without being run (the build brief of package L forbade submitting a job), so the first run may need a fix of the evaluator
 contract below (``trial["overrides"]`` is read as a dict, as ``test_candidates_site.py`` reads it).
