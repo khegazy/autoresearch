@@ -114,6 +114,7 @@ from autoresearch.proxy import serve_unix
 from autoresearch.records import (
     EVALUATION_CHANGES,
     KINDS,
+    OPEN_IDEA,
     WIDTH,
     Alert,
     Approach,
@@ -209,7 +210,7 @@ FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments",
     "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message", "/meeting": "/meetings",
-    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
+    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/priority": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
 }  # fmt: skip
 NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/findings": "Findings", "/library": "Library", "/plan": "Plan", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
 # The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
@@ -226,7 +227,7 @@ STANDIN_DECISIONS = frozenset({
     "allowance_restore", "alert_cleared",
 })  # fmt: skip
 STAGES = {
-    "open": ("open", "proposed"),
+    "open": OPEN_IDEA,
     "promoted": ("promoted", "chosen"),
     "parked": ("parked",),
     "dropped": ("dropped",),
@@ -1593,11 +1594,32 @@ class Console:
             *rec(IdeaNote),
             *rec(IdeaCard),
         ]  # the board: one column per stage, notes and cards alike (D-229)
+        order, phase = (
+            view.priorities(),
+            sub.lab.lab.phase,
+        )  # the professor's order (phase 3): each column lists the ideas in it first, the others after, in the board's own order
         columns = {
-            stage: [c for c in cards if c.status in statuses]
+            stage: sorted((c for c in cards if c.status in statuses), key=lambda c: order.index(c.id) if c.id in order else len(order))
             for stage, statuses in STAGES.items()
-        }
-        out.append("<h2>Idea board</h2><table><tr>" + "".join(f"<th>{stage} ({len(held)})</th>" for stage, held in columns.items()) + "</tr><tr>" + "".join("<td><ul>" + "".join(f'<li>{self.link(c.id)}: <span class="agent">{t(c.idea if isinstance(c, IdeaNote) else c.title)}</span> <span class="by">written by {t(c.originator)}, not checked by the lab</span></li>' for c in held) + "</ul></td>" for held in columns.values()) + "</tr></table>")  # fmt: skip
+        }  # fmt: skip
+        ids = [c.id for c in columns["open"]]
+
+        def moves(c: IdeaNote | IdeaCard) -> str:
+            """Return the "move up" and "move down" forms of an open idea (phase 3), each posting the new full order of the open column (``/priority``)."""
+            i = ids.index(c.id) if c.id in ids else None
+            if phase < 3 or i is None:
+                return ""
+            forms = []
+            for name, j in (("move up", i - 1), ("move down", i + 1)):
+                if 0 <= j < len(ids):
+                    new = ids.copy()
+                    new[i], new[j] = new[j], new[i]
+                    forms.append(
+                        form("/priority", {"order": ",".join(new)}, "", (name,))
+                    )
+            return "".join(forms)
+
+        out.append("<h2>Idea board</h2><table><tr>" + "".join(f"<th>{stage} ({len(held)})</th>" for stage, held in columns.items()) + "</tr><tr>" + "".join("<td><ul>" + "".join(f'<li>{self.link(c.id)}: <span class="agent">{t(c.idea if isinstance(c, IdeaNote) else c.title)}</span> <span class="by">written by {t(c.originator)}, not checked by the lab</span>{moves(c)}</li>' for c in held) + "</ul></td>" for held in columns.values()) + "</tr></table>")  # fmt: skip
         out.append(
             f"<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}"
         )
@@ -2297,6 +2319,17 @@ class Console:
             if "\n" in title or len(title) > 120 or len(goal) > 1000:
                 raise Refused(400, "the title is one line of at most 120 characters, the goal at most 1000 characters")  # fmt: skip
             return f"{self.flow.write_direction(who, title, goal)} is the direction now"
+        if (
+            path == "/priority"
+        ):  # phase 3: one decision, whose newest is the order (``LabView.priorities``); advice for the postdoc, never a gate
+            if sub.lab.lab.phase < 3:
+                raise Refused(404, "no such page")
+            order, ideas = need("order").split(","), {r.id for cls in (IdeaNote, IdeaCard) for r in list_records(sub.notebook, cls)}  # fmt: skip
+            if unknown := [i for i in order if i not in ideas]:
+                raise Refused(400, f"{unknown[0]} is not an idea")
+            append_decision(sub.decisions, kind="priority", by=who, target="ideas", value={"order": order})  # fmt: skip
+            emit(sub.events, "priorities.changed", "ideas", "the professor put the open ideas in a new order: see professor_priorities in lab_state", data={"agent": "postdoc"})  # fmt: skip
+            return "the order of the ideas is saved"
         if (
             path == "/idea"
         ):  # the one writer is FlowTools.post_idea_note, which checks the caps and the ids

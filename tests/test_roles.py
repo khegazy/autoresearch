@@ -116,6 +116,7 @@ def test_role_file(role, tools, lab):
             "waiting_for",
             "over_allowance",
             "owes_position",
+            "professor_priorities",  # phase 3: a key of the postdoc's ``lab_state``, which this phase 1 lab does not show (``LabView.priorities``)
             "allowance_left",  # phase 3: an approval type, a held trial's reason, a request status, a key of ``lab_state``'s ``meetings`` and the answer key of ``request_postdoc`` (D-224, D-225, D-226, D-237)
         }
     )  # the keys of ``what_if``'s answer, the statuses a candidate shows, such as `not_judged`, the investigator's seven answer keys, the refusal codes (spec Sec. 5.1), the fields of a run record, such as `pending_capabilities`, and the marks of the decision log, such as `rejected_by_professor`

@@ -533,6 +533,8 @@ VALID_DECISIONS = [
     {"kind": "config_reload", "by": "owner", "target": "lab"},
     {"kind": "budget_allocation", "by": "postdoc", "value": {"problem": "P-001", "node_hours_milli": 5000, "trials": 50}, "target": "student1-g1"},
     {"kind": "pool_extension", "by": "professor", "value": {"node_hours_milli": 0, "trials": 5, "days": 3}, "target": "P-001"},
+    {"kind": "priority", "by": "professor", "value": {"order": ["N-0002", "I-0001", "N-0001"]}, "target": "ideas"},
+    {"kind": "priority", "by": "stand_in", "value": {"order": []}, "target": "ideas"},
 ]  # fmt: skip
 INVALID_DECISIONS = [
     {"kind": "approval", "by": "professor", "value": "maybe", "target": "AR-0001", "request_sha256": SHA},
@@ -565,6 +567,10 @@ INVALID_DECISIONS = [
     {"kind": "digest_read", "by": "professor", "target": "../etc"},
     {"kind": "digest_read", "by": "professor", "target": "D-2026-12-14", "surprise": 1},
     {"kind": "mark", "by": "professor", "value": "approved_by_professor", "record_sha256": "xyz"},
+    {"kind": "priority", "by": "postdoc", "value": {"order": ["N-0001"]}, "target": "ideas"},  # only the professor's side orders ideas
+    {"kind": "priority", "by": "professor", "value": {"order": ["N-0001", "N-0001"]}, "target": "ideas"},  # an idea is listed once
+    {"kind": "priority", "by": "professor", "value": {"order": ["P-001"]}, "target": "ideas"},  # not an idea id
+    {"kind": "priority", "by": "professor", "value": ["N-0001"], "target": "ideas"},  # not {order}
     {"kind": "budget_allocation", "by": "postdoc", "value": "x", "target": "student1-g1"},  # a value that is not a model
     {"kind": "budget_allocation", "by": "postdoc", "target": "student1-g1"},  # no value
     {"kind": "budget_allocation", "by": "postdoc", "value": {"node_hours_milli": 5000, "trials": 50}, "target": "student1-g1"},  # no problem

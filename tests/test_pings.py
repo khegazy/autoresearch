@@ -194,6 +194,7 @@ SPEC_EVENTS = {
     "meeting.opened", "meeting.unsealed", "meeting.critiqued", "meeting.professor_replied", "meeting.closed",  # meetings (phase 3, M1, M2, D-226, D-262): news for the invitees, journal only
     "direction.waiting", "direction.decided",  # a direction change waits for the professor, and is decided (D-224)
     "away.on", "away.off",  # away mode (package AW, Phase 3): journal-only
+    "priorities.changed",  # the professor ordered the open ideas on Home: journal-only news for the postdoc (phase 3)
 }  # fmt: skip
 
 

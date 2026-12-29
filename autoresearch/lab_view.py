@@ -43,6 +43,7 @@ from autoresearch.pings import (
 )
 from autoresearch.proxy import Agent, Json
 from autoresearch.records import (
+    OPEN_IDEA,
     Alert,
     Approach,
     ApprovalRequest,
@@ -51,6 +52,7 @@ from autoresearch.records import (
     Digest,
     Direction,
     Finding,
+    IdeaCard,
     IdeaNote,
     Intent,
     Meeting,
@@ -107,6 +109,7 @@ ADDRESSED = frozenset(
         "agent.folder_limit",
         "agent.stop_gate_exhausted",
         "agent.replaced",
+        "priorities.changed",
         "request.opened",
         "request.replied",
         "budget.allocated",
@@ -635,6 +638,7 @@ class LabView:
                 },
                 "direction": direction and {"direction": direction.id, "title": show(direction.title, "text"), "goal": show(direction.goal, "text")},  # the newest one
                 "ideas": self.ideas(),
+                **({"professor_priorities": self.priorities()} if sub.lab.lab.phase >= 3 else {}),  # the ids of the open ideas in the professor's order (advice, not a gate)
                 **({"key_findings_to_cross_check": [{"finding": f.id, "from": f.originator, "category": f.category, "route": f.route, "claim_released": f.claim_released} for f in self.cross_check()]} if sub.lab.lab.phase >= 2 else {}),  # a held claim is shown to no agent: only its skeptic's audit tells the postdoc what it says
                 "latest_digest": latest,
                 # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
@@ -665,6 +669,15 @@ class LabView:
             for n in list_records(self.sub.notebook, IdeaNote)
             if n.status == "open" and (problems is None or n.belongs_to in problems)
         ]  # fmt: skip
+
+    def priorities(self) -> list[str]:
+        """Return the professor's order of the open ideas (phase 3): the ids of the newest ``priority`` decision (the console's "move up" and "move down" on Home) that still name an open idea note or idea card, most important first.
+
+        Advice for the postdoc and the order of the idea board's columns; nothing is refused because of it. Ids it does not list are not in the answer; the board puts them after the listed ones, in its own order.
+        """
+        order = next((d.value["order"] for d in reversed(read_decisions(self.sub.decisions.path)) if d.kind == "priority"), [])  # fmt: skip
+        open_ = {r.id for cls in (IdeaNote, IdeaCard) for r in list_records(self.sub.notebook, cls) if r.status in OPEN_IDEA}  # fmt: skip
+        return [i for i in order if i in open_]
 
     def students_on(self, problem: str) -> list[str]:
         """Return the students that work on ``problem``: those with an approach on it or a share of it that is not zero (:func:`has_work`), none of them replaced (``intent.notice`` goes to them)."""

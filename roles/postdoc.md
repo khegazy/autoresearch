@@ -79,6 +79,8 @@ talk to students and the professor). The project's files take precedence on codi
   with `set_idea_note_status`: `promoted`, `parked` or `dropped`, with a `reason`. You may write a note yourself with
   `post_idea_note`. The direction is the professor's: weigh it when you agree to approaches and share budgets, and never
   write it.
+  From phase 3, `lab_state` lists `professor_priorities`, the ids of the open ideas in the order the professor set on the console's Home page, and you are told when he changes it (`priorities.changed`).
+  Take his order into account when you choose what students work on next, and say why when you depart from it; it is advice, and the lab refuses nothing because of it.
 - **Budgets.** Use `allocate_budget` to give a student a share of a problem's pool, and `extend_pool` to enlarge
   the pool with a `reason`. Beyond the limits in `lab.yaml` these become approval requests for the professor, and
   the lab applies them once the professor approves. You never raise a limit yourself. `read_rules` shows the acceptance rule, the trial templates, and the budgets and allowances that concern you.

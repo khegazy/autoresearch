@@ -160,7 +160,7 @@ The Phase 1 pages:
   and `Library.add` under it); its forms exist from phase 2 only. `/plan` lists directions, problem statements and memos and the
   decision log (newest 200), each newest first; the stand-in's log lists only `console.STANDIN_DECISIONS` and no approval of a
   hidden request. "Comment" is a link to the message to the postdoc. The dashboard's "Idea board" has one column per stage
-  (`console.STAGES`: idea notes and idea cards together). The search boxes are GET forms and carry no CSRF token (they change
+  (`console.STAGES`: idea notes and idea cards together). From phase 3 each open idea has "move up" and "move down" (both consoles; `/priority`, each posting the whole new order of the open column): one `priority` decision by the professor or the stand-in, `{order: [idea ids]}`, whose newest is the order. Every column lists its ideas in that order, the ones it does not list after them in the board's own order; an id that is no idea is refused. The postdoc's `lab_state` shows the open ones as `professor_priorities` and the journal event `priorities.changed` (journal only, addressed to the postdoc) tells it; the order is advice, and nothing is refused because of it (lead's reading of "reorder priorities", 29 Dec 2026). The search boxes are GET forms and carry no CSRF token (they change
   nothing and a token would show in the address).
 - **Message to the postdoc.** Posted as `lab_manager` with the prefix `[professor]` (`[stand-in]`), in
   the thread named in `state/professor_thread.json` (`{"thread_id": n}`; made on the first message).
