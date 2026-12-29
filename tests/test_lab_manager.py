@@ -847,9 +847,12 @@ def test_no_network_port_is_opened_by_the_cold_start(lab):
     pids = [serve_pid(lab), *[p for p in lab.processes() if "uvicorn" in Path(f"/proc/{p}/cmdline").read_text()]]  # fmt: skip
     inodes = {line.split()[9] for name in ("tcp", "tcp6") for line in Path(f"/proc/net/{name}").read_text().splitlines()[1:] if line.split()[3] == "0A"}  # fmt: skip
     for pid in pids:
-        held = {
-            os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")
-        }
+        held = set()
+        for fd in os.listdir(f"/proc/{pid}/fd"):
+            try:
+                held.add(os.readlink(f"/proc/{pid}/fd/{fd}"))
+            except FileNotFoundError:  # closed between the listing and the read (CI, 28 Dec 2026): a listening socket stays open
+                pass
         assert not {f"socket:[{i}]" for i in inodes} & held
     stop_serve(lab)
 
