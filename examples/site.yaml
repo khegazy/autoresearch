@@ -36,3 +36,6 @@ mail:
   sendmail: /usr/sbin/sendmail
   # Your address.
   owner: <your address>
+  # The domains this site's mail system delivers to: Perlmutter bounces any other address
+  # (seen 28 Dec 2026). Leave out to allow any.
+  accepts: [nersc.gov, lbl.gov]

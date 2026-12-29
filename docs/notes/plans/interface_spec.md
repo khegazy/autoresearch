@@ -379,7 +379,7 @@ the real `the-lab` CLI and a 0600 socket; IPv4 to Anthropic (TCP connect only). 
 | `containers.trial_flags` | list[str] | `["--network=none", "--gpu"]` | D-009; GPU flag verified in S14. Must hold `--network=none` and pass `trial.WEAKENING_FLAG` (D-027) |
 | `containers.scorer_flags` | list[str] | `["--network=none"]` | D-009; also used by the fetch container. Must hold `--network=none` and nothing that weakens the wall (`docs/design/scorer.qmd` Section 2) |
 | `site_hook` | path or null | NERSC guard script path | C-21 |
-| `mail` | {sendmail: absolute path, owner: str} or null | `{sendmail: /usr/sbin/sendmail, owner: <owner email>}` (address in the private file only) | **Proposed** (WP2b, review W4): the only source of email recipients. Email always goes to `mail.owner`, who is also the professor in a real lab; a stand-in lab never emails the professor audience (Section 8). Whether `sendmail` works from a login node is open (Section 12) |
+| `mail` | {sendmail: absolute path, owner: str, accepts: [domains], default [] (any)} or null; an `owner` outside a non-empty `accepts` is refused (D-252) | `{sendmail: /usr/sbin/sendmail, owner: <owner email>}` (address in the private file only) | **Proposed** (WP2b, review W4): the only source of email recipients. Email always goes to `mail.owner`, who is also the professor in a real lab; a stand-in lab never emails the professor audience (Section 8). Whether `sendmail` works from a login node is open (Section 12) |
 
 Running two instances at one site shares the Slurm command budget. Until a second instance
 runs at a site, one instance uses the whole budget; a split rule is **Open**.

@@ -179,6 +179,7 @@ git repository so that every run can name its exact version.
    | `job_python` | A Python 3.12 that uv keeps on scratch, so that compute nodes can run it. After `source scripts/dev_env.sh`, run `uv python install 3.12`, then write the full path that `uv python find --managed-python 3.12` prints. |
    | `containers.podman_scratch` | The full path of `<sa>/podman` (print it with `echo $AUTORESEARCH_SCRATCH/podman`). |
    | `mail.owner` | Your email address. Delete the whole `mail` block if you will not use email pings. |
+   | `mail.accepts` | The domains your site's mail system delivers to. Perlmutter delivers only to `nersc.gov` and `lbl.gov` addresses and bounces the rest, so `mail.owner` must be one of those. Leave it out to allow any. |
 
    Write every path in full: `~` and `$SCRATCH` are not expanded in these files. The QOS limits in the example
    (`debug` takes 30 minutes at most, 2 running and 5 queued jobs) match NERSC's `debug` QOS; compare yours with
@@ -424,7 +425,7 @@ alert. Without a `pings` section nothing is sent, and the console still shows wh
       not, run `chmod 600` on it.
    5. Set `pings.slack: true` in `lab.yaml` and list `slack` in the audiences, for example
       `owner: {normal: [slack], urgent: [slack, email]}`.
-3. The lab refuses to start if a listed channel is not set up, or if `mail.owner` is not a well-formed address.
+3. The lab refuses to start if a listed channel is not set up, or if `mail.owner` is not a well-formed address or is outside `mail.accepts`.
 4. Commit `lab.yaml` again. Pings arrive in batches, by default every 15 minutes (`pings.batch_minutes`).
 
 How it works: [records and pings](../design/records.qmd).
