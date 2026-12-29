@@ -385,7 +385,18 @@ def test_in_flight_counts_a_students_trial_and_a_candidate_under_evaluation_and_
     write_case_set(lab)
     assert lab.view.in_flight() is False
     lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main", problem="P-001", src=lab.cases)  # fmt: skip
-    assert lab.view.in_flight() is False  # a hidden run carries no student
+    assert lab.view.in_flight() is False  # a hidden kind does not count
+    [measured] = lab.sub.add_batch("baseline", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main", problem="P-001")  # fmt: skip
+    assert (
+        lab.view.in_flight() is True
+    )  # the lab's own baseline measurement is work the agents see, with no student on it (D-258)
+    for step in ("approved", "queued", "running"):
+        lab.sub.move([measured], step)
+    assert lab.view.in_flight() is True
+    lab.sub.move([measured], "finished")
+    assert (
+        lab.view.in_flight() is False
+    )  # its job has ended: the lab's own run waiting for the scorer, which a hidden run may hold, moves no ping
     [trial] = submit(lab)
     assert lab.view.in_flight() is True
     lab.sub.cancel_trial(lab.agent, CancelTrial(trial=trial))
