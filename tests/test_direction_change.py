@@ -869,3 +869,20 @@ def test_idea_card_text_is_checked_like_a_directions_by_the_tool_and_by_amend_it
         fields={field: value},
         reason="r",
     )
+
+
+def test_a_refused_idea_card_writes_nothing(tmp_path):
+    """Review finding: the link request is refused with ``too_many_open`` after the unlinked card was written, and a retry made a duplicate."""
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    object.__setattr__(lab.sub.lab.communication, "max_open_requests", 1)
+    assert lab.call(POSTDOC, "write_direction", title="New", goal="Other goal.")[
+        "request"
+    ]  # one open ask
+    refused(
+        lab, POSTDOC, "write_idea_card", "too_many_open", **CARD, direction="DIR-01"
+    )
+    assert list_records(lab.notebook, IdeaCard) == []
+    assert (
+        lab.call(POSTDOC, "write_idea_card", **CARD)["card"] == "I-0001"
+    )  # an unlinked card asks nothing

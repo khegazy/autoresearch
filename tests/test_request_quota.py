@@ -438,7 +438,7 @@ def test_the_batch_interval_of_the_postdoc_is_a_setting_that_may_be_zero_and_nev
     assert (
         Communication(postdoc_batch_minutes=0).postdoc_batch_minutes == 0
     )  # no batching
-    for bad in (-1, float("nan"), float("inf")):
+    for bad in (-1, 1441, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             Communication(postdoc_batch_minutes=bad)
 

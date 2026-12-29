@@ -528,8 +528,8 @@ NEWS_LINE = re.compile(r"\[(\S+)\] (\S+) ")
 # The one news an idle postdoc may wait for (:meth:`Control.wake`, spec Sec. 2.3 ``communication.postdoc_batch_minutes``, Plan L428): a student's request of a
 # reason that blocks no one. A student waits on the others, so they wake the postdoc at once: ``approach_note`` (no trial before it is agreed),
 # ``report_verdict`` (the report waits for its mark), ``more_budget`` (a budget stop), ``alert`` and ``fault`` (shared code or data is suspect);
-# so does any other event (a reply, an approval, a meeting step, a check's result, the professor's message). ``tests/test_control.py`` pins the split.
-BATCHED_NEWS = re.compile(r"\] request\.opened \S+: (?:blocked|problem_change|early_kill|early_success|overlap|refinement) request from ")  # fmt: skip
+# so does any other event (a reply, an approval, a meeting step, a check's result, the professor's message). It is matched at the start of a line, as ``LabView.items`` writes it: text an agent wrote after the summary cannot pass for it. ``tests/test_sessions2.py`` pins the split.
+BATCHED_NEWS = re.compile(r"\[\S+\] request\.opened \S+: (?:blocked|problem_change|early_kill|early_success|overlap|refinement) request from ")  # fmt: skip
 
 
 def epoch(at: str) -> float:
@@ -1586,7 +1586,7 @@ class Control:
                 news = agent in self.sessions.idle_since and (self.sessions.catch_up_events(agent, record.last_event_seq) or ([] if agent in self.sessions.tools_listed else ["its lab tools did not start"]))  # fmt: skip
             if not news:
                 continue
-            if role_of(agent) == "postdoc" and now - at < self.batch_seconds() and all(BATCHED_NEWS.search(line) for line in news):  # fmt: skip
+            if role_of(agent) == "postdoc" and now - at < self.batch_seconds() and all(BATCHED_NEWS.match(line) for line in news):  # fmt: skip
                 continue  # only ordinary requests, and the postdoc read news less than a batch ago: they wait for the next batch (Plan L428)
             # The bound starts again on the agent's own progress, or on news newer than the last nudge that is not its own Stop gate
             # release: the postdoc's answer in its request is the postdoc's progress, so only the news can free a student held at the
