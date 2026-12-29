@@ -496,9 +496,10 @@ class Meetings:
         Raises
         ------
         Refusal
-            ``not_found`` for an unknown meeting; ``invalid`` if the meeting is not taking positions, the caller is not expected or has given one, or the text
+            ``not_found`` for an unknown meeting; ``invalid`` if the caller was replaced (:meth:`~autoresearch.submission.Submission.refuse_if_replaced`), the meeting is not taking positions, the caller is not expected or has given one, or the text
             cannot be posted to the thread (too long for ``communication.message_max_chars``, or a mention the message rules refuse).
         """
+        self.sub.refuse_if_replaced(agent)
         meeting = self.sub.find(Meeting, a.meeting)[0]
         if meeting.status != "positions":
             raise Refusal(

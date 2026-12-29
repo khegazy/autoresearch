@@ -617,6 +617,23 @@ def test_one_findings_failed_settling_does_not_stop_the_others_and_is_logged(
     assert read_sealed(lab.sub.state_dir, first).unsealed_at is not None
 
 
+def test_a_replaced_student_may_not_respond_to_a_key_finding_even_after_the_file_was_opened(
+    tmp_path,
+):
+    """D-263, first low finding: its answer in the wind-down turn would be recorded after the tally said it did not answer."""
+    lab = lab2(tmp_path)
+    lab.sessions.load = lambda: ({a: None for a in ("postdoc", "student1-g1", "student2-g1", "student3-g1")}, {})  # fmt: skip
+    fid = pushed(lab)
+    lab.agent_states[READER.lab_id] = "replaced"
+    for _ in range(
+        2
+    ):  # sealed, then unsealed at the next step (the replaced student is not waited for)
+        reason = refused(lab, READER, "respond_key_finding", "invalid", finding=fid, response="use", reason="late")  # fmt: skip
+        assert "successor answers nothing" in reason and "handoff" in reason
+        lab.flow.step()
+    assert read_sealed(lab.sub.state_dir, fid).entries == {} and find_record(lab.notebook, Finding, fid)[0].responses == {}  # fmt: skip
+
+
 def test_the_last_expected_response_unseals_the_file_at_once_and_each_student_responds_once(
     tmp_path,
 ):

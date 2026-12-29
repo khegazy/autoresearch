@@ -2395,9 +2395,10 @@ class FlowTools:
         Raises
         ------
         Refusal
-            ``not_found`` for no such finding, ``invalid`` if it is not a pushed key finding that expects your response or you answered it already.
+            ``not_found`` for no such finding, ``invalid`` if it is not a pushed key finding that expects your response, you answered it already, or you were replaced (:meth:`~autoresearch.submission.Submission.refuse_if_replaced`).
         """
         sub, me = self.sub, agent.lab_id
+        sub.refuse_if_replaced(agent)
         f, _ = sub.find(Finding, a.finding)
         sealed = (
             read_sealed(sub.state_dir, f.id)

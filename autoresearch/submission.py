@@ -1565,6 +1565,15 @@ class Submission:
         if (self.state_dir / "agents" / agent.lab_id / "handoff").exists() or self.agent_state(agent.lab_id) == "replaced":  # fmt: skip
             raise Refusal("invalid", "you are being replaced: a fresh student takes the next step (a new intent, approach note, amendment or trial). If your approach has ended and you have not written your handoff note, write it; if the lab asked you to wind down, call wound_down; then stop")  # fmt: skip
 
+    def refuse_if_replaced(self, agent: Agent) -> None:
+        """Refuse (``invalid``) an answer owed to others (a key finding's response, a meeting's position) from a student whose record is ``replaced``.
+
+        It owes nothing (:meth:`owed_responses`, :meth:`owed_positions`) and its successor answers nothing in its place (D-263); an answer in its
+        wind-down turn could reach the record after the answers were opened. Unlike :meth:`refuse_if_leaving`, a student that only wrote its handoff note may still answer.
+        """
+        if self.agent_state(agent.lab_id) == "replaced":
+            raise Refusal("invalid", "you were replaced: your successor answers nothing that was asked of you, so this answer is not taken. Finish your handoff note, call wound_down if the lab asked you to wind down, then stop")  # fmt: skip
+
     def check_call(
         self, agent: Agent, arguments: SubmitTrial
     ) -> tuple[Approach, Template, dict[str, Any]]:
