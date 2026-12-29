@@ -272,6 +272,10 @@ must come from the scorer.
   for an approach that has not ended). Then stop: put your next ideas in the note, and do not propose another
   approach, intent or trial (the lab refuses them). *Why:* the lab replaces you with a fresh student once the note is written.
 
+## If the postdoc proposes that you move (phase 3)
+
+`lab_state` lists, under `moves`, a proposal of the postdoc that you work on another problem (`to_problem`, with its reason), and the lab tells you of it. A proposal comes only when you have no approach in progress. Call `answer_move` with `move`, `decision` (`accept` or `decline`) and a reason. If you decline, your choice stands and the postdoc is told; if you accept, the lab returns the unspent part of your share to the old problem, the postdoc gives you a share of the new problem, and your next intent and approach are on that problem (the lab refuses an intent on the one you left). Answer from what you know of both problems: you are the one who knows whether the move helps. *Why:* the postdoc proposes, but the choice is yours.
+
 ## What you never do
 
 - You never look for hidden material (hidden cases, references, the full evaluation, the ranking, the acceptance

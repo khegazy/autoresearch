@@ -59,7 +59,7 @@ from autoresearch.trial import utc_now, write_durable
 WIDTH = {
     "I": 4, "N": 4, "IN": 4, "P": 3, "A": 3, "CP": 4, "F": 4, "RP": 3, "AU": 3, "RV": 3,
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
-    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4, "WI": 4, "HW": 6,
+    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4, "WI": 4, "HW": 6, "MV": 4,
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
 # id names its audit target (``AUDIT_TARGET_RE``, the audit's ``target``, Sec. 3.4): a report, a finding or,
@@ -822,6 +822,20 @@ class Direction(Record):
     lab_api_idea_id: str | None = own("L", None)
 
 
+class Move(Record):
+    """The postdoc's proposal that a student move to another problem (phase 3, spec Sec. 5.2 ``propose_move``; R5-29, D-048).
+
+    ``status`` follows the student's answer (``FlowTools.answer_move``); ``left`` is set on an accept: the problems the student leaves.
+    """
+
+    KIND, PREFIX, PATH = "move", "MV", "moves/{id}.md"
+    student: Agent = own("A")
+    to_problem: ident("P") = own("A")
+    reason: Prose = own("A", min_length=1, max_length=600)
+    status: Literal["open", "accepted", "declined"] = own("L", "open")
+    left: list[ident("P")] = own("L", [])
+
+
 KINDS: dict[str, type[Record]] = {c.KIND: c for c in Record.__subclasses__()}
 
 
@@ -1351,6 +1365,9 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
     "refinement_skip": {"postdoc"},
+    "problem_move": {
+        "lab_manager"
+    },  # the lab writes the student's answer (``FlowTools.answer_move``); a student is no ``by``
     "refinement_reversal": HUMAN,
     "approach_stop": HUMAN,
     "alert_hold": HUMAN,
@@ -1378,7 +1395,7 @@ class Decision(Strict):
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
         "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
-        "refinement_skip", "approach_stop",
+        "refinement_skip", "approach_stop", "problem_move",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
@@ -1438,6 +1455,12 @@ class Decision(Strict):
                 problems.append(
                     "reference_change value is {commit, source: C-id or PR-<n>} only"
                 )
+        elif self.kind == "problem_move" and (
+            self.value not in ("accept", "decline") or not self.reason
+        ):
+            problems.append(
+                "problem_move value is accept or decline, and it needs a reason"
+            )
         elif self.kind in ("alert_cleared", "refinement_skip") and not self.reason:
             problems.append(f"{self.kind} needs a reason")
         elif (

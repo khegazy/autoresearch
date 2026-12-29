@@ -75,6 +75,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "alert.cleared": ("professor", False, "research"),
     "direction.waiting": ("journal", False, "research"),  # a direction_change request on an item was filed (``FlowTools.ask_approval``): news for the students of the approaches it touches (``data.agent``; ``lab_view.ADDRESSED``), whose trials gate 10 holds until it is decided (D-224)
     "direction.decided": ("journal", False, "research"),  # that request was closed, applied or not (``FlowTools.apply_approved``): news for the same students, whose held trials go on (D-224)
+    "move.proposed": ("journal", False, "research"),  # the postdoc proposes that a student move to another problem (``FlowTools.propose_move``, phase 3): news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it; the postdoc's reason rides in ``data.text``
+    "move.answered": ("journal", False, "research"),  # the student answered (``FlowTools.answer_move``): news for the postdoc (``data.agent``), which allocates on the new problem after an accept; the student's reason rides in ``data.text``
     "lab.paused": ("owner", True, "usage"),
     "agent.paused": ("owner", True, "security"),
     "agent.policy_refusals": ("owner", False, "security"),
@@ -211,6 +213,8 @@ AGENT_TEXT = {
     "finding.retracted": "The reason",
     "finding.asked": "The question",
     "finding.answered": "The answer",
+    "move.proposed": "The postdoc's reason",
+    "move.answered": "The student's reason",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
 
 

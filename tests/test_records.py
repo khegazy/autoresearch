@@ -73,6 +73,7 @@ SAMPLES = {
     "alert": ("AL-0001", {"scope": {"paths": ["src/*.py"]}, "reason": "r", "main_commit": COMMIT}, {}),
     "question": ("Q-0001", {"text": "why?"}, {}),
     "direction": ("DIR-01", {"title": "t", "goal": "g"}, {}),
+    "move": ("MV-0001", {"student": "student1-g1", "to_problem": "P-002", "reason": "r"}, {}),
 }  # fmt: skip
 
 
@@ -107,7 +108,7 @@ def git(root: Path, *args: str) -> str:
 
 
 def test_samples_cover_every_kind():
-    assert set(SAMPLES) == set(records.KINDS) and len(records.KINDS) == 19
+    assert set(SAMPLES) == set(records.KINDS) and len(records.KINDS) == 20
 
 
 @pytest.mark.parametrize("kind", sorted(SAMPLES))
@@ -235,6 +236,7 @@ def test_every_kind_round_trips_through_its_file_and_is_committed(nb, kind):
         ("meeting", "meetings/2026-12-14_M-0001_first-meeting.md"), ("request", "requests/R-0001.md"),
         ("question", "questions/Q-0001.md"), ("digest", "digests/D-2026-12-14.md"),
         ("handoff", "problems/P-001/handoff.md"), ("alert", "alerts/AL-0001.md"), ("direction", "directions/DIR-01.md"),
+        ("move", "moves/MV-0001.md"),
     ],
 )  # fmt: skip
 def test_notebook_paths_are_those_of_section_3_2(kind, expected):

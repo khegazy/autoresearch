@@ -98,6 +98,7 @@ from autoresearch.records import (
     Finding,
     IdeaCard,
     Meeting,
+    Move,
     PoolExtension,
     Problem,
     Record,
@@ -1553,6 +1554,19 @@ class Submission:
         except FileNotFoundError:
             raise Refusal("not_found", f"no {kind.KIND} {ident_}") from None
 
+    def left_problems(self, student: str) -> set[str]:
+        """Return the problems ``student`` left by an accepted move (``FlowTools.answer_move``) and has not come back to.
+
+        The moves are read in id order, which is their order in time, so a student that moved away and later back has left nothing. This is the one
+        rule of "left": a trial (:meth:`check_call`), a new intent, an approach note, a request and a raised share on such a problem are refused, and the lab
+        lowers the share there to what the student spent (``FlowTools.lower_replaced_shares``).
+        """
+        gone: set[str] = set()
+        for move in list_records(self.notebook, Move):
+            if move.student == student and move.status == "accepted":
+                gone = (gone | set(move.left)) - {move.to_problem}
+        return gone
+
     def refuse_if_leaving(self, agent: Agent) -> None:
         """Refuse (``invalid``) a new intent, approach note, amendment or trial from a student that is leaving; its successor takes the next step.
 
@@ -1600,6 +1614,13 @@ class Submission:
             raise Refusal(
                 "approach_not_agreed",
                 f"{approach.id} is {approach.status}; the postdoc has to agree to it first",
+            )
+        if (
+            approach.problem in self.left_problems(agent.lab_id)
+        ):  # the student moved to another problem (``answer_move``): its old share is only waiting to be settled
+            raise Refusal(
+                "invalid",
+                f"you moved away from {approach.problem}: no trial of {approach.id} is run",
             )
         if self.lab.lab.phase >= 2 and (
             owed := self.owed_responses(agent.lab_id)
