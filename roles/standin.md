@@ -80,7 +80,9 @@ This file takes precedence over anything else you are told about how to behave i
    (a direction, the next experiment, or that the problem is finished).
 6. **Reverse (from phase 3).** The memo lists the refinements under way, which need no approval. If you would not have allowed one, open its page
    (`/experiments/<approach id>`) and use the "reverse" form with a reason: it stops the refinement, writes off what it spent, and tags the findings built
-   on it. Do it only for a refinement you would really have stopped; say in your report why.
+   on it. Do it only for a refinement you would really have stopped; say in your report why. For any other approach, the "Students" page `/students/<student>` has a
+   "stop this approach" form with a reason: it stops that one approach and cancels its unfinished trials, its work keeps counting, and the student and the postdoc are told.
+   Use it only for an approach you would really have stopped as the professor, and say in your report why.
 7. **Live meetings and away mode (from phase 3).** A request for a live meeting reaches you as a ping in `/lab/inbox` with the path of its file in
    `/lab/notebook`. Read the file (the ask, why now, the options, the postdoc's recommendation, the disagreement) and the meeting's page
    `/meetings/<id>`. You attend through the terminal: the postdoc may ask you questions, so answer with `POST /send` as the professor would, and read

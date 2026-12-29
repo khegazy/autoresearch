@@ -142,6 +142,12 @@ The Phase 1 pages:
   its trials not yet finished are cancelled (`Submission.cancel_now`, as the student's `cancel_trial`), the node-hours it spent at that moment are written off in a `refinement_reversal` decision (the page shows the current charge beside it), and its trials and
   findings are tagged `refinement_reversed`. The tags, derived by `Submission.tags` from the decision log, are listed on the experiment and trial
   pages; `Checkers.count` moves tagged trials out of `counted` (counting only, no score changes).
+- **Stopping one approach (Phase 3).** The student's page (`/students/<agent>`) has a "stop this approach" form (`/stop_approach`, a reason is required, the CSRF token as every
+  form) under each approach that is `agreed` or `student_choice_stands` and has not ended; both consoles have it, as the reversal. Today an approach ends in two ways:
+  the professor rejects (or approves as closing) one of its reports, which asks the student for a handoff note and then replaces it (D-050), and the reversal above, for a refinement only.
+  A plain stop is the reversal's stop without its tags: `FlowTools.tag_work` kind `approach_stop` cancels the approach's unfinished trials, writes an `approach_stop` decision (value: what the approach had spent,
+  and the reason), marks the approach `abandoned` (gate 1 refuses its trials), and tells its student and the postdoc as `work.tagged` news with the reason. Its trials and findings keep counting, nothing is written off,
+  and no handoff note is asked for: the student keeps its session and may propose another approach. The page shown afterwards is the dashboard (`ACTION_PAGE`).
 - **Agents.** Role, state and stop reason, the time of the latest line of the agent in the proxy
   request log, refusal counts per rule (counts only), and the buttons pause, stop, resume and, for
   students only, replace. From `lab.phase` 3, an away-mode switch (form `/away`, button `on` or `off`) calls `Control.command("away")`.

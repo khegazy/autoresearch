@@ -1352,10 +1352,12 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "reference_change": {"lab_manager"},
     "refinement_skip": {"postdoc"},
     "refinement_reversal": HUMAN,
+    "approach_stop": HUMAN,
     "alert_hold": HUMAN,
 }
-_TAG_VALUES = {  # the keys of the value of the two decisions that set blocking tags: the node-hours (milli) and the number of trials written off, or the trials tagged
+_TAG_VALUES = {  # the keys of the value of the professor's stop and tag decisions: the node-hours (milli) and the number of trials an approach had spent when it stopped (a reversal writes that off; a plain stop only records it), or the trials tagged
     "refinement_reversal": {"node_hours_milli", "trials"},
+    "approach_stop": {"node_hours_milli", "trials"},
     "alert_hold": {"trials"},
 }
 
@@ -1376,7 +1378,7 @@ class Decision(Strict):
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
         "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
-        "refinement_skip",
+        "refinement_skip", "approach_stop",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[

@@ -30,7 +30,7 @@ test lab the stand-in does these jobs (`roles/standin.md`, "What you do"):
    result.
 3. **Decide.** It works through the "Needs you" page: approvals, questions, marks on reports, and
    digests marked as read.
-4. **Supervise.** It watches the agents and the leaderboard, and may pause or stop an agent.
+4. **Supervise.** It watches the agents and the leaderboard, and may pause or stop an agent and, from phase 3, stop one approach.
 5. **Report.** After each phase's acceptance test it writes an experience report in
    `/home/agent/experience_reports/`.
 

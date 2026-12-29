@@ -3081,7 +3081,7 @@ class FlowTools:
     def tag_work(
         self, who: str, kind: str, target: str, reason: str | None = None
     ) -> dict[str, Any]:
-        """Tag work and tell the students it touches, for the console's three forms (phase 3; spec Sec. 3.2, Sec. 4; Plan L294, L531).
+        """Tag work and tell the students it touches, for the console's four forms (phase 3; spec Sec. 3.2, Sec. 4; Plan L294, L531).
 
         The tags themselves are derived from the decision log (:meth:`~autoresearch.submission.Submission.tags`), and :meth:`~autoresearch.checkers.Checkers.count`
         takes tagged trials out of ``counted``. ``kind`` is:
@@ -3090,6 +3090,10 @@ class FlowTools:
           so the write-off is that charge at the reversal, and nothing is refunded; a later accounting may move the approach's current charge), the approach ``abandoned`` (it stops, and gate 1 refuses its trials), its trials that
           are not yet finished cancelled (before the charge is read: a cancelled trial gives its reservation back), and the news to its student and to every student whose ``use``, ``test`` or ``stop`` response rests on a finding
           of its trials (the findings are kept; they are tagged because their evidence is).
+        - ``approach_stop`` (``target`` any approach that is ``agreed`` or ``student_choice_stands`` and has not ended): the same stop as a reversal (the decision with what the
+          approach had spent, the approach ``abandoned`` so gate 1 refuses its trials, its unfinished trials cancelled), but nothing is written off or tagged: its trials and findings keep
+          counting. The news, with the professor's reason, goes to its student and to the postdoc. Its student keeps its session and may propose another approach; no handoff note is
+          asked for, because that follows a report the professor rejected (D-050).
         - ``alert_hold`` (``target`` an open alert): the decision, value the finished ``agent`` trials whose commit holds the suspect version
           (:meth:`~autoresearch.submission.Submission.alert_holds`, the test of gate 10), and the news to their students. Refused if there are none.
           A trial still running then is held when it finishes (:meth:`~autoresearch.submission.Submission.tags` applies the test again).
@@ -3100,7 +3104,7 @@ class FlowTools:
         Returns
         -------
         dict
-            ``{"tagged": [ids]}`` (trials, or approaches for ``rejection``).
+            ``{"tagged": [ids]}`` (trials, or approaches for ``rejection``; empty for ``approach_stop``).
 
         Raises
         ------
@@ -3110,13 +3114,13 @@ class FlowTools:
         sub = self.sub
         if sub.lab.lab.phase < 3:
             raise Refusal("not_offered", "tags set by the professor belong to phase 3")
-        if kind == "refinement_reversal":
+        if kind in ("refinement_reversal", "approach_stop"):
             approach, _ = sub.find(Approach, target)
             marks = read_decisions(sub.decisions.path)
-            if approach.refines is None or approach.status not in ("agreed", "student_choice_stands") or any(r.approach == target and (m := current_mark(marks, r.id)) and approach_ended(r, m) for r in list_records(sub.notebook, Report)):  # fmt: skip
-                raise Refusal(
-                    "invalid", f"{target} is not a refinement that is still running"
-                )
+            if (kind == "refinement_reversal" and approach.refines is None) or approach.status not in ("agreed", "student_choice_stands") or any(r.approach == target and (m := current_mark(marks, r.id)) and approach_ended(r, m) for r in list_records(sub.notebook, Report)):  # fmt: skip
+                raise Refusal("invalid", f"{target} is not {'a refinement' if kind == 'refinement_reversal' else 'an approach'} that is still running")  # fmt: skip
+            if kind == "approach_stop" and not reason:
+                raise Refusal("invalid", "stopping an approach needs a reason")
             for t in [t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent" and sub.state(t) in CANCELLABLE]:  # fmt: skip
                 try:
                     sub.cancel_now(
@@ -3127,14 +3131,16 @@ class FlowTools:
             milli, trials = sub.spent(kinds={"agent"}, approach=target)
             append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
             self.rewrite(approach.model_copy(update={"status": "abandoned"}))
-            tagged = sorted(
-                t
-                for t, r in sub.runs.items()
-                if r.approach == target and r.kind == "agent"
-            )
-            evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
-            students = {approach.student, *(k for f in evidence for k, v in f.responses.items() if v.response in RELIED)}  # fmt: skip
-            summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours spent at the reversal are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
+            if (
+                kind == "approach_stop"
+            ):  # nothing is tagged: the approach stopped, its work stands
+                tagged, students = [], {approach.student, "postdoc"}
+                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours: {reason}"  # fmt: skip
+            else:
+                tagged = sorted(t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent")  # fmt: skip
+                evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
+                students = {approach.student, *(k for f in evidence for k, v in f.responses.items() if v.response in RELIED)}  # fmt: skip
+                summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours spent at the reversal are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
         elif kind == "alert_hold":
             alert, _ = sub.find(Alert, target)
             if alert.id in sub.cleared_alerts(

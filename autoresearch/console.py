@@ -207,7 +207,7 @@ DETAIL = {
 }  # fmt: skip
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}", "q": r"[ -~]{0,100}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
-    "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments",
+    "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments", "/stop_approach": "/",
     "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message", "/meeting": "/meetings",
     "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
 }  # fmt: skip
@@ -222,7 +222,7 @@ STANDIN_EVENTS = frozenset({
 # stays off the page until someone decides. Left out: ``acceptance`` (a verdict and a score), ``alert_hold`` and ``review_voided`` (they name
 # runs), ``config_reload``, ``capability_rejected``, ``takeover``, ``reference_change``, ``digest_read`` and ``originator_disowned``.
 STANDIN_DECISIONS = frozenset({
-    "approval", "mark", "direction_decision", "method_disagreement", "refinement_reversal", "budget_allocation", "pool_extension",
+    "approval", "mark", "direction_decision", "method_disagreement", "refinement_reversal", "approach_stop", "budget_allocation", "pool_extension",
     "allowance_restore", "alert_cleared",
 })  # fmt: skip
 STAGES = {
@@ -930,7 +930,7 @@ class Console:
             if ident and ident.startswith("A-") and sub.lab.lab.phase >= 3 and (a := sub.find(Approach, ident)[0]).refines and a.status in ("agreed", "student_choice_stands"):  # fmt: skip
                 out.append("<h2>Reverse this refinement</h2><p>The refinement stops, its trials not yet finished are cancelled, the node-hours it spent are written off, and its trials and findings stop counting. The reason is kept in the decision log.</p>" + form("/reverse", {"approach": ident}, reason, ("reverse",)))  # fmt: skip
         elif page == "/students":
-            out.append(self.student_page(ident, rec))
+            out.append(self.student_page(ident, rec, form, reason))
         elif page == "/trials":
             out.append(self.trial_page(ident, reads))
         elif page == "/meetings":
@@ -1597,8 +1597,18 @@ class Console:
         )
         return "".join(out)
 
-    def student_page(self, student: str, rec: Callable[[type], list]) -> str:
-        """Return ``/students/<agent>``: session, budgets, approach notes (the current first, past ones folded), each with its summary, then requests and marks (plan Sec. 3.2)."""
+    def student_page(
+        self,
+        student: str,
+        rec: Callable[[type], list],
+        form: Callable[..., str],
+        reason: str,
+    ) -> str:
+        """Return ``/students/<agent>``: session, budgets, approach notes (the current first, past ones folded), each with its summary, then requests and marks (plan Sec. 3.2).
+
+        From phase 3 each approach that is agreed and has not ended has a "stop this approach" form (``/stop_approach``, a reason is required): the one writer is
+        :meth:`autoresearch.flow_tools.FlowTools.tag_work` (kind ``approach_stop``), as for the reversal of a refinement.
+        """
         t, v = self.t, self.flow.view.student_view(student)
         session = self.students(rec)[student]
         state = (
@@ -1632,6 +1642,8 @@ class Console:
             block = (f"<h3>{self.link(a.id)} on {self.link(a.problem)}: {t(e['flow_status'])}</h3><p>Task now: {t(e['task'])}</p>"
                      f'<div class="agent"><p class="by">approach note, written by {t(a.student)}, not checked by the lab</p><p>Claim: {t(a.claim)}</p><p>First decisive test: {t(a.first_decisive_test)}</p><p>Kill criterion: {t(a.kill_criterion)}</p>{t(body, True)}<ul>{note}</ul></div>'
                      f"<h4>Summary</h4>{self.summary(a, e['summary_due'], rec)}")  # fmt: skip
+            if self.sub.lab.lab.phase >= 3 and a.status in ("agreed", "student_choice_stands") and not e["flow_status"].startswith("ended"):  # fmt: skip
+                block += "<h4>Stop this approach</h4><p>The approach stops and its trials not yet finished are cancelled; its trials and findings still count. The student and the postdoc are told your reason, which is kept in the decision log.</p>" + form("/stop_approach", {"approach": a.id}, reason, ("stop this approach",))  # fmt: skip
             out.append(f"<article>{block}</article>" if i == 0 else f"<details><summary>{t(a.id)}: {t(e['flow_status'])}</summary>{block}</details>")  # fmt: skip
         out.append("<h2>Waiting</h2><ul>" + "".join(f"<li>request {self.link(r['request'])} ({t(r['reason'])}, {t(r['status'])})</li>" for r in v["requests"]))  # fmt: skip
         out.append("".join(f"<li>approval {t(r)}</li>" for r in v["approvals_waiting"]) + "</ul><h2>Reports</h2><ul>" + "".join(f"<li>{t(r)}: {t(m or 'no mark yet')}</li>" for r, m in v["report_marks"].items()) + "</ul>")  # fmt: skip
@@ -2262,17 +2274,14 @@ class Console:
         if path in (
             "/reverse",
             "/hold",
+            "/stop_approach",
         ):  # the one writer is FlowTools.tag_work; the buttons exist from phase 3 only
-            kind, target = (
-                ("refinement_reversal", "approach")
-                if path == "/reverse"
-                else ("alert_hold", "alert")
-            )
+            kind, target = {"/reverse": ("refinement_reversal", "approach"), "/hold": ("alert_hold", "alert"), "/stop_approach": ("approach_stop", "approach")}[path]  # fmt: skip
             made = self.flow.tag_work(who, kind, need(target), need("reason"))
             return (
                 f"{need(target)}: {len(made['tagged'])} trials tagged"
                 if kind == "alert_hold"
-                else f"{need(target)} reversed"
+                else f"{need(target)} {'reversed' if kind == 'refinement_reversal' else 'stopped'}"
             )
         if path == "/raise":
 
