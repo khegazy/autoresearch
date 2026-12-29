@@ -626,6 +626,7 @@ A meeting is a planning discussion in which nobody sees another's view before gi
    a limit the lab writes "not finished" and the meeting goes on.
 4. **Synthesis.** The postdoc's `write_synthesis` writes each decision and action item to the thread's board (an entry over 1000 characters is split into numbered
    parts), then closes the meeting or opens the next round, up to `rounds.meeting_max`; a request for a round past that is refused with `round_cap`.
+   The postdoc cannot stop while a meeting waits for its synthesis (the Stop gate, with its usual bound of blocks in a row; D-261).
 
 The thread is an ordinary private `discussion` thread opened by `lab_manager`; the record's `thread_id` is the only link, and agents cannot write in it.
 
