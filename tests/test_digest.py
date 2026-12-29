@@ -699,3 +699,31 @@ def test_a_voided_review_is_not_listed_as_a_catch():
     )
     s = replace(s, records=[*s.records, voided])
     assert "RV-001" not in build_digest(s)[0].facts["checks"]["reviews"]
+
+
+def test_a_poll_of_a_pending_review_counts_once_an_hour_and_every_other_refusal_counts_each_time():
+    """D-260, low finding: a student that polls a review that has not come showed a count that looked like an attack."""
+    from autoresearch.digest import refusal_counts
+
+    def line(at, rule, agent="student1-g1"):
+        return {"at": at, "agent": agent, "refused_rule": rule}
+
+    log = [
+        line(f"2026-12-29T10:{m:02d}:00Z", "review_pending") for m in range(0, 50, 5)
+    ]  # ten polls in one hour
+    log += [
+        line("2026-12-29T11:05:00Z", "review_pending"),
+        line("2026-12-29T11:06:00Z", "review_pending"),
+    ]  # the next hour
+    log += [
+        line("2026-12-29T10:01:00Z", "review_pending", "student2-g1"),
+        line("2026-12-29T10:02:00Z", "audit_pending"),
+    ]  # another agent, another rule
+    log += [line("2026-12-29T10:01:00Z", "invalid")] * 3 + [
+        line("2026-12-29T10:01:00Z", None),
+        line("2026-12-30T00:00:00Z", "invalid"),
+    ]  # raw; no rule; outside
+    assert refusal_counts(log, "2026-12-29T00:00:00Z", "2026-12-30T00:00:00Z") == {
+        ("student1-g1", "review_pending"): 2, ("student2-g1", "review_pending"): 1,
+        ("student1-g1", "audit_pending"): 1, ("student1-g1", "invalid"): 3,
+    }  # fmt: skip

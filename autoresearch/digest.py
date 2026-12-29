@@ -35,7 +35,7 @@ import contextlib
 import datetime as dt
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -43,7 +43,7 @@ from zoneinfo import ZoneInfo
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import run_locked
-from autoresearch.pings import Event, emit, event_class
+from autoresearch.pings import WAIT_RULES, Event, emit, event_class
 from autoresearch.records import (
     KINDS,
     Alert,
@@ -438,6 +438,21 @@ def _text(digest: Digest) -> str:
     return "\n".join(lines) + "\n"
 
 
+def refusal_counts(
+    lines: Iterable[dict[str, Any]], since: str, until: str
+) -> Counter[tuple[str, str]]:
+    """Count the refused lab tool calls of the request log in ``[since, until)`` by ``(agent, rule)``.
+
+    A "not yet" rule (:data:`~autoresearch.pings.WAIT_RULES`) counts once per agent and clock hour: an agent that polls a review that has not
+    come is waiting, and its hundreds of identical calls must not look like an attack (D-198, D-260; the alert counts them once per window).
+    Every other refusal counts each time. The log holds no detail text, so a wrong argument (``invalid``) cannot be told from its repeat.
+    """
+    logged = [
+        line for line in lines if line["refused_rule"] and since <= line["at"] < until
+    ]
+    return Counter((agent, rule) for agent, rule, _ in {(line["agent"], line["refused_rule"], line["at"][:13] if line["refused_rule"] in WAIT_RULES else i) for i, line in enumerate(logged)})  # fmt: skip
+
+
 def write_digest(
     sub: Submission, candidates: Callable[[], list[Candidate]], until: dt.datetime
 ) -> str:
@@ -454,10 +469,8 @@ def write_digest(
     for problem in list_records(sub.notebook, Problem):
         used = sub.spent(kinds=POOLED, problem=problem.id, agent_view=True)[0]
         pools[problem.id] = {"used": used / 1000, "left": max(sub.pool(problem).node_hours - used, 0) / 1000}  # fmt: skip
-    refusals = Counter(
-        (line["agent"], line["refused_rule"])
-        for line in read_jsonl(sub.state_dir / "proxy" / "requests.jsonl")
-        if line["refused_rule"] and since <= line["at"] < stamp
+    refusals = refusal_counts(
+        read_jsonl(sub.state_dir / "proxy" / "requests.jsonl"), since, stamp
     )
     hidden = sub.hidden_requests()  # the digest is read by agents: nothing of a hidden request (its events, decisions, listing)
     digest, body = build_digest(DigestState(
