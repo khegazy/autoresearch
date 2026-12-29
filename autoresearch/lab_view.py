@@ -60,6 +60,7 @@ from autoresearch.records import (
     Request,
     approach_ended,
     current_mark,
+    disowned_items,
     list_records,
     read_decisions,
     reports_awaiting_professor,
@@ -646,9 +647,18 @@ class LabView:
         return out
 
     def direction(self) -> Direction | None:
-        """Return the current direction, the newest one by number (``DIR-100`` sorts before ``DIR-99`` as text), or ``None``."""
+        """Return the current direction, the newest one by number (``DIR-100`` sorts before ``DIR-99`` as text) that the professor has not disowned, or ``None``.
+
+        A direction the professor disowned ("not mine", spec Sec. 3.2) is not in force: the one before it is, so a disowned record can neither stay
+        current nor make the professor's direction look replaced (``FlowTools.write_direction_tool`` asks him about the current direction).
+        """
+        disowned = disowned_items(read_decisions(self.sub.decisions.path))
         return max(
-            list_records(self.sub.notebook, Direction),
+            (
+                d
+                for d in list_records(self.sub.notebook, Direction)
+                if d.id not in disowned
+            ),
             key=lambda d: int(d.id.split("-")[1]),
             default=None,
         )

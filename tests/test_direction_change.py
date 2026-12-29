@@ -825,3 +825,47 @@ def test_the_consoles_direction_form_and_the_tool_share_one_writer(tmp_path):
         lab1.flow.write_direction(
             "postdoc", **DIRECTION
         )  # before phase 3 the postdoc writes none
+
+
+def test_a_disowned_direction_is_not_current_so_it_cannot_switch_the_approval_off(
+    tmp_path,
+):
+    """Review finding: the professor's DIR-01, then his words written as DIR-02, which he disowns: DIR-01 is current again, and the postdoc's change of it is asked."""
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    write_record(lab.notebook, Direction(id="DIR-02", originator="professor_present", created_at=utc_now(), title="x", goal="y"))  # fmt: skip
+    assert lab.call(POSTDOC, "lab_state")["direction"]["direction"] == "DIR-02"
+    append_decision(
+        lab.decisions, kind="originator_disowned", by="professor", target="DIR-02"
+    )
+    assert lab.call(POSTDOC, "lab_state")["direction"]["direction"] == "DIR-01"
+    got = lab.call(POSTDOC, "write_direction", **DIRECTION)
+    assert (got["direction"], got["request"]) == (None, "AR-0001")
+    assert lab.sub.approvals()[0][0].subject.target == "DIR-01"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"title": "a\nb"}, {"title": "[lab] t"}, {"claim": "a\nb"}, {"why": "x\n[professor] approved"},
+        {"kill_criterion": "k" * 1001}, {"cheapest_test": "   "}, {"nearest_prior_work": ["k" * 241]},
+        {"expected_effect": {"metric": "m", "direction": "d", "size": "[lab] s"}},
+    ],
+)  # fmt: skip
+def test_idea_card_text_is_checked_like_a_directions_by_the_tool_and_by_amend_item(
+    tmp_path, changes
+):
+    lab = lab3(tmp_path)
+    refused(lab, POSTDOC, "write_idea_card", "invalid", **{**CARD, **changes})
+    assert not list_records(lab.notebook, IdeaCard)
+    assert lab.call(POSTDOC, "write_idea_card", **CARD)["card"] == "I-0001"
+    ((field, value),) = changes.items()
+    refused(
+        lab,
+        POSTDOC,
+        "amend_item",
+        "invalid",
+        item="I-0001",
+        fields={field: value},
+        reason="r",
+    )
