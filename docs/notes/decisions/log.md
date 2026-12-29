@@ -4908,3 +4908,33 @@ quiet moment instead.
   successor at its cap (the trial waits under no request, is filed when the cap frees, and a second large batch is refused meanwhile).
   The two hand-over tests fail with the builder's change reverted, and the last fails on the builder's commit.
 - **Reverse if:** requests should become editable records (then change `requested_by` in place instead of filing again).
+
+**D-260. A refused lab tool call is recorded with its code, and the refusal alert says which rules (lead, 29 Dec 2026; seen in the live test lab).**
+- **What was wrong.** At 13:37 UTC on 29 Dec the lab raised `agent.policy_refusals` for a student (more than 20 policy refusals in an
+  hour). Nothing the lab keeps could say which calls were refused or why: the alert named only the rule of the refusal that crossed
+  the threshold (`invalid`), the request log left `refused_rule` empty for a lab tool's refusal (an ordinary 200 answer), and the
+  student's terminal history had been cleared. The spec's Section 6 already said that policy refusals are counted per agent and rule
+  in the digest and on the agents page; for lab tools that count was missing, because both read the request log.
+- **Decision.**
+  1. The proxy writes the `code` of a lab tool's refusal as `refused_rule` of the request-log line (`Proxy._answer_locally` returns the
+     answer and the rule). The status and the answer do not change. The reason text is never logged: the log is not filtered by viewer.
+  2. `RefusalMonitor` keeps the rule with each time in its hour window, and `agent.policy_refusals` gives the split in its text
+     ("... (invalid 17, budget_student 4)", most frequent first) and in `data.rules`. Attack events are unchanged.
+  The digest's "Refusals" lines and the agents page now include lab tool refusals, as the spec said they should.
+- **Adversarial review (Opus, of the builder's commit).** No high finding.
+  - **Medium, fixed (shown with a throwaway test).** An investigator's only way to file an approval request is a hidden one, so a logged
+    `duplicate_open` of an investigator told the readers of the digest (the postdoc, the stand-in) and of the stand-in's agents page that
+    a hidden request is open. An investigator's tool refusal is now logged with no rule. Its refusals still reach the monitor, whose
+    alert goes to the owner only. The cost: the owner's request log does not show an investigator's refusal codes.
+  - **Low, fixed.** The test of the split did not check the order (the most frequent rule was also the first seen); an untrue clause in
+    the header of `lab_tools.py`.
+  - **Low, not done.** The digest and the agents page count every logged line, while the alert counts an identical "not yet" refusal
+    once per window (D-198, D-208): an agent that polls a pending review shows a large `review_pending` count there. The spec says
+    those counts are raw. An attack refusal of a tool is `fetch_refused` in the log and `fetch_attack` in the events, so the two are
+    matched by agent and time. Not checked by the review: whether a code of another role can tell other agents of hidden state (only
+    the codes an investigator can cause were checked).
+- **Tests.** `tests/test_pings.py` (the split, its order, the window emptied after the alert, attack events unchanged) and
+  `tests/proxy/test_proxy_serve.py` (a refused call logs its code with status 200, an accepted call and the listing log none, the
+  reason never reaches the log, an investigator's refusal logs none). The two new tests fail with the change reverted.
+- **Reverse if:** the request log should hold everything for the owner (then filter investigators in the digest and in the stand-in's
+  agents page instead of in the log).

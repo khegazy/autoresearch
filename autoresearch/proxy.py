@@ -893,6 +893,9 @@ class Proxy:
 
         Returns the answer and the rule for the request log: the ``code`` of a lab tool's refusal
         (an ordinary 200 result whose ``ok`` is false), else ``None``. Only the code, never the reason.
+        An investigator's refusal is logged as ``None``: its code can tell of a hidden request
+        (``duplicate_open`` of a ``hidden_patch_run``), and the log is read for the digest and the
+        agents page, which agents and the stand-in see (D-260).
         """
         if path == "/openapi.json":
             if not self._openapi:
@@ -913,7 +916,7 @@ class Proxy:
         if self._lab_tools is None:
             return JSONResponse({"detail": "lab_tools: not available"}, 404), None
         status, result = await self._lab_tools(agent, method, path, body)
-        refused = result.get("code") if result.get("ok") is False else None
+        refused = result.get("code") if result.get("ok") is False and agent.role != "investigator" else None  # fmt: skip
         return JSONResponse(result, status), refused
 
     async def _forward(

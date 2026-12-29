@@ -306,6 +306,9 @@ class TestLabToolsHook:
         assert (
             "SECRET" not in lab.log_path.read_text()
         )  # the code only, never the reason
+        with lab.client("investigator-IV-001") as client:
+            assert client.post("/lab/v1/tools/refuse_me", json={}).json()["code"] == "budget_student"  # fmt: skip
+        assert lab.log()[-1]["refused_rule"] is None  # an investigator's code could tell of a hidden request (D-260)  # fmt: skip
 
     def test_the_lab_paths_need_the_credential_and_a_clean_path_and_body(
         self, lab, fake

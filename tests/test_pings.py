@@ -1177,8 +1177,10 @@ def test_policy_refusals_past_the_hourly_threshold_raise_one_event(env, monitor)
 
 def test_the_policy_alert_splits_the_window_by_rule_most_frequent_first(env, monitor):
     mon, _ = monitor
-    for i in range(21):  # the 21st, a budget refusal, crosses the threshold
-        mon("student1-g29", "budget_student" if i in (3, 9, 15, 20) else "invalid", f"detail {i}")  # fmt: skip
+    for i in range(
+        21
+    ):  # the less frequent rule comes first; the 21st, a budget refusal, crosses the threshold
+        mon("student1-g29", "budget_student" if i in (0, 9, 15, 20) else "invalid", f"detail {i}")  # fmt: skip
         env.clock.advance(10)
     (event,) = env.journal("agent.policy_refusals")
     assert event["summary"] == "student1-g29 had more than 20 policy refusals in an hour (invalid 17, budget_student 4)"  # fmt: skip
