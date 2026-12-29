@@ -3173,12 +3173,12 @@ def test_ov_does_not_pass_on_a_request_made_before_the_later_intent(
 
 
 def test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_one(
-    live, capsys
+    live, capsys, monkeypatch
 ):
     ctx = live.ctx
     live.rig.event("trial.state", "T-000001", state="scored")
     write_run(ctx, 1, "student1-g1")
-    notebook = Notebook(pytest.MonkeyPatch())
+    notebook = Notebook(monkeypatch)
     notebook.add(rr.Approach, "AP-0001", student="student1-g1")
     live.main("live-prepare")
     path = ctx.root / "driver" / "baseline.json"

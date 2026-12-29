@@ -11,6 +11,7 @@ in-process fake. Everything it started is killed at the end of the test.
 from __future__ import annotations
 
 import contextlib
+import copy
 import gc
 import json
 import os
@@ -156,6 +157,36 @@ def no_process_outlives_the_tests():
                 os.kill(pid, signal.SIGKILL)
         time.sleep(0.1)
     assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left.items())  # fmt: skip
+
+
+DRIVER: dict[
+    str, tuple[object, object]
+] = {}  # the rehearsal driver's names before a test: (the object, a copy of a dict, list or set)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Before a test's fixtures: note the names of the rehearsal driver not yet seen (:func:`pytest_runtest_teardown`)."""
+    names = vars(sys.modules["rehearsal_run"]) if "rehearsal_run" in sys.modules else {}
+    DRIVER.update({n: (v, copy.copy(v) if isinstance(v, (dict, list, set)) else None) for n, v in names.items() if n not in DRIVER})  # fmt: skip
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item):
+    """After a test's fixtures are undone: fail the test if it left the rehearsal driver (``tests/rehearsal/run.py``, one module per process as ``rehearsal_run``) changed.
+
+    A test's patch of the driver must be undone with the test (the ``monkeypatch`` fixture). A ``pytest.MonkeyPatch()`` made by
+    hand was never undone: it left ``list_records`` a fake for every later test of the worker, and the Phase 3 chain then failed
+    now and then in CI, whenever xdist ran it after that file (27-29 Dec 2026, D-257). Checked: every name still bound to the
+    same object, and the module's dicts, lists and sets unchanged. Two hooks and no fixture, because a fixture would end
+    before a ``monkeypatch`` that an autouse fixture set up ahead of it. The changed names are forgotten, so only the test
+    that leaked fails.
+    """
+    names = vars(sys.modules["rehearsal_run"]) if DRIVER else {}
+    changed = sorted(n for n, (value, was) in DRIVER.items() if names.get(n) is not value or (was is not None and value != was))  # fmt: skip
+    for name in changed:
+        del DRIVER[name]
+    assert not changed, f"this test left the rehearsal driver changed: {changed}"
 
 
 @pytest.fixture(autouse=True)
