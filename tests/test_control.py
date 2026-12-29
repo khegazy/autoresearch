@@ -737,6 +737,82 @@ def test_the_cold_start_does_not_start_an_agent_that_a_lab_wide_stop_stopped_aft
     assert {s for s, _ in states(two).values()} == {"stopped"}
 
 
+def start_then_pause_the_lab(rig, monkeypatch):
+    """Make a lab-wide pause land just after each start, as a ``stop`` does while an agent is still starting; return the agents started."""
+    real, started = rig.sessions.start, []
+
+    def start(agent_id, *args, **kwargs):
+        record = real(agent_id, *args, **kwargs)
+        started.append(agent_id)
+        (rig.sessions.state / "pause.json").write_text(PauseRecord(cause="command", since="2026-12-29T00:00:00Z", hold_queue=False).model_dump_json())  # fmt: skip
+        return record
+
+    monkeypatch.setattr(rig.sessions, "start", start)
+    return started
+
+
+def test_the_cold_start_reads_the_pause_record_again_before_each_start(
+    lab, two, monkeypatch
+):
+    """Review of the stop-race commit: the lab-wide stop may land after the first agent started and before the second."""
+    started = start_then_pause_the_lab(two, monkeypatch)
+    assert two.sessions.resume_all(two.sessions.load()[0]) == {} and started == [
+        POSTDOC
+    ]
+
+
+def test_a_lab_wide_stop_that_lands_while_a_successor_starts_ends_it_and_queues_it(
+    lab, two, monkeypatch
+):
+    started = start_then_pause_the_lab(two, monkeypatch)
+    assert "waits until the lab is resumed" in two.control.replace(S1)
+    assert started == ["student1-g2"] and states(two)["student1-g2"] == (
+        "stopped",
+        "owner_stop",
+    )
+    assert [a for _, a in two.control.queue] == ["student1-g2"] and "test-lab--student1-g2" not in lab.containers()  # fmt: skip
+    monkeypatch.undo()
+    two.control.resume()
+    assert states(two)["student1-g2"][0] == "running"
+
+
+def test_a_queued_agent_whose_start_meets_a_lab_wide_stop_is_ended_and_stays_queued(
+    lab, two, monkeypatch
+):
+    two.control.pause(S1)
+    two.control.queue.append((two.clock(), S1))
+    start_then_pause_the_lab(two, monkeypatch)
+    assert two.control.drain() == ([], []) and states(two)[S1] == (
+        "stopped",
+        "owner_stop",
+    )
+    assert [a for _, a in two.control.queue] == [S1]
+
+
+def test_the_lab_wide_stop_reads_the_records_after_it_wrote_the_pause_record(
+    lab, two, monkeypatch
+):
+    """A start that began before the file was written is then in the records, or ends itself (``stop_if_paused``)."""
+    seen, real = [], two.sessions.load
+    monkeypatch.setattr(two.sessions, "load", lambda: (seen.append((two.sessions.state / "pause.json").exists()), real())[1])  # fmt: skip
+    two.control.stop()
+    assert seen[0] is True
+
+
+def test_the_owners_resume_of_one_agent_does_not_exempt_it_from_a_later_lab_wide_stop(
+    lab, two, monkeypatch
+):
+    two.control.pause()
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    two.control.resume(S1)  # waits for memory, still marked as resumed by the owner
+    assert not two.control.start_blocked(S1)
+    two.control.stop()
+    assert two.control.start_blocked(S1)
+
+
 def test_the_cold_start_leaves_a_never_started_agent_alone_while_the_lab_is_paused(
     lab, two
 ):

@@ -763,6 +763,9 @@ class Control:
         )  # agents the backstop paused; still marked, told again once restarted
         self._starting: set[str] = set()  # agents :meth:`drain` is starting now
         # Agent -> ``stopped_at`` of the HELD pause the owner's ``resume <agent>`` ended; a later pause is not ended by it.
+        self._lab_stop: tuple[str, str] | None = (
+            None  # (state, reason) of the newest lab-wide pause or stop of this ``serve``: what :meth:`stop_if_paused` records
+        )
         self._owner_resumed: dict[str, str | None] = {}
 
     # ------------------------------------------------------------------------- commands
@@ -877,11 +880,29 @@ class Control:
 
         The one test of every start that is not the owner's ``resume <agent>``: :meth:`drain` (the queue) and :meth:`replace` (and so
         :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``_owner_resumed`` until it
-        started. A file that cannot be read counts as a pause, so nothing starts by mistake.
+        started, and until the next lab-wide pause or stop (:meth:`_stop_agents`). A file that cannot be read counts as a pause, so nothing starts by mistake.
         """
-        return (
-            (self.state / "pause.json").exists() and agent not in self._owner_resumed
-        ) or self.away_blocks(agent)
+        return self.held_by_pause(agent) or self.away_blocks(agent)
+
+    def held_by_pause(self, agent: str) -> bool:
+        """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began."""
+        return self.sessions.paused() and agent not in self._owner_resumed
+
+    def stop_if_paused(self, agent: str) -> bool:
+        """Right after a start that :meth:`start_blocked` allowed: if a lab-wide pause or stop has been recorded since, end ``agent`` again; return whether it did (the caller queues it).
+
+        The check of :meth:`start_blocked` and the start are not one step, so a ``stop`` that writes ``state/pause.json`` between them leaves the
+        agent running. The ``stop`` reads the records after it writes the file (:meth:`_stop_agents`), so it ends an agent whose start finished
+        before that, and this ends the one whose start finishes after it: between them no start escapes. The agent is recorded as that command
+        did (``_lab_stop``: its state and reason, so the lab-wide ``resume`` or the usage rule's end of the pause starts it); a pause file
+        that an earlier run of ``serve`` left cannot race a start of this one, so the default is only for the type's sake.
+        """
+        if not self.held_by_pause(agent):
+            return False
+        state, reason = self._lab_stop or ("stopped", "owner_stop")
+        self.sessions.stop(agent, reason=reason, state=state)
+        logger.warning("%s started as the lab was paused; ended again", agent)
+        return True
 
     def set_away(self, state: object) -> str:
         """Turn away mode ``on`` or ``off`` (the owner's ``away``, Phase 3; spec Section 10, item 4); return what changed.
@@ -978,15 +999,25 @@ class Control:
         """End the sessions of one agent or the whole lab, in parallel, and record the lab-wide pause."""
         if agent is not None and hold_queue:
             raise ValueError("--hold-queue holds the whole lab's queue; give no agent")
+        cause = (
+            reason if reason in PAUSE_CAUSES else "command"
+        )  # the pause record's and ``lab.paused``'s cause
+        if (
+            agent is None
+        ):  # first, so that a crash in the middle still leaves the lab paused, and before the records are read: an agent whose start began earlier is then in them, or ends itself (:meth:`stop_if_paused`)
+            with self._lock:
+                self._lab_stop = (state, reason)
+                if reason != "usage":
+                    end_probe(
+                        self.sessions
+                    )  # the pause it replaces, if a usage pause, ends here
+                write_durable(self.state / "pause.json", PauseRecord(cause=cause, since=utc_now(), hold_queue=hold_queue, trigger=trigger).model_dump_json(indent=2) + "\n")  # fmt: skip
         records, _ = self.sessions.load()
         if agent is not None:
             role_of(agent)
             if agent not in records:
                 raise ValueError(f"no agent {agent!r}")
         wanted = [agent] if agent else list(records)
-        cause = (
-            reason if reason in PAUSE_CAUSES else "command"
-        )  # the pause record's and ``lab.paused``'s cause
         # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
         # pause changes the reason; a stop ends the pause). A usage pause never replaces another
         # pause, and a HELD pause is replaced only by the owner's pause or stop of that one agent
@@ -1003,16 +1034,10 @@ class Control:
         with self._lock:  # a start that drain has not begun yet is called off too
             self.queue = [(t, a) for t, a in self.queue if a not in wanted]
             self._starting -= set(wanted)
-            if (
-                agent is None
-            ):  # first, so that a crash in the middle still leaves the lab paused
-                if reason != "usage":
-                    end_probe(
-                        self.sessions
-                    )  # the pause it replaces, if a usage pause, ends here
-                write_durable(self.state / "pause.json", PauseRecord(cause=cause, since=utc_now(), hold_queue=hold_queue, trigger=trigger).model_dump_json(indent=2) + "\n")  # fmt: skip
+            for a in wanted:  # a later pause or stop is a new one: the owner's earlier ``resume <agent>`` does not exempt the agent from it
+                self._owner_resumed.pop(a, None)
         with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
-            done = list(pool.map(lambda a: self._try(self.sessions.stop, a, reason=reason, state=state, wind_down=self.wind_down if wind_down else None), todo))  # fmt: skip
+            done = list(pool.map(lambda a: self._try(self._stop_one, a, records[a].state, reason=reason, state=state, wind_down=self.wind_down if wind_down else None), todo))  # fmt: skip
         failed = [f"{a}: {e}" for a, e in zip(todo, done, strict=True) if e]
         if agent is None:
             emit(self.events, "lab.paused", "lab", f"the lab was {'paused' if state == 'paused' else 'stopped'}: {reason}", data={"cause": cause, **(trigger or {})})  # fmt: skip
@@ -1022,6 +1047,21 @@ class Control:
         if failed:
             raise RuntimeError(f"{text}; failed: {'; '.join(failed)}")
         return text
+
+    def _stop_one(
+        self,
+        agent: str,
+        was: str,
+        *,
+        reason: str,
+        state: str,
+        wind_down: Callable[[str, float], bool] | None,
+    ) -> None:
+        """``Sessions.stop`` of ``agent``, unless it was ``running`` when the records were read and has been ended since: by :meth:`stop_if_paused` as this same command would have, so the stop is done."""
+        with self.sessions._lock(agent):
+            if was == "running" and self.sessions.read_record(agent).state != "running":
+                return
+            self.sessions.stop(agent, reason=reason, state=state, wind_down=wind_down)
 
     @staticmethod
     def _try(
@@ -1243,22 +1283,27 @@ class Control:
                 emit(self.events, "agent.died", new, text, data={"agent": new})
                 raise RuntimeError(text) from error
             try:
-                if self.start_blocked(
+                blocked = self.start_blocked(
                     new
-                ):  # a lab-wide pause or stop, or away mode (the kept students may continue): ``resume`` or ``away off`` starts it
-                    with self._lock:
-                        self.queue.append(
-                            (self.clock(), new)
-                        )  # ``retire`` skips a successor that is queued
-                    return f"{agent} was replaced by {new}; {new} waits until the lab is resumed or you are back"
+                )  # a lab-wide pause or stop, or away mode (the kept students may continue): ``resume`` or ``away off`` starts it
                 if (
-                    self.sessions.read_record(new).stop_reason == "created"
+                    not blocked
+                    and self.sessions.read_record(new).stop_reason == "created"
                 ):  # not started by a nested retry
                     self.sessions.start(
                         new,
                         note
                         and HANDOFF_PROMPT.format(notebook=NOTEBOOK_MOUNT, note=note),
                     )
+                    blocked = self.stop_if_paused(
+                        new
+                    )  # a lab-wide stop that came while it started
+                if blocked:
+                    with self._lock:
+                        self.queue.append(
+                            (self.clock(), new)
+                        )  # ``retire`` skips a successor that is queued
+                    return f"{agent} was replaced by {new}; {new} waits until the lab is resumed or you are back"
             except AdmissionDelayed as delay:
                 with self._lock:
                     self.queue.append((self.clock(), new))
@@ -1339,6 +1384,12 @@ class Control:
                             self.queue.append((when, agent))
                         continue
                     self.sessions.start(agent)
+                    if self.stop_if_paused(
+                        agent
+                    ):  # a lab-wide stop came while it started: back in the queue
+                        with self._lock:
+                            self.queue.append((when, agent))
+                        continue
                     with self._lock:
                         self._owner_resumed.pop(agent, None)
                 started.append(agent)

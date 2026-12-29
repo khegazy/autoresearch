@@ -494,6 +494,19 @@ def test_the_cold_start_starts_each_assignment_once_through_the_queue(rig):
     )
 
 
+def test_the_cold_start_starts_no_waiting_checker_while_the_lab_is_paused(rig, lab):
+    agent_id = rig.skeptic()
+    (rig.sessions.state / "pause.json").write_text(
+        "{}"
+    )  # any pause record: the file is what counts
+    assert (
+        rig.sessions.resume_all(rig.sessions.load()[0]) == {} and not lab.containers()
+    )
+    (rig.sessions.state / "pause.json").unlink()
+    assert rig.sessions.resume_all(rig.sessions.load()[0]) == {}
+    assert rig.sessions.read_record(agent_id).state == "running"
+
+
 def test_a_checker_container_mounts_only_what_every_agent_gets(rig, lab):
     agent_id = rig.skeptic()
     rig.sessions.start(agent_id)
