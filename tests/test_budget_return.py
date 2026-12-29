@@ -220,6 +220,40 @@ def test_an_acceptance_on_another_problem_credits_a_quarter_of_the_charge_to_the
     )
 
 
+def test_a_lab_fault_trial_adds_nothing_to_the_charge_a_refund_and_its_cap_rest_on(
+    tmp_path,
+):
+    """A trial lost by a lab fault was never charged to the student: with the whole charge refunded (share 1), the student gets back what it paid and no more."""
+    lab = refund_lab(tmp_path, share=1.0)
+    faulty = next(t for t, r in lab.sub.runs.items() if r.kind == "agent")
+    lab.sub.last[faulty]["failure"] = (
+        "node_fault"  # a trial of the approach lost by a lab fault
+    )
+    paid = lab.sub.spent(
+        kinds={"agent"}, student=STUDENT, problem=PROBLEM, approach="A-001"
+    )
+    everything = lab.sub.spent(kinds={"agent"}, problem=PROBLEM, approach="A-001")
+    assert (
+        paid[0] < everything[0] and paid[1] < everything[1]
+    )  # the lab fault is in the second only
+    assert (
+        lab.sub.spent(kinds={"agent"}, problem=PROBLEM, approach="A-001", charged=True)
+        == paid
+    )  # whoever ran the trials
+    judged(lab, "P-002")
+    judged(lab, "P-003", number=2)
+    lab.flow.step()
+    first, second = refunds(lab)
+    assert (
+        first.value["refund"]["node_hours_milli"],
+        first.value["refund"]["trials"],
+    ) == paid
+    assert (
+        second.value["refund"]["node_hours_milli"],
+        second.value["refund"]["trials"],
+    ) == (0, 0)  # the cap: used less what is back
+
+
 @pytest.mark.parametrize(
     "case", ["own problem", "rejected", "not released", "share 0", "phase 2"]
 )

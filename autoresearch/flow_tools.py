@@ -4078,7 +4078,7 @@ class FlowTools:
         Each released candidate of kind ``candidate`` that is ``accepted`` on a problem other than its approach's own gets one ``budget_allocation`` decision
         by ``lab_manager`` (the ``refund`` of its value, its ``reason`` saying why), once for each (approach, other problem): what has been refunded is
         read from the decision log, so a restart or a repeated pass credits nothing more. The charge is what the lab's counter
-        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own agent trials on its own problem, whoever made them, submitted by the candidate's
+        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own agent trials on its own problem, whoever made them and not a lab fault (not charged to a student), submitted by the candidate's
         nomination, worked out at the first pass after the release at which every one of those trials has a final charge
         (:meth:`~autoresearch.submission.Submission.charge_is_final`; until then nothing is written);
         each part is cut down to a whole milli-node-hour and a whole trial, and the refunds of one approach together never exceed what it was
@@ -4111,11 +4111,12 @@ class FlowTools:
                 continue
             # What the candidate rests on: the approach's trials submitted by its nomination, whoever made them (a takeover keeps them), so a trial made
             # while the verdict was awaited adds nothing; and only once the charge of each is final, so the credit is worked out once and never from a
-            # charge that may still change. The one set of trials gives both the gate and the amount (``spent`` without ``student``: a lab fault counts too).
+            # charge that may still change. The amount is what students were charged for these trials (``charged``: a lab fault is left out, as for a student's
+            # own spending, and a takeover's earlier trials stay in).
             base = [t for t in sub.approach_trials(approach.id, frozenset({"agent"})) if sub.runs[t].submitted_at <= c.nominated_at]  # fmt: skip
             if not all(sub.charge_is_final(t) for t in base):
                 continue
-            used, count = sub.spent(kinds={"agent"}, problem=approach.problem, approach=approach.id, until=c.nominated_at)  # fmt: skip
+            used, count = sub.spent(kinds={"agent"}, problem=approach.problem, approach=approach.id, until=c.nominated_at, charged=True)  # fmt: skip
             refund = {  # a share of the charge, and with the refunds of its other problems never more than the charge
                 "candidate": c.id,
                 "node_hours_milli": max(

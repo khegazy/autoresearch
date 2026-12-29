@@ -1416,6 +1416,7 @@ class Submission:
         student: str | None = None,
         agent_view: bool = False,
         until: str | None = None,
+        charged: bool = False,
         **where: str,
     ) -> tuple[int, int]:
         """Return ``(milli-node-hours, trials)`` charged to the runs that match; the one counter of Sec. 2.5.
@@ -1426,6 +1427,8 @@ class Submission:
             Run kinds to count (default: every kind).
         student : str, optional
             Count only this student's trials, leaving out lab faults (not charged to the student, Sec. 2.5).
+        charged : bool
+            Leave out lab faults without choosing a student: what was charged to students, whoever ran the trials (the cross-problem refund, R5-24).
         agent_view : bool
             Charge each hidden run (``full_eval``, ``locked_test``, ``planted``) at its reserved size, whatever
             its state or measured charge, and leave out a rerun of a failed hidden run (``retry_of``), so no
@@ -1445,7 +1448,8 @@ class Submission:
                 (kinds and run.kind not in kinds)
                 or (until is not None and run.submitted_at > until)
                 or any(getattr(run, k) != v for k, v in where.items())
-                or (student is not None and (run.student != student or self.last[trial].get("failure") in LAB_FAULTS))
+                or (student is not None and run.student != student)
+                or ((student is not None or charged) and self.last[trial].get("failure") in LAB_FAULTS)
             )  # fmt: skip
 
         for trials in self.batches().values():
