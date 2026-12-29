@@ -1173,13 +1173,12 @@ def test_a_killed_serve_leaves_no_lifecycle_lock_after_the_lab_files_are_written
     ).read_text() == "test-lab--hidden\n"
 
 
-def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
+def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path, monkeypatch):
     from helpers import gone
 
     lab = make_lab(tmp_path)
     argv = [sys.executable, "-I", "-c", "import time; time.sleep(300)"]
-    monkeypatched = rread.CHILD
-    rread.CHILD = argv
+    monkeypatch.setattr(rread, "CHILD", argv)
     live = subprocess.Popen(argv, start_new_session=True)
     try:
         with orphans_go_to_init():  # the worker would adopt it, and ``clean_after_crash`` looks for the orphans of process 1
@@ -1204,7 +1203,6 @@ def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
         wait_for(lambda: gone(pid), "the orphaned child to end", 10)
         assert live.poll() is None
     finally:
-        rread.CHILD = monkeypatched
         live.kill()
         live.wait()
 
