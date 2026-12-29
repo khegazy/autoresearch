@@ -21,8 +21,8 @@ from autoresearch.records import (
 )
 from autoresearch.submission import SubmitTrial
 
-from helpers import SUBMISSION_LAB
-from test_flow_tools import PEER, POSTDOC, lab_with, refused
+from helpers import SUBMISSION_LAB, end_job
+from test_flow_tools import APPROACH, BLOCKED, PEER, POSTDOC, lab_with, refused
 from test_lab_view import news
 
 STUDENT = "student1-g1"
@@ -167,36 +167,40 @@ def test_one_open_proposal_for_each_student(tmp_path):
 # ----------------------------------------------------------------------------- answer_move
 
 
-def test_an_accept_returns_the_unspent_share_and_the_next_intent_belongs_to_the_new_problem(
-    tmp_path,
-):
+def in_flight(lab):
+    """The student submits one trial and it runs (as ``test_budget_return``): its charge is not final until the job ends."""
+    lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001"))  # fmt: skip
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
+    lab.sub.step()
+
+
+def test_an_accept_leaves_the_old_problem_and_the_lab_returns_the_unspent_share_when_the_trials_end(tmp_path):  # fmt: skip
     lab = moving(tmp_path)
-    lab.sub.submit_trial(
-        lab.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001")
-    )  # one trial's charge is spent
-    used, count = lab.sub.spent(student=STUDENT, problem="P-001")
-    assert count == 1 and used > 0 and share(lab)["trials"] == 50
+    in_flight(lab)
     propose(lab)
     assert answer(lab) == {"ok": True, "move": "MV-0001", "decision": "accept"}
-    assert share(lab) == {
-        "problem": "P-001",
-        "node_hours_milli": used,
-        "trials": count,
-    }  # the unspent part is back in the pool
-    freed = [
-        d
-        for d in lab.sub.decisions.path.read_text().splitlines()
-        if '"budget_allocation"' in d and "lab_manager" in d
-    ]
-    assert len(freed) == 1
-    [decision] = [d for d in problem_moves(lab)]
+    [decision] = problem_moves(lab)
     assert '"value":"accept"' in decision.replace(" ", "") and "MV-0001" in decision and "I can help there" in decision and "lab_manager" in decision  # fmt: skip
+    [move] = list_records(lab.notebook, Move)
+    assert (move.status, move.left) == ("accepted", ["P-001"])
+    lab.flow.step()
+    assert share(lab) == {"problem": "P-001", "node_hours_milli": 5000, "trials": 50}  # a trial of the student is still in flight (D-256)  # fmt: skip
+    end_job(lab, "e1")
+    for _ in range(5):
+        lab.sub.step()
+    used, count = lab.sub.spent(student=STUDENT, problem="P-001")
+    assert count == 1 and used > 0
+    lab.flow.step()
+    assert share(lab) == {"problem": "P-001", "node_hours_milli": used, "trials": count}  # the unspent part is back in the pool  # fmt: skip
+    [news_] = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "budget.allocated" and e["data"]["agent"] == "postdoc"]  # fmt: skip
+    assert "moved away from P-001: the lab lowered its share" in news_["summary"] and f"{(5000 - used) / 1000:.3f} node-hours and 49 trials" in news_["summary"]  # fmt: skip
+    lab.flow.step()  # repeating changes nothing
+    assert len([d for d in lab.sub.decisions.path.read_text().splitlines() if '"budget_allocation"' in d and "lab_manager" in d]) == 1  # fmt: skip
     [told] = [
         e for e in read_jsonl(lab.sub.events.path) if e["event"] == "move.answered"
     ]
-    assert told["data"]["agent"] == "postdoc" and f"{(5000 - used) / 1000:.3f} node-hours and 49 trials of P-001" in told["summary"]  # fmt: skip
-    [move] = list_records(lab.notebook, Move)
-    assert (move.status, move.left) == ("accepted", ["P-001"])
+    assert told["data"]["agent"] == "postdoc" and "allocate" in told["summary"]
     # the next intent is on the new problem: not on the old one, and on the new one only once the postdoc gave a share
     intent = {"text": "a new idea", "problem": "P-001", "method_family": "pinn", "component_changed": "loss", "data_used": "none", "links": []}  # fmt: skip
     assert "not a problem you work on" in refused(
@@ -205,36 +209,33 @@ def test_an_accept_returns_the_unspent_share_and_the_next_intent_belongs_to_the_
     refused(
         lab, lab.agent, "post_intent", "invalid", **{**intent, "problem": "P-002"}
     )  # no share yet
-    assert lab.call(
-        POSTDOC,
-        "allocate_budget",
-        problem="P-002",
-        student=STUDENT,
-        node_hours=2,
-        trials=10,
-    )["ok"]
+    assert lab.call(POSTDOC, "allocate_budget", problem="P-002", student=STUDENT, node_hours=2, trials=10)["ok"]  # fmt: skip
     assert lab.call(lab.agent, "post_intent", **{**intent, "problem": "P-002"})["ok"]
-    assert (
-        lab.sub.allocations("P-002")[STUDENT]["trials"] == 10
-        and share(lab)["trials"] == count
-    )  # one pool does not feed the other
+    assert lab.sub.allocations("P-002")[STUDENT]["trials"] == 10 and share(lab)["trials"] == count  # one pool does not feed the other  # fmt: skip
 
 
-def test_the_returned_share_uses_the_arithmetic_of_a_replaced_student(tmp_path):
-    """One function lowers a share to what was spent: a replaced student's (``lower_replaced_shares``) and a moving student's (``answer_move``) agree."""
+def test_a_student_that_moved_away_is_refused_new_work_on_the_problem_it_left(tmp_path):
     lab = moving(tmp_path)
-    lab.sub.submit_trial(
-        lab.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001")
+    propose(lab)
+    answer(lab)
+    assert "moved away" in refused(lab, lab.agent, "write_approach_note", "invalid", **{**APPROACH, "problem": "P-001"})  # fmt: skip
+    refused(lab, lab.agent, "request_postdoc", "invalid", reason="blocked", problem="P-001", fields=BLOCKED, text="help")  # fmt: skip
+    assert "moved away" in refused(lab, POSTDOC, "allocate_budget", "invalid", problem="P-001", student=STUDENT, node_hours=6, trials=60)  # a share there may only be lowered  # fmt: skip
+    assert lab.call(POSTDOC, "allocate_budget", problem="P-001", student=STUDENT, node_hours=1, trials=5)["ok"]  # fmt: skip
+
+
+def test_the_reasons_are_masked_where_they_are_stored_and_shown(tmp_path):
+    lab = moving(tmp_path)
+    propose(lab, reason="as H-000123 showed, P-002 first")
+    answer(lab, "decline", reason="my run L-000007 says otherwise")
+    [move] = list_records(lab.notebook, Move)
+    assert "H-000123" not in move.reason and "<hidden>" in move.reason
+    assert (
+        "L-000007" not in problem_moves(lab)[0] and "<hidden>" in problem_moves(lab)[0]
     )
-    old = share(lab)
-    change, freed, freed_trials = lab.flow.lowered(STUDENT, "P-001", old)
-    used, count = lab.sub.spent(student=STUDENT, problem="P-001")
-    assert (change, freed, freed_trials) == (
-        {"problem": "P-001", "node_hours_milli": used, "trials": count},
-        5000 - used,
-        49,
-    )
-    # ``test_budget_return`` checks ``lower_replaced_shares``, which calls the same ``lowered``
+    for e in read_jsonl(lab.sub.events.path):
+        assert "H-000123" not in str(e) and "L-000007" not in str(e)
+    assert "H-000123" not in str(lab.call(lab.agent, "lab_state")) and "H-000123" not in news(lab)["text"]  # fmt: skip
 
 
 def test_a_decline_stands_leaves_the_share_alone_and_the_digest_lists_it(tmp_path):

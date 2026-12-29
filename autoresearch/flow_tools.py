@@ -1571,6 +1571,11 @@ class FlowTools:
         sub = self.sub
         sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
+        if problem.id in self.view.left_problems(agent.lab_id):
+            raise Refusal(
+                "invalid",
+                f"{problem.id} is not a problem you work on: you moved away from it",
+            )
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
             raise Refusal("invalid", f"template {a.template!r} is not one of the lab's, or {a.trial_steps} steps are more than its maximum")  # fmt: skip
@@ -1804,7 +1809,7 @@ class FlowTools:
         judged request filed at zero allowance is not refused but stored ``over_allowance`` (Plan L429, D-225). The allowance of a student on a
         problem is ``allowances.unwarranted_requests`` less its requests there that the postdoc marked ``unwarranted`` and did not restore (each request
         counts once, whatever the order of mark and restore); ``allowance_left`` is what is left before this request. The problem must be one the student
-        works on (:meth:`~autoresearch.lab_view.LabView.problems_of`) from phase 3, or the allowance of the problem it works on would be escaped by naming another.
+        works on (:meth:`~autoresearch.lab_view.LabView.working_on`) from phase 3, or the allowance of the problem it works on would be escaped by naming another.
         """
         if a.reason not in REQUEST_FIELDS:
             raise Refusal("invalid", f"the reason {a.reason!r} is not one a student gives here (write_approach_note and submit_report ask for the approach and the verdict)")  # fmt: skip
@@ -1848,7 +1853,7 @@ class FlowTools:
             self.refinement_open(values[0], a.problem)
         left = None
         if sub.lab.lab.phase >= 3:
-            if agent.role == "student" and a.problem not in {p.id for p in self.view.problems_of(agent.lab_id)}:  # fmt: skip
+            if agent.role == "student" and a.problem not in self.view.working_on(agent.lab_id):  # fmt: skip
                 raise Refusal("invalid", f"{a.problem} is not a problem you work on")
             if (n := len(a.text.split()) + sum(len(str(v).split()) for v in leaves(a.fields))) > (cap := sub.lab.communication.request_max_words):  # fmt: skip
                 raise Refusal("too_long", f"a request form is at most {cap} words, its text and fields together; yours has {n}")  # fmt: skip
@@ -3213,8 +3218,11 @@ class FlowTools:
         # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
         # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
         old = shares.get(student, {"node_hours_milli": 0, "trials": 0})
-        if state == "replaced" and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
-            raise Refusal("invalid", f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
+        left = problem.id in self.view.left_problems(
+            student
+        )  # a student that moved away from the problem (``answer_move``)
+        if (state == "replaced" or left) and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{student} moved away from {problem.id}; its share there may only be lowered" if left else f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
             raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
 
@@ -3299,24 +3307,22 @@ class FlowTools:
                 "invalid",
                 f"{a.student} has the open proposal {open_[0]}: wait for its answer",
             )
-        record = self.make(
-            Move,
-            id=next_id(sub.notebook, Move),
-            originator="postdoc",
-            created_at=utc_now(),
-            **a.model_dump(),
-        )
+        reason = HIDDEN_ID.sub(
+            "<hidden>", a.reason
+        )  # masked once, here: the record, the student's view and the news all carry this text
+        record = self.make(Move, id=next_id(sub.notebook, Move), originator="postdoc", created_at=utc_now(), **{**a.model_dump(), "reason": reason})  # fmt: skip
         write_record(sub.notebook, record)
-        emit(sub.events, "move.proposed", record.id, f"the postdoc proposes that {a.student} move to {problem.id}: answer with answer_move", data={"agent": a.student, "text": a.reason})  # fmt: skip
+        emit(sub.events, "move.proposed", record.id, f"the postdoc proposes that {a.student} move to {problem.id}: answer with answer_move", data={"agent": a.student, "text": reason})  # fmt: skip
         return {"move": record.id}
 
     def answer_move(self, agent: Agent, a: AnswerMove) -> dict[str, Any]:
         """Accept or decline the postdoc's proposal that you move (spec Sec. 5.2, R5-29, D-048); the lab writes a ``problem_move`` decision either way.
 
         A decline stands: the student's choice wins, as for an approach, and the digest lists it. An accept is refused (``invalid``) if an approach is in
-        progress by now. It lowers the student's share of each problem it leaves to what it spent
-        (:meth:`lowered`: the unspent part is back in that pool), writes the problems it leaves in the record (:meth:`~autoresearch.lab_view.LabView.working_on`
-        drops them, so its next intent is on the new problem), and tells the postdoc, which allocates on the new problem with ``allocate_budget``.
+        progress by now. It writes the problems the student leaves in the record (:meth:`~autoresearch.lab_view.LabView.left_problems`: a new intent,
+        an approach note or a request there is refused, so its next intent is on the new problem) and tells the postdoc, which allocates on the new problem
+        with ``allocate_budget``. The unspent share of each problem left is returned to its pool by :meth:`lower_replaced_shares`, once no trial of the student is in flight and
+        every charge is final (D-256), the same step that settles a replaced student's share.
         A peer's proposal, or none, is the same ``not_found``; an answered one is ``invalid``.
         """
         sub = self.sub
@@ -3325,42 +3331,26 @@ class FlowTools:
             raise Refusal("not_found", f"no move {a.move}")
         if move.status != "open":
             raise Refusal("invalid", f"{move.id} is answered already ({move.status})")
-        accepted, freed, left = a.decision == "accept", "", []
-        if accepted:
-            if (busy := self.approach_in_progress(move.student)) is not None:
-                raise Refusal(
-                    "invalid",
-                    f"you have {busy} in progress: finish it first, or decline",
-                )
-            left = sorted(self.view.working_on(move.student) - {move.to_problem})
-            for problem in left:
-                share = sub.allocations(problem).get(move.student)
-                change, milli_freed, trials_freed = (
-                    self.lowered(move.student, problem, share) if share else ({}, 0, 0)
-                )
-                if milli_freed or trials_freed:
-                    append_decision(
-                        sub.decisions,
-                        kind="budget_allocation",
-                        by="lab_manager",
-                        target=move.student,
-                        value=change,
-                    )
-                    freed += f"; {milli_freed / 1000:.3f} node-hours and {trials_freed} trials of {problem} are back in its pool"
+        accepted = a.decision == "accept"
+        if accepted and (busy := self.approach_in_progress(move.student)) is not None:
+            raise Refusal(
+                "invalid", f"you have {busy} in progress: finish it first, or decline"
+            )
+        reason = HIDDEN_ID.sub(
+            "<hidden>", a.reason
+        )  # masked once, here: the decision and the news carry this text
+        left = (
+            sorted(self.view.working_on(move.student) - {move.to_problem})
+            if accepted
+            else []
+        )
         self.rewrite(
             move.model_copy(
                 update={"status": "accepted" if accepted else "declined", "left": left}
             )
         )
-        append_decision(
-            sub.decisions,
-            kind="problem_move",
-            by="lab_manager",
-            target=move.id,
-            value=a.decision,
-            reason=a.reason,
-        )
-        emit(sub.events, "move.answered", move.id, f"{move.student} {'accepted' if accepted else 'declined'} the move to {move.to_problem}{freed}" + ("; allocate its share there with allocate_budget" if accepted else ""), data={"agent": "postdoc", "text": a.reason})  # fmt: skip
+        append_decision(sub.decisions, kind="problem_move", by="lab_manager", target=move.id, value=a.decision, reason=reason)  # fmt: skip
+        emit(sub.events, "move.answered", move.id, f"{move.student} {'accepted' if accepted else 'declined'} the move to {move.to_problem}" + ("; the lab returns its unspent share of the old problem to the pool once its trials end; allocate its share on the new one with allocate_budget" if accepted else ""), data={"agent": "postdoc", "text": reason})  # fmt: skip
         return {"move": move.id, "decision": a.decision}
 
     def professor_items(self) -> set[str]:
@@ -3840,22 +3830,6 @@ class FlowTools:
                 )
                 emit(sub.events, "request.replied", record.id, f"the extension of {record.id} was not granted: the postdoc's last answer stands", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
 
-    def lowered(
-        self, student: str, problem: str, share: dict[str, Any]
-    ) -> tuple[dict[str, Any], int, int]:
-        """Return ``share`` (the student's ``budget_allocation`` value on ``problem``) lowered to what the student spent, and the milli-node-hours and trials that frees for the pool.
-
-        Each part is lowered on its own and never raised. :meth:`lower_replaced_shares` and :meth:`answer_move` both give the unspent share back this way;
-        the lab's run records decide (:meth:`~autoresearch.submission.Submission.spent`), so no agent computes or adds hours.
-        """
-        used, count = self.sub.spent(student=student, problem=problem)
-        change = {"problem": problem, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
-        return (
-            change,
-            share["node_hours_milli"] - change["node_hours_milli"],
-            share["trials"] - change["trials"],
-        )
-
     def lower_replaced_shares(self) -> None:
         """Lower each replaced student's share of a problem to what it spent, once its session has ended and none of its trials is in flight (Q-BUDGET-4 (b)).
 
@@ -3869,6 +3843,9 @@ class FlowTools:
         (:meth:`~autoresearch.submission.Submission.charge_is_final`): a trial that failed is charged its reserved size until its job ends,
         and what the student spent may then fall (a measured charge, or a lab fault that is not charged to the student), so the share is
         lowered again.
+        The same step lowers the share of a student that left the problem by an accepted move
+        (:meth:`~autoresearch.lab_view.LabView.left_problems`, :meth:`answer_move`), so a trial still in flight or a charge not yet final is
+        settled as for a replaced student, and the news to the postdoc says "moved away from <problem>".
         The student's record says ``replaced`` as soon as its wind-down begins, so the step also waits for the wind-down's marker
         (``state/agents/<id>/wind_down``, :meth:`~autoresearch.sessions.Sessions.wind_down_file`) to go: the student may still finish a step.
         The ``budget.allocated`` event to the postdoc is emitted before the decision, so a crash between them repeats the news
@@ -3879,20 +3856,26 @@ class FlowTools:
         for path in sorted((sub.notebook / "problems").glob("P-*/problem.md")):
             for student, share in sub.allocations(path.parent.name).items():
                 key = (student, path.parent.name, share["node_hours_milli"], share["trials"])  # fmt: skip
-                if key in self._settled or student in busy or not (share["node_hours_milli"] or share["trials"]) or sub.agent_state(student) != "replaced" or (sub.state_dir / "agents" / student / "wind_down").exists():  # fmt: skip
+                if key in self._settled or student in busy or not (share["node_hours_milli"] or share["trials"]):  # fmt: skip
                     continue
-                change, freed, freed_trials = self.lowered(
-                    student, path.parent.name, share
-                )
+                why = "was replaced" if sub.agent_state(student) == "replaced" else f"moved away from {path.parent.name}" if path.parent.name in self.view.left_problems(student) else None  # fmt: skip
+                if (
+                    why is None
+                    or (sub.state_dir / "agents" / student / "wind_down").exists()
+                ):
+                    continue
+                used, count = sub.spent(student=student, problem=path.parent.name)
+                change = {"problem": path.parent.name, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
+                freed, freed_trials = share["node_hours_milli"] - change["node_hours_milli"], share["trials"] - change["trials"]  # fmt: skip
                 if not (freed or freed_trials):
                     if all(sub.charge_is_final(t) for t, r in sub.runs.items() if (r.student, r.problem) == (student, change["problem"])):  # fmt: skip
                         self._settled.add(key)
                     continue
-                emit(sub.events, "budget.allocated", change["problem"], f"{student} was replaced: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:.3f} node-hours and {change['trials']} trials it spent, and {freed / 1000:.3f} node-hours and {freed_trials} trials can be given to its successor", data={"agent": "postdoc"})  # fmt: skip
+                emit(sub.events, "budget.allocated", change["problem"], f"{student} {why}: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:.3f} node-hours and {change['trials']} trials it spent, and {freed / 1000:.3f} node-hours and {freed_trials} trials can be given to {'its successor' if why == 'was replaced' else 'another student'}", data={"agent": "postdoc"})  # fmt: skip
                 append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=student, value=change)  # fmt: skip
 
     def step(self) -> None:
-        """One pass of what moves by itself: objection windows, approved budgets, replaced students' unused shares and, from phase 2, the findings (:meth:`step_findings`); call under the lab's lock."""
+        """One pass of what moves by itself: objection windows, approved budgets, replaced or moved students' unused shares and, from phase 2, the findings (:meth:`step_findings`); call under the lab's lock."""
         self.expire_windows()
         self.apply_approved()
         self.lower_replaced_shares()

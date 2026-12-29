@@ -909,16 +909,22 @@ class LabView:
         own = {a.problem for a in list_records(sub.notebook, Approach) if a.student == student}  # fmt: skip
         return [p for p in list_records(sub.notebook, Problem) if p.id in own or has_work(sub.allocations(p.id).get(student, {}))]  # fmt: skip
 
-    def working_on(self, student: str) -> set[str]:
-        """Return the ids of the problems ``student`` works on now: :meth:`problems_of` less those it left by an accepted move (``answer_move``) and has not come back to.
+    def left_problems(self, student: str) -> set[str]:
+        """Return the problems ``student`` left by an accepted move (``answer_move``) and has not come back to.
 
-        The moves are read in id order, which is their order in time, so a student that moved away and later back works on the problem again.
+        The moves are read in id order, which is their order in time, so a student that moved away and later back has left nothing. This is the one
+        rule of "left": a new intent, an approach note, a request and a raised share on such a problem are refused, and the lab lowers the share there to
+        what the student spent (``FlowTools.lower_replaced_shares``).
         """
         gone: set[str] = set()
         for move in list_records(self.sub.notebook, Move):
             if move.student == student and move.status == "accepted":
                 gone = (gone | set(move.left)) - {move.to_problem}
-        return {p.id for p in self.problems_of(student)} - gone
+        return gone
+
+    def working_on(self, student: str) -> set[str]:
+        """Return the ids of the problems ``student`` works on now: :meth:`problems_of` less :meth:`left_problems`."""
+        return {p.id for p in self.problems_of(student)} - self.left_problems(student)
 
     def problem_view(self, problem: Problem, student: str | None) -> dict[str, Any]:
         """Return one problem as a student sees it: question, success test, pool and allocation left, the gate that would refuse the next trial, the current best (rounded).
