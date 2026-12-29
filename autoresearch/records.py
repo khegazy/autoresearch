@@ -1040,7 +1040,7 @@ def numeric_order(path: Path) -> list[str | int]:
     The one key for every sort of files named by id: :func:`glob_records`, ``Submission.approvals``, ``Submission.open_alerts`` and the graduation report.
     """
     return [
-        int(part) if part.isdigit() else part
+        int(part) if part.isascii() and part.isdigit() else part
         for part in re.split(r"([0-9]+)", path.as_posix())
     ]
 
