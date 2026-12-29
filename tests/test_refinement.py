@@ -30,7 +30,7 @@ from autoresearch.records import (
 )
 from autoresearch.submission import SubmitTrial
 
-from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_agent, make_phase1
+from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_agent, make_phase1, plant_run
 from test_baseline import PHASE2, make_git_lab, refused, refused_code, trial_call
 from test_board import APPROACH, OTHER, answers, intent
 
@@ -344,14 +344,14 @@ def test_needs_you_shows_the_newest_memo_until_a_digest_is_read_after_it(tmp_pat
     lab = lab3(tmp_path)
     record = Memo(
         id="MEMO-0001", originator="postdoc", created_at=NOW, period={"start": NOW, "end": NOW},
-        refinements_underway=[{"approach": "A-001", "reason": "tuning the loss weight"}], refinements_spent={"A-001": 1500},
+        refinements_underway=[{"approach": "A-001", "reason": "tuning the loss weight"}], refinements_spent={"A-001": 1500}, refinements_ended=[{"approach": "A-002", "reason": "Reversed by the professor."}],
         direction_changes_waiting=[{"item": "P-001", "recommendation": "approve it"}], waiting_approvals={"P-001": "AR-0001"},
     )  # fmt: skip
     write_record(lab.notebook, record)
     rig = Rig(tmp_path / "console", lab=lab)
     assert rig.login().status_code == 303
     page = rig.get("/needs").text
-    assert "Refinement memo MEMO-0001" in page and "tuning the loss weight" in page and "A-001 1.5" in page and "P-001 (AR-0001)" in page  # fmt: skip
+    assert "Refinement memo MEMO-0001" in page and "tuning the loss weight" in page and "A-001 1.5" in page and "A-002 (ended): Reversed by the professor." in page and "P-001 (AR-0001)" in page  # fmt: skip
     assert "1 memos" in rig.get("/").text
     append_decision(
         lab.decisions, kind="digest_read", by="professor", target="D-2026-12-14"
@@ -425,6 +425,42 @@ def test_the_memo_lists_every_live_refinement_whatever_the_postdoc_names(tmp_pat
     assert written.refinements_spent == {
         "A-001": lab.sub.spent(kinds={"agent"}, approach="A-001")[0]
     }
+
+
+def test_the_memo_reports_each_ended_refinement_once_with_how_it_ended(tmp_path):
+    lab = git_lab3(tmp_path)  # A-001 refines CANDIDATE and is agreed
+    first, body = lab.sub.find(Approach, "A-001")
+    for number in (
+        2,
+        3,
+        4,
+    ):  # A-002 will be reversed, A-003 abandoned without a trial, A-004 stays live
+        write_record(lab.notebook, first.model_copy(update={"id": f"A-00{number}", "branch": f"idea/{number}", "status": "abandoned" if number == 3 else "agreed"}), body)  # fmt: skip
+    for approach in ("A-001", "A-004"):
+        trial_call(lab, comparison=True, approach=approach)
+    plant_run(lab, "agent", 9, approach="A-002", student="student1-g1", batch="B-000099")  # a finished trial: a reversal gives the reservation of a cancelled one back  # fmt: skip
+    memo = lambda **changes: lab.call(POSTDOC, "write_memo", refinements_underway=[], direction_changes_waiting=[], **changes)  # noqa: E731  # fmt: skip
+    assert memo()["ok"]
+    assert [x.approach for x in list_records(lab.notebook, Memo)[0].refinements_underway] == ["A-001", "A-002", "A-004"]  # nothing has ended yet  # fmt: skip
+    # A-001 is ended by a report, A-002 by the professor's reversal
+    lab.write_report("RP-001", stage="close")
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    lab.flow.tag_work("professor", "refinement_reversal", "A-002", "a bad slip")
+    assert "ended, and this memo reports it as ended" in refused(lab, POSTDOC, "write_memo", "invalid", refinements_underway=[{"approach": "A-001", "reason": "r"}], direction_changes_waiting=[])  # fmt: skip
+    assert memo()["ok"]
+    second = list_records(lab.notebook, Memo)[1]
+    assert [(x.approach, x.reason) for x in second.refinements_ended] == [
+        ("A-001", "Ended by report RP-001, marked approved_by_professor."),
+        ("A-002", "Reversed by the professor."),
+    ]  # A-003 had no trial and is not listed
+    assert [x.approach for x in second.refinements_underway] == [
+        "A-004"
+    ]  # a live one is listed only as underway
+    assert second.refinements_spent == {x: lab.sub.spent(kinds={"agent"}, approach=x)[0] for x in ("A-001", "A-002", "A-004")}  # fmt: skip
+    assert second.refinements_spent["A-001"] > 0
+    assert (
+        memo()["ok"] and list_records(lab.notebook, Memo)[2].refinements_ended == []
+    )  # reported once
 
 
 # ---- a replaced student's approaches go to its successor (D-251) ----------------------------------

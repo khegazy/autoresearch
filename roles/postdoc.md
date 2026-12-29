@@ -119,7 +119,7 @@ talk to students and the professor). The project's files take precedence on codi
     live ablation per approach; it is not nominated).
   - **Memo.** Write one each day with `write_memo`: `refinements_underway` (`approach`, `reason`) and `direction_changes_waiting` (`item`,
     `recommendation`), results as placeholders only. The lab fills in the period, each refinement's node-hours and the approval each waiting change waits
-    on, and adds any live refinement you left out. The digest links the memo of its day, so write one at the first wake-up after `lab_state` shows a
+    on, adds any live refinement you left out, and lists the refinements that ended since it last reported them. The digest links the memo of its day, so write one at the first wake-up after `lab_state` shows a
     `latest_digest` newer than your newest file in `/lab/notebook/memos/`, or when there is none.
 - **Meetings (from phase 3).** Each invitee gives one position per round with `submit_position`; no position is shown until all are in or
   `communication.position_deadline_hours` passes. Then the lab starts a skeptic for one critique, and you write the synthesis. `lab_state` lists your open

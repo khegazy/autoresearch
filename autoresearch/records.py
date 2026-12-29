@@ -675,7 +675,8 @@ class Memo(Record):
     """Memo (Plan L273).
 
     Each refinement's ``spent`` and each waiting change's ``approval`` (L in the spec) are
-    the dicts ``refinements_spent`` and ``waiting_approvals``.
+    the dicts ``refinements_spent`` and ``waiting_approvals``. ``refinements_ended`` is the lab's list of the
+    refinements that ended since an earlier memo reported them (D-254).
     """
 
     KIND, PREFIX, PATH = "memo", "MEMO", "memos/{id}.md"
@@ -683,6 +684,7 @@ class Memo(Record):
     direction_changes_waiting: list[WaitingChange] = own("A", [])
     period: Period = own("L")
     results_table: list[Any] = own("L", [])
+    refinements_ended: list[Refinement] = own("L", [])
     refinements_spent: dict[str, int] = own("L", {})
     waiting_approvals: dict[str, ident("AR")] = own("L", {})
 

@@ -434,12 +434,23 @@ def test_p3_rf_needs_a_comparison_round_without_an_approval_request_and_a_memo_t
     lab3.book.add(rr.Approach, "A-002", refines="baseline")
     lab3.run(2, comparison={"round": 1, "arm": "chosen"})
     assert not row()  # no memo
+    lab3.book.add(rr.Memo, "MEMO-0001", refinements_underway=[], refinements_ended=[])
+    assert not row()  # a memo that lists nothing
     lab3.book.add(
         rr.Memo,
-        "MEMO-0001",
+        "MEMO-0002",
         refinements_underway=[types.SimpleNamespace(approach="A-002")],
+        refinements_ended=[],
     )
     assert row()
+    lab3.book.found[rr.Memo].pop()
+    lab3.book.add(
+        rr.Memo,
+        "MEMO-0003",
+        refinements_underway=[],
+        refinements_ended=[types.SimpleNamespace(approach="A-002")],
+    )
+    assert row()  # listed as ended
     lab3.approval(1, "large_compute", "A-002", {"trials": [], "reserved_milli": 1})
     assert not row()
 

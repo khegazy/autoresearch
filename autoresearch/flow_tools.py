@@ -213,7 +213,7 @@ class WriteHandoff(tool_input(Handoff, "A")):  # type: ignore[misc]
 
 
 class WriteMemo(tool_input(Memo, "A")):  # type: ignore[misc]
-    """The A fields of a refinement memo; the lab adds the period, the node-hours each refinement spent and the approval each waiting change waits on."""
+    """The A fields of a refinement memo; the lab adds the period, the refinements that ended, the node-hours each refinement spent and the approval each waiting change waits on."""
 
 
 class SkipRefinement(Strict):
@@ -3527,7 +3527,11 @@ class FlowTools:
     def write_memo(self, agent: Agent, a: WriteMemo) -> dict[str, Any]:
         """Write the refinement memo (Plan L273; spec Sec. 3.3 ``memo``): the postdoc names the refinements underway and the direction changes waiting, the lab fills the rest.
 
-        The lab adds every live refinement (a refinement approach that is agreed and has not ended) that the postdoc left out, so none is missing. ``refinements_spent`` is each such refinement's charge in milli-node-hours, counted from the run records of its own ``agent`` trials
+        The lab adds every live refinement (a refinement approach that is agreed and has not ended) that the postdoc left out, so none is missing.
+        It also fills ``refinements_ended`` (D-254) with each refinement that is not live, ran at least one ``agent`` trial and is in no earlier memo's
+        ``refinements_ended``, so each is reported once, in the first memo after it ended. Its ``reason`` is written from the records: the report that
+        ended it and its mark, or the professor's ``refinement_reversal``, or else that it was abandoned. ``refinements_spent`` is the charge in milli-node-hours
+        of each listed, live and ended refinement, counted from the run records of its own ``agent`` trials
         (:meth:`~autoresearch.submission.Submission.spent`, the counter gate 8a reads). ``waiting_approvals`` maps each waiting item to the open
         ``direction_change`` approval request on it. The period starts where the previous memo's ended; the first starts with the oldest refinement.
         Text is checked for typed digits as in :meth:`write_digest_commentary`.
@@ -3535,8 +3539,8 @@ class FlowTools:
         Raises
         ------
         Refusal
-            ``invalid`` for a listed approach that is not a refinement, a waiting item with no open ``direction_change`` request,
-            or a digit typed outside a placeholder.
+            ``invalid`` for a listed approach that is not a refinement or that the lab reports as ended in this memo, a waiting item with no
+            open ``direction_change`` request, or a digit typed outside a placeholder.
         """
         sub = self.sub
         approaches = {r.id: r for r in list_records(sub.notebook, Approach)}
@@ -3548,8 +3552,15 @@ class FlowTools:
             (r, current_mark(decisions, r.id))
             for r in list_records(sub.notebook, Report)
         ]
-        live = [o.id for o in approaches.values() if o.refines is not None and o.status in ("agreed", "student_choice_stands") and not any(r.approach == o.id and m and approach_ended(r, m) for r, m in reports)]  # fmt: skip
+        by_report = {r.approach: f"Ended by report {r.id}, marked {m.value}." for r, m in reports if m and approach_ended(r, m)}  # fmt: skip
+        live = [o.id for o in approaches.values() if o.refines is not None and o.status in ("agreed", "student_choice_stands") and o.id not in by_report]  # fmt: skip
+        earlier = list_records(sub.notebook, Memo)
+        reported = {x.approach for m in earlier for x in m.refinements_ended}
+        reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
+        ended = [{"approach": o.id, "reason": "Reversed by the professor." if o.id in reversed_ else by_report.get(o.id, "Abandoned with no report and no reversal.")} for o in approaches.values() if o.refines is not None and o.id not in live and o.id not in reported and sub.spent(kinds={"agent"}, approach=o.id)[1]]  # fmt: skip
         listed = {x.approach for x in a.refinements_underway}
+        if clash := [x["approach"] for x in ended if x["approach"] in listed]:
+            raise Refusal("invalid", f"{', '.join(clash)} ended, and this memo reports it as ended; do not list it as underway")  # fmt: skip
         underway = [*(x.model_dump() for x in a.refinements_underway), *({"approach": x, "reason": "listed by the lab: the postdoc did not list this refinement"} for x in live if x not in listed)]  # fmt: skip
         texts = [
             *(x.reason for x in a.refinements_underway),
@@ -3568,11 +3579,11 @@ class FlowTools:
                 f"no open direction_change approval request on {', '.join(missing)}",
             )
         now = utc_now()
-        earlier = list_records(sub.notebook, Memo)
         start = max((m.period.end for m in earlier), default=min((r.created_at for r in approaches.values() if r.refines is not None), default=now))  # fmt: skip
         record = self.make(
             Memo, id=next_id(sub.notebook, Memo), originator=agent.lab_id, created_at=now, **{**a.model_dump(), "refinements_underway": underway}, period={"start": start, "end": now},
-            refinements_spent={x: sub.spent(kinds={"agent"}, approach=x)[0] for x in sorted(listed | set(live))},
+            refinements_ended=ended,
+            refinements_spent={x: sub.spent(kinds={"agent"}, approach=x)[0] for x in sorted(listed | set(live) | {x["approach"] for x in ended})},
             waiting_approvals={x.item: open_requests[x.item] for x in a.direction_changes_waiting},
         )  # fmt: skip
         write_record(sub.notebook, record)

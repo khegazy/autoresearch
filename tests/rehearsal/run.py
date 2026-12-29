@@ -2203,7 +2203,7 @@ def phase3_rows(ctx: Ctx, items: list[str]) -> list[tuple[str, Callable[[], obje
     def refinement_ran() -> bool:  # a refinement with a comparison round and no approval request, listed in a memo
         compared = {r["approach"] for r in runs(ctx, "agent") if r.get("comparison")} & {a.id for a in notebook_records(ctx, Approach) if a.refines}
         free = compared - {r.subject.target for r, _ in approvals(ctx)}
-        return bool(free & {x.approach for m in notebook_records(ctx, Memo) for x in m.refinements_underway})
+        return bool(free & {x.approach for m in notebook_records(ctx, Memo) for x in [*m.refinements_underway, *m.refinements_ended]})
 
     pinged: list[bool] = []
 
