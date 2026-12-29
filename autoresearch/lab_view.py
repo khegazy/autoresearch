@@ -491,6 +491,13 @@ class LabView:
             return {"decision": "allow", "reason": ""}
         if sub.lab.lab.phase >= 2 and (asked := [f.id for f in list_records(sub.notebook, Finding) if f.originator == me and any(not q.answered for q in f.questions)]):  # spec Sec. 5.4, Stop rule: never while a question on its own key finding is unanswered (Plan L401)  # fmt: skip
             return self.gate(me, False, f"Answer the open question on your finding {', '.join(asked)}: call answer_finding_question (lab_state lists the question).")  # fmt: skip
+        if (
+            not sub.leaving(me) and (owed := sub.owed_notes(me))
+        ):  # a moved student writes the note for the problem it left before it rests (R5-30)
+            return self.gate(me, False, f"Write the handoff note for {', '.join(owed[0].left)}, the problem you moved away from: call write_handoff.")  # fmt: skip
+        left = (
+            set() if sub.leaving(me) else sub.left_problems(me)
+        )  # an approach that ended on a problem the student left is no reason to rest: it works on, on the new one
         reports = [r for r in list_records(sub.notebook, Report) if r.originator == me]
         decisions = read_decisions(sub.decisions.path)
 
@@ -499,7 +506,7 @@ class LabView:
             return (
                 mark is None
                 or mark.value == "accepted_by_postdoc"
-                or approach_ended(report, mark)
+                or (approach_ended(report, mark) and report.problem not in left)
             )
 
         holds = (
@@ -508,7 +515,7 @@ class LabView:
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
-            or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
+            or not self.working_on(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
             or self.evaluating(me)  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
             or (self.checkers is not None and sub.lab.lab.phase >= 2 and self.checkers.awaited_by(me))  # a review or audit of its work is pending; ``review.submitted`` and ``audit.submitted`` wake it (spec Sec. 5.4, finding 10)
         )  # fmt: skip
@@ -841,7 +848,7 @@ class LabView:
         ):  # before the rules of live work: a request or trial of the student is not this approach's task
             task = "nothing; the approach was abandoned"
         elif ended:
-            task = "done; waiting to be replaced" if me in self.finished_students() else "done; you moved to another problem (write the handoff note for this one if you have not)" if approach.problem in sub.left_problems(me) else "writing the handoff note"  # fmt: skip
+            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if approach.problem not in sub.left_problems(me) or any(approach.problem in m.left for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
         elif approach.status == "proposed":
             task = f"waiting for the postdoc to agree to {approach.id}" + (
                 f" (request {note.id})" if note else ""

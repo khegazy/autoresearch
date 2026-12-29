@@ -875,7 +875,10 @@ class Direction(Record):
 class Move(Record):
     """The postdoc's proposal that a student move to another problem (phase 3, spec Sec. 5.2 ``propose_move``; R5-29, D-048).
 
-    ``status`` follows the student's answer (``FlowTools.answer_move``); ``left`` is set on an accept: the problems the student leaves.
+    ``status`` follows the student's answer (``FlowTools.answer_move``). An accept sets the rest: ``left``, the problems the student leaves;
+    ``keeps_session``, whether one of them waited on ``to_problem`` at that moment (the owner's one exception to a fresh agent at every
+    approach end, Q-PLAN-10 (c)); and ``handoff_due``, true until the student has written the handoff note for a problem it left
+    (``FlowTools.write_handoff``), false at once if it has no approach there to write one for.
     """
 
     KIND, PREFIX, PATH = "move", "MV", "moves/{id}.md"
@@ -884,6 +887,8 @@ class Move(Record):
     reason: Prose = own("A", min_length=1, max_length=600)
     status: Literal["open", "accepted", "declined"] = own("L", "open")
     left: list[ident("P")] = own("L", [])
+    keeps_session: bool = own("L", False)
+    handoff_due: bool = own("L", False)
 
 
 KINDS: dict[str, type[Record]] = {c.KIND: c for c in Record.__subclasses__()}

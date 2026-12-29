@@ -181,7 +181,7 @@ def test_an_accept_leaves_the_old_problem_and_the_lab_returns_the_unspent_share_
     lab = moving(tmp_path)
     in_flight(lab)
     propose(lab)
-    assert answer(lab) == {"ok": True, "move": "MV-0001", "decision": "accept"}
+    assert answer(lab) == {"ok": True, "move": "MV-0001", "decision": "accept", "next": "write the handoff note for P-001 now, with write_handoff; a fresh student takes your place afterwards"}  # fmt: skip
     [decision] = problem_moves(lab)
     assert '"value":"accept"' in decision.replace(" ", "") and "MV-0001" in decision and "I can help there" in decision and "lab_manager" in decision  # fmt: skip
     [move] = list_records(lab.notebook, Move)
@@ -212,7 +212,7 @@ def test_an_accept_leaves_the_old_problem_and_the_lab_returns_the_unspent_share_
         lab, lab.agent, "post_intent", "invalid", **{**intent, "problem": "P-002"}
     )  # no share yet
     assert lab.call(POSTDOC, "allocate_budget", problem="P-002", student=STUDENT, node_hours=2, trials=10)["ok"]  # fmt: skip
-    assert lab.call(lab.agent, "post_intent", **{**intent, "problem": "P-002"})["ok"]
+    assert "write the handoff note for P-001 first" in refused(lab, lab.agent, "post_intent", "invalid", **{**intent, "problem": "P-002"})  # the note for the problem left comes first; the kept-session test goes on from there  # fmt: skip
     assert lab.sub.allocations("P-002")[STUDENT]["trials"] == 10 and share(lab)["trials"] == count  # one pool does not feed the other  # fmt: skip
 
 
@@ -388,28 +388,69 @@ def test_a_proposal_may_wait_with_a_report_for_the_professors_mark_and_is_accept
     assert answer(lab)["ok"]
 
 
+WAIT = {"problem": "P-001", "waits_on": [{"problem": "P-002", "issue": "the loss of P-002 must be settled first"}]}  # fmt: skip
+INTENT = {"text": "a new idea", "problem": "P-002", "method_family": "pinn", "component_changed": "loss", "data_used": "none", "links": []}  # fmt: skip
+
+
 @pytest.mark.parametrize("waits", [True, False])
 def test_a_student_that_moved_to_the_problem_its_own_waits_on_keeps_its_session_after_the_handoff_note(tmp_path, waits):  # fmt: skip
     lab = moving(tmp_path)
     if waits:
-        assert lab.call(POSTDOC, "set_waiting", problem="P-001", waits_on=[{"problem": "P-002", "issue": "the loss of P-002 must be settled first"}])["ok"]  # fmt: skip
+        assert lab.call(POSTDOC, "set_waiting", **WAIT)["ok"]
     propose(lab)
-    answer(lab)
+    assert ("you keep this session afterwards" in answer(lab)["next"]) is waits
+    [move] = list_records(lab.notebook, Move)
+    assert (move.keeps_session, move.handoff_due) == (waits, True)
+    # the note for the problem left comes first: no new intent and no rest without it
+    assert lab.call(POSTDOC, "allocate_budget", problem="P-002", student=STUDENT, node_hours=2, trials=10)["ok"]  # fmt: skip
+    assert "write the handoff note for P-001 first" in refused(lab, lab.agent, "post_intent", "invalid", **INTENT)  # fmt: skip
+    gate = lab.view.stop(lab.agent)
+    assert gate["decision"] == "block" and "Write the handoff note for P-001" in gate["reason"]  # fmt: skip
     got = lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
     marker = lab.sub.state_dir / "agents" / STUDENT / "handoff"
     assert (
         got["ok"] and got["handoff"] == "HO-P-001"
     )  # the note for the problem it leaves is written either way
+    assert list_records(lab.notebook, Move)[0].handoff_due is False
     if waits:  # the owner's one exception (Q-PLAN-10 (c), R5-30): no marker, so the lab does not replace it
-        assert "you keep this session: P-001 waits on P-002" in got["session"]
+        assert "you keep this session: P-001 waited on P-002" in got["session"]
         assert not marker.exists() and STUDENT not in lab.view.finished_students()
-        assert lab.call(POSTDOC, "allocate_budget", problem="P-002", student=STUDENT, node_hours=2, trials=10)["ok"]  # fmt: skip
-        intent = {"text": "a new idea", "problem": "P-002", "method_family": "pinn", "component_changed": "loss", "data_used": "none", "links": []}  # fmt: skip
-        assert lab.call(lab.agent, "post_intent", **intent)[
+        assert (
+            lab.view.stop(lab.agent)["decision"] == "block"
+        )  # its ended approach on the problem it left is no reason to rest: it has a share of P-002
+        assert lab.call(lab.agent, "post_intent", **INTENT)[
             "ok"
         ]  # it works on, in the same session
+        assert "its handoff note is written" in refused(lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE)  # one note for a problem left  # fmt: skip
     else:  # any other move: a fresh agent takes the slot, as at every approach end (D-049)
         assert "session" not in got and marker.exists() and STUDENT in lab.view.finished_students()  # fmt: skip
+        assert lab.view.stop(lab.agent)["decision"] == "allow"  # it is leaving
+
+
+@pytest.mark.parametrize("when", ["after the accept", "cleared after the accept"])
+def test_whether_the_session_is_kept_is_settled_when_the_student_accepts(
+    tmp_path, when
+):
+    lab = moving(tmp_path)
+    if when == "cleared after the accept":
+        assert lab.call(POSTDOC, "set_waiting", **WAIT)["ok"]
+    propose(lab)
+    answer(lab)
+    assert lab.call(POSTDOC, "set_waiting", **{**WAIT, "waits_on": WAIT["waits_on"] if when == "after the accept" else []})["ok"]  # fmt: skip
+    got = lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
+    assert (
+        ("session" in got) is (when == "cleared after the accept")
+    )  # a wait set after the student agreed keeps no session; one cleared after it takes none away
+
+
+def test_a_student_with_no_approach_on_the_problem_it_leaves_owes_no_note(tmp_path):
+    lab = moving(tmp_path)
+    assert lab.call(POSTDOC, "allocate_budget", problem="P-001", student=PEER.lab_id, node_hours=1, trials=5)["ok"]  # fmt: skip
+    propose(lab, student=PEER.lab_id)
+    got = lab.call(PEER, "answer_move", move="MV-0001", decision="accept", reason="yes")
+    assert got["ok"] and "next" not in got
+    [move] = list_records(lab.notebook, Move)
+    assert (move.left, move.handoff_due) == (["P-001"], False) and lab.sub.owed_notes(PEER.lab_id) == []  # fmt: skip
 
 
 @pytest.mark.parametrize("dies_at", ["append_decision", "rewrite"])
@@ -437,9 +478,7 @@ def test_an_answer_cut_short_by_a_crash_is_completed_by_the_repeated_answer(tmp_
     assert answer(lab)["ok"]
     assert list_records(lab.notebook, Move)[0].status == "accepted" and len(problem_moves(lab)) == 1  # fmt: skip
     told = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "move.answered"]
-    assert len(told) == (
-        2 if dies_at == "append_decision" else 1
-    )  # the news is repeated rather than lost
+    assert len(told) == (1 if dies_at == "append_decision" else 2)  # the decision comes first; a crash after the news repeats it, with the same answer  # fmt: skip
 
 
 def test_the_share_of_the_problem_left_settles_while_the_student_runs_trials_on_the_new_one(tmp_path):  # fmt: skip

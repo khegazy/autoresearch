@@ -1596,6 +1596,17 @@ class Submission:
                 gone = (gone | set(move.left)) - {move.to_problem}
         return gone
 
+    def owed_notes(self, student: str) -> list[Move]:
+        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, oldest first: the one rule of "a moved student owes its note".
+
+        While one is owed the Stop gate blocks the student, a new intent is refused, and ``write_handoff`` for an approach on a problem of ``left`` settles it.
+        """
+        return [m for m in list_records(self.notebook, Move) if m.student == student and m.status == "accepted" and m.handoff_due]  # fmt: skip
+
+    def leaving(self, student: str) -> bool:
+        """Say whether ``student`` is leaving: it wrote a handoff note that brings a fresh agent (the marker of ``write_handoff``, D-084) or its record is ``replaced`` (D-219)."""
+        return (self.state_dir / "agents" / student / "handoff").exists() or self.agent_state(student) == "replaced"  # fmt: skip
+
     def refuse_if_leaving(self, agent: Agent) -> None:
         """Refuse (``invalid``) a new intent, approach note, amendment or trial from a student that is leaving; its successor takes the next step.
 
@@ -1605,7 +1616,7 @@ class Submission:
         and a trial in flight would put off its replacement (``LabView.finished_students``). The check and the replace's write
         of the record are not one step: a call that starts in the same instant as the replace may still pass.
         """
-        if (self.state_dir / "agents" / agent.lab_id / "handoff").exists() or self.agent_state(agent.lab_id) == "replaced":  # fmt: skip
+        if self.leaving(agent.lab_id):
             raise Refusal("invalid", "you are being replaced: a fresh student takes the next step (a new intent, approach note, amendment or trial). If your approach has ended and you have not written your handoff note, write it; if the lab asked you to wind down, call wound_down; then stop")  # fmt: skip
 
     def check_call(
