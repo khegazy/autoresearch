@@ -1793,7 +1793,7 @@ class FlowTools:
         decisions = read_decisions(sub.decisions.path)
         ended = any(r.approach == approach.id and (m := current_mark(decisions, r.id)) is not None and approach_ended(r, m) for r in list_records(sub.notebook, Report) if r.originator == agent.lab_id)  # fmt: skip
         if not ended:
-            evaluating = [c["candidate"] for c in self.trials.ranked(approach.problem) if c["approach"] == approach.id and c["status"] == "under_evaluation"]  # fmt: skip
+            evaluating = self.view.evaluating(approach=approach.id)
             why = f"its candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so finish the approach first. " if evaluating else ""  # fmt: skip
             raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor")  # fmt: skip
         fields = {
@@ -3296,7 +3296,12 @@ class FlowTools:
                 raise Refusal("invalid", f"{target} is not {'a refinement' if kind == 'refinement_reversal' else 'an approach'} that is still running")  # fmt: skip
             if kind == "approach_stop" and not reason:
                 raise Refusal("invalid", "stopping an approach needs a reason")
-            if any(c["status"] == "under_evaluation" and c["approach"] == target for c in self.trials.ranked(approach.problem)):  # as the agents see it, until the verdict's release: the refusal shows nothing hidden  # fmt: skip
+            # A stop cut short by a crash is repeated: the decision of the first call stands, with its kind and its reason, so the news never differs from it.
+            prior = next((d for d in marks if d.kind in ("refinement_reversal", "approach_stop") and d.target == target), None)  # fmt: skip
+            if prior is not None and prior.kind != kind:
+                raise Refusal("invalid", f"{target} is being stopped as {prior.kind}: repeat that")  # fmt: skip
+            reason = prior.reason if prior is not None else reason
+            if self.view.evaluating(approach=target):  # as the agents see it, on any problem, until the verdict's release: the refusal shows nothing hidden  # fmt: skip
                 raise Refusal("invalid", f"{target} has a candidate under evaluation: wait for its verdict, then stop the approach")  # fmt: skip
             for t in [t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent" and sub.state(t) in CANCELLABLE]:  # fmt: skip
                 try:
@@ -3342,14 +3347,11 @@ class FlowTools:
         else:
             raise Refusal("invalid", f"{kind} is not a tag the console sets")
         stops = kind in ("refinement_reversal", "approach_stop")
+        if stops and prior is None:  # the decision, then the news, then the record, which makes the approach no longer running: a crash between them leaves the call to be repeated, which decides once and tells once  # fmt: skip
+            append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
         if students and not (stops and any(e["event"] == "work.tagged" and e["subject"] == target and e["data"].get("tag") == kind for e in read_jsonl(sub.events.path))):  # fmt: skip
             emit(sub.events, "work.tagged", target, summary, data={"agent": sorted(students), "tag": kind})  # fmt: skip
-        if stops:  # the news, then the decision, then the record, which makes the approach no longer running: a crash between them leaves the call to be repeated, which tells nothing twice and writes one decision
-            if not any(
-                d.kind == kind and d.target == target
-                for d in read_decisions(sub.decisions.path)
-            ):
-                append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
+        if stops:
             self.rewrite(approach.model_copy(update={"status": "abandoned"}))
         return {"tagged": tagged}
 

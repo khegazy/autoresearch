@@ -431,13 +431,16 @@ class LabView:
         """
         return next((r.id for r in list_records(self.sub.notebook, Request) if r.student == student and r.status == "held"), "")  # fmt: skip
 
-    def evaluating(self, student: str) -> bool:
-        """Say whether a candidate of ``student`` is under hidden evaluation, as the agents see it (until its verdict's release time).
+    def evaluating(self, student: str | None = None, approach: str | None = None) -> list[str]:  # fmt: skip
+        """Return the candidates of ``student`` (or of ``approach``) under hidden evaluation, as the agents see it (until the verdict's release time).
+
+        Every problem is read, not only the student's own: from phase 3 a candidate may be judged on another problem (R5-24). This is the one
+        reader of "under evaluation" for the Stop gate, the handoff note and the professor's stop of an approach.
 
         The student may rest meanwhile (the Stop gate, D-085), and no person need act, so ``Control.idle`` does not report it
         idle: in P-005 an evaluation of 2 hours raised a false urgent ``agent.idle`` (live run, 21 Dec 2026; D-113).
         """
-        return any(c["status"] == "under_evaluation" and self.sub.find(Approach, c["approach"])[0].student == student for p in self.problems_of(student) for c in self.trials.ranked(p.id))  # fmt: skip
+        return [c["candidate"] for p in list_records(self.sub.notebook, Problem) for c in self.trials.ranked(p.id) if c["status"] == "under_evaluation" and (approach is None or c["approach"] == approach) and (student is None or self.sub.find(Approach, c["approach"])[0].student == student)]  # fmt: skip
 
     def blocks_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""

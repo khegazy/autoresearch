@@ -16,6 +16,7 @@ from autoresearch.records import (
     Approach,
     Candidate,
     Finding,
+    Problem,
     Report,
     Response,
     append_decision,
@@ -747,21 +748,27 @@ def test_a_crash_between_the_writes_of_a_stop_leaves_a_retry_that_tells_once_and
         find_record(lab.notebook, Approach, ident)[0].status == "agreed"
     )  # the record is last, so the retry is still accepted
     assert len(tagged_events(lab)) == 1 and len([d for d in read_decisions(lab.decisions.path) if d.kind == kind]) == 1  # fmt: skip
-    lab.flow.tag_work("professor", kind, ident, "no longer promising")
+    other = "approach_stop" if kind == "refinement_reversal" else "refinement_reversal"
+    with pytest.raises(Refusal, match=f"is being stopped as {kind}|is not a refinement"):  # the decision stands: the other kind would tell the students something else  # fmt: skip
+        lab.flow.tag_work("professor", other, ident, "another reason")
+    lab.flow.tag_work("professor", kind, ident, "another reason")
+    assert [d.reason for d in read_decisions(lab.decisions.path) if d.kind == kind] == ["no longer promising"]  # fmt: skip
     assert find_record(lab.notebook, Approach, ident)[0].status == "abandoned"
     assert len(tagged_events(lab)) == 1 and len([d for d in read_decisions(lab.decisions.path) if d.kind == kind]) == 1  # fmt: skip
 
 
-def test_a_stop_waits_for_the_verdict_of_a_candidate_under_evaluation_and_is_allowed_after_it(
-    tmp_path,
-):
+@pytest.mark.parametrize(
+    "judged_on", ["P-001", "P-002"]
+)  # its own problem, or another one it addresses (R5-24)
+def test_a_stop_waits_for_the_verdict_of_a_candidate_under_evaluation_and_is_allowed_after_it(tmp_path, judged_on):  # fmt: skip
     lab = world(tmp_path)
-    write_state_json(lab.tools.candidate_dir / "P-001" / "C-P-001-01.json", Candidate(id="C-P-001-01", problem="P-001", number=1, nominated_at=NOW, level=0.05, commit="e" * 40, approach="A-001", trials=[lab.t["a1"]], best_trials=[], review="passed", challenger_runs=[], best_runs=[], verdict="accepted", rounded_full_score=-1.5, evaluated_at=NOW))  # fmt: skip
+    write_record(lab.notebook, find_record(lab.notebook, Problem, "P-001")[0].model_copy(update={"id": "P-002"}))  # fmt: skip
+    write_state_json(lab.tools.candidate_dir / judged_on / f"C-{judged_on}-01.json", Candidate(id=f"C-{judged_on}-01", problem=judged_on, number=1, nominated_at=NOW, level=0.05, commit="e" * 40, approach="A-001", trials=[lab.t["a1"]], best_trials=[], review="passed", challenger_runs=[], best_runs=[], verdict="accepted", rounded_full_score=-1.5, evaluated_at=NOW))  # fmt: skip
     with pytest.raises(Refusal, match="wait for its verdict") as refused:
         lab.flow.tag_work("professor", "approach_stop", "A-001", "enough")
     assert refused.value.code == "invalid" and "accepted" not in str(refused.value)  # the same sentence for every outcome: it shows nothing the agents may not see  # fmt: skip
     assert find_record(lab.notebook, Approach, "A-001")[0].status == "agreed" and not tagged_events(lab)  # fmt: skip
-    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target="C-P-001-01", value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=f"C-{judged_on}-01", value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
     lab.flow.tag_work("professor", "approach_stop", "A-001", "enough")
     assert find_record(lab.notebook, Approach, "A-001")[0].status == "abandoned" and lab.sub.state(lab.t["a1"]) == "counted"  # the trials keep counting  # fmt: skip
 

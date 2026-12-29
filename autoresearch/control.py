@@ -664,7 +664,7 @@ class Control:
         abandon: Callable[[str, str], str] = lambda old, new: "",
         in_flight: Callable[[], bool] = bool,
         held: Callable[[str], str] = lambda student: "",
-        evaluating: Callable[[str], bool] = lambda student: False,
+        evaluating: Callable[[str], object] = lambda student: False,
         over_limit: Callable[[str], str | None] = lambda agent: None,
         checking: Callable[[str], bool] = lambda agent: True,
         void_review: Callable[[str, str], str] | None = None,
