@@ -14,7 +14,8 @@ shares, so no tool repeats it:
 3. **Result.** ``{"ok": true, ...}`` or ``{"ok": false, "code", "reason", "retry_after"}``.
    A refusal is an ordinary result (HTTP 200); it is reported to ``on_refusal`` under its code
    (a refusal of an attack, ``fetch_attack``), which is how the digest counts policy refusals
-   and how ``security.refused`` is raised (Section 6).
+   and how ``security.refused`` is raised (Section 6). The proxy writes the result's ``code``
+   (never its reason) as ``refused_rule`` of the request-log line, so the line shows which calls were refused.
 4. **Serialization.** Every call runs under one lock, in a worker thread (:func:`run_locked`),
    so that ``serve`` is the only writer of lab files (Section 9) and the event loop is never
    blocked by git, podman or the file system. The tool functions are therefore plain blocking

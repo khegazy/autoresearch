@@ -385,7 +385,8 @@ class RefusalMonitor:
     attack-class refusal is a ``security.refused`` event; ``pings.attack_refusals_pause`` of
     them from one agent within an hour pause that agent (``agent.paused``, cause
     ``security``). Policy refusals are counted per agent; past
-    ``pings.policy_refusals_per_hour`` in an hour, ``agent.policy_refusals`` is raised. A
+    ``pings.policy_refusals_per_hour`` in an hour, ``agent.policy_refusals`` is raised, with the
+    window's refusals counted by rule, most frequent first (rule codes only, never detail text). A
     lab tool's refusal of a rule in ``POLICY_REPEAT_SECONDS`` (a wrong argument, or "not yet": a review or audit still to come) with the same agent, rule and detail as one
     already counted within that rule's number of seconds is not counted again (a batch of
     identical calls is one mistake, a poll of a pending review is one wait, D-198, D-208). Every other refusal counts: the boundary rules
@@ -419,7 +420,9 @@ class RefusalMonitor:
             pause,
             clock,
         )
-        self._windows: dict[tuple[str, bool], deque[float]] = {}
+        self._windows: dict[
+            tuple[str, bool], deque[tuple[float, str]]
+        ] = {}  # per (agent, attack): (time, rule) of each refusal in the last hour
         self._counted: dict[
             tuple[str, str], dict[str, float]
         ] = {}  # per (agent, rule): the details counted within that rule's POLICY_REPEAT_SECONDS, oldest first (one window per table, so insertion order is expiry order)
@@ -447,8 +450,8 @@ class RefusalMonitor:
                     return
                 counted[detail] = now
             window = self._windows.setdefault((agent, attack), deque())
-            window.append(now)
-            while window and window[0] <= now - 3600:
+            window.append((now, rule))
+            while window and window[0][0] <= now - 3600:
                 window.popleft()
             limit = (
                 self._config.attack_refusals_pause
@@ -458,9 +461,14 @@ class RefusalMonitor:
             fired = len(window) >= limit
             if fired and attack:
                 self._pause(agent)
+            stamp, data = utc_now(now), {"agent": agent, "rule": rule}
+            if fired and not attack:
+                by_rule = Counter(
+                    r for _, r in window
+                ).most_common()  # before the window is emptied
+                data["rules"] = dict(by_rule)
             if fired:
                 window.clear()
-            stamp, data = utc_now(now), {"agent": agent, "rule": rule}
             if attack:
                 emit(
                     self._events,
@@ -484,7 +492,7 @@ class RefusalMonitor:
                     self._events,
                     "agent.policy_refusals",
                     agent,
-                    f"{agent} had more than {limit - 1} policy refusals in an hour",
+                    f"{agent} had more than {limit - 1} policy refusals in an hour ({', '.join(f'{r} {n}' for r, n in by_rule)})",
                     data=data,
                     at=stamp,
                 )
