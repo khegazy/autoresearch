@@ -16,11 +16,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from autoresearch.lab_tools import TOOLS_PATH, Refusal, make_handler
 from autoresearch.records import (
+    Approach,
     RunRecord,
     RunResult,
     append_decision,
     read_decisions,
     read_state_json,
+    write_record,
 )
 from autoresearch.submission import (
     CANCELLABLE,
@@ -44,6 +46,7 @@ from helpers import (
     end_job,
     events,
     make_agent,
+    make_phase1,
     make_submission,
     refusal,
     running_job,
@@ -798,8 +801,8 @@ def large(lab, **kwargs):
 
 @pytest.fixture
 def big(tmp_path):
-    """A lab whose approach asks for 20000 steps and whose student has a large allocation."""
-    lab = make_submission(
+    """A lab (with the flow tools, for a replace) whose approach asks for 20000 steps and whose student has a large allocation."""
+    lab = make_phase1(
         tmp_path,
         approach={"trial_steps": 20000},
         lab_changes=tight(
@@ -1061,6 +1064,71 @@ def test_beyond_the_open_request_cap_trials_wait_for_a_slot_and_the_request_is_f
     assert lab.sub.state(first["id"]) == "rejected"
     assert [r.subject.target for r, d in approvals(lab) if d is None] == ["A-002"]
     assert lab.sub.last[capped["id"]]["waiting_for"] == ["approval"]
+
+
+def test_an_open_request_on_a_handed_approach_goes_stale_at_once_and_is_filed_again_for_the_successor(
+    big,
+):
+    """D-255 follow-up: the request moves to the successor's name (cap and ``approval.needed``); the hand-over does not change the subject's hash, so it is the same subject."""
+    old, new = "student1-g1", make_agent("student1-g2")
+    [trial] = large(big)
+    [(request, _)] = approvals(big)
+    assert request.requested_by == old
+    big.flow.close_replaced(old, new.lab_id)
+    big.sub.step()
+    by_id = {r.id: (r, d) for r, d in approvals(big)}
+    [stale] = [d for r, d in by_id.values() if r.id == request.id]
+    assert (stale.value, stale.by) == ("stale", "lab_manager") and new.lab_id in stale.reason  # fmt: skip
+    refiled, decision = by_id["AR-0002"]
+    assert decision is None and refiled.requested_by == new.lab_id
+    assert refiled.subject == request.subject and refiled.sha256 == request.sha256
+    assert big.sub.last[trial["id"]]["approval"] == "AR-0002" and big.sub.last[trial["id"]]["waiting_for"] == ["approval"]  # fmt: skip
+    assert [e["data"]["agent"] for e in events(big, "approval.needed")] == [old, new.lab_id]  # fmt: skip
+    assert big.sub.runs[trial["id"]].student == old  # the run keeps its submitter
+    decide(big, refiled, "approve")
+    big.sub.step()
+    assert big.sub.state(trial["id"]) == "approved"
+
+
+def test_a_request_on_an_approach_that_was_not_handed_is_left_alone_by_a_replace(big):
+    [trial] = large(big)
+    big.flow.close_replaced(
+        "student9-g1", "student9-g2"
+    )  # another student, with no approach
+    big.sub.step()
+    assert [(r.id, d) for r, d in approvals(big)] == [("AR-0001", None)]
+    assert big.sub.last[trial["id"]]["approval"] == "AR-0001"
+
+
+def test_trials_the_cap_deferred_are_filed_for_the_successor_of_a_handed_approach(
+    tmp_path,
+):
+    lab = make_phase1(
+        tmp_path,
+        approach={"trial_steps": 20000},
+        lab_changes=tight(problem__default={"node_hours": 100, "trials": 100, "days": 7}, project={"test": 1000})
+        | {"communication": {"max_open_requests": 1}},
+    )  # fmt: skip
+    old, new = "student1-g1", make_agent("student1-g2")
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target=old, value={"problem": "P-001", "node_hours_milli": 100000, "trials": 50})  # fmt: skip
+    path = next(lab.notebook.glob("problems/*/approaches/A-001.md"))
+    (path.parent / "A-002.md").write_text(
+        path.read_text().replace("id: A-001", "id: A-002")
+    )
+    first = submit(lab)["trials"][0]  # the old student's one open request
+    capped = submit(lab, approach="A-002")["trials"][0]
+    assert capped["waiting_for"] == ["approval_cap"]
+    record, body = lab.sub.find(Approach, "A-001")
+    write_record(
+        lab.notebook, record.model_copy(update={"status": "abandoned"}), body
+    )  # stays with the old student; only A-002 is handed
+    lab.flow.close_replaced(old, new.lab_id)
+    lab.sub.step()
+    assert lab.sub.last[first["id"]]["waiting_for"] == ["approval"]
+    filed = {r.subject.target: r.requested_by for r, d in approvals(lab) if d is None}
+    assert filed == {"A-001": old, "A-002": new.lab_id}  # each under its own cap
+    assert lab.sub.last[capped["id"]]["waiting_for"] == ["approval"]
+    assert lab.sub.runs[capped["id"]].student == old
 
 
 def test_a_request_whose_trials_are_all_gone_closes_as_stale_on_the_next_step(big):
