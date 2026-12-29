@@ -1379,6 +1379,24 @@ def test_a_failed_submission_is_submit_error_unless_slurm_names_a_limit_and_then
     assert lab.sub.spent(problem="P-001") == (0, 0)
 
 
+def test_a_trial_cancelled_in_an_earlier_attempt_is_in_no_job_of_a_later_one(tmp_path):
+    """D-256, low finding: ``in_job`` counted it, so the later attempt's trials were charged the size of a job one trial larger."""
+    clock = Clock()
+    lab = make_submission(tmp_path, clock=clock)
+    a, b, c = (t["id"] for t in submit(lab, seeds=[0, 1, 2])["trials"])
+    lab.sub.step()
+    lab.api.set("e1", "failed", error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit")  # fmt: skip
+    lab.sub.step()
+    cancel(lab, a)  # cancelled while the batch waits, with the label of attempt 1
+    assert lab.sub.state(a) == "cancelled" and lab.sub.results[a].experiment_label
+    assert lab.sub.in_job([a, b, c]) == [b, c]
+    clock.advance(seconds=6)
+    lab.sub.step()
+    assert [e["meta"]["lab_attempt"] for e in lab.api.experiments.values()] == [1, 2]
+    assert lab.sub.in_job([a, b, c]) == [b, c]
+    assert lab.sub.charges([a, b, c])[a] == 0 and lab.sub.charges([a, b, c])[b] == lab.sub.job_milli(lab.sub.walltime([b, c]), 2) // 2  # fmt: skip
+
+
 def test_the_server_refusing_the_experiment_fails_the_batch_and_an_outage_waits_and_tries_again(
     tmp_path,
 ):

@@ -2043,8 +2043,17 @@ class Submission:
 
         The one size of a batch: :meth:`charges`, :meth:`lanes` and ``add_batch`` use it, as does
         ``launch`` (which asks Slurm for the ``approved`` ones, none of them cancelled).
+
+        A trial cancelled in an earlier attempt is in no job of a later one (D-256, low finding): its label is not the label of the batch's
+        current experiment, or that experiment has ended and a ``pending`` or ``approved`` trial waits to go into the next attempt.
         """
-        return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
+        job = self.experiment.get(self.runs[trials[0]].batch) if trials else None
+        again = bool(
+            job
+            and job["ended"]
+            and any(self.state(t) in ("pending", "approved") for t in trials)
+        )
+        return [t for t in trials if self.state(t) != "cancelled" or (not again and job and (r := self.results.get(t)) is not None and r.experiment_label == job["label"])]  # fmt: skip
 
     def observed_s(self, commit: str, template: str, steps: int) -> float | None:
         """Return the shortest clean run time in seconds of this commit, template and step count among the runs the lab has seen, or ``None`` if it has seen none (D-088).
