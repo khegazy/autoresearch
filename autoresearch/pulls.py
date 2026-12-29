@@ -699,7 +699,7 @@ class Pulls:
                 self.project, "rev-parse", "--verify", self.sub.lab.project.main_ref
             ),
         )
-        before, self.included = self.included, set()
+        self.included = set()
         for pr in ready:
             merged = merge_commit(self.project, tip, pr.head, f"pending: {pr.id}")
             if merged is None:
@@ -713,8 +713,8 @@ class Pulls:
         self.dirty = False
         for pr in ready:
             if (
-                pr.id in self.included - before
-            ):  # a problem that waits on this one is asked to review its entry (R5-23)
+                pr.id in self.included
+            ):  # a problem that waits on this one is asked once, by the journal, to review its entry (R5-23)
                 sub.ask_waiting_review(
                     pr.problem, f"put code of {pr.id} on the pending branch"
                 )

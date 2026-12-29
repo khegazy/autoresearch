@@ -107,6 +107,7 @@ from autoresearch.records import (
     record_path,
     record_sha256,
     tool_input,
+    waits_now,
     write_record,
 )
 from autoresearch.rread import CONFIG_BYTES
@@ -2287,15 +2288,17 @@ class FlowTools:
                 or "none"
             )
             emit(sub.events, "key_finding.finalized", f.id, f"the responses to key finding {f.id} are unsealed: {tally}; {len(sealed.expected) - len(sealed.entries)} of {len(sealed.expected)} did not answer")  # fmt: skip
-            self.review_answers(
-                f, {who: e.value for who, e in sealed.entries.items()}
-            )  # once: only the call that unsealed gets here
+        self.review_answers(f, {**{who: e.value for who, e in sealed.entries.items()}, **{who: r.response for who, r in f.responses.items()}})  # fmt: skip
 
     def review_answers(self, f: Finding, answers: dict[str, str]) -> None:
         """For each unsealed ``use`` or ``test`` answer, ask the postdoc to review the entry of each problem of its student that waits on a problem of ``f`` (R5-23).
 
-        Called only once an answer is public (:meth:`settle_finding` at the unsealing, :meth:`respond_key_finding` after it): while responses are sealed, no event may show that or what a student answered.
+        Called by :meth:`settle_finding` at every pass, and only for a finding whose responses are unsealed (the unsealed entries and the answers after
+        the unsealing): while they are sealed, no event may show that or what a student answered. Each prompt is told once, from the journal
+        (:meth:`~autoresearch.submission.Submission.ask_waiting_review`), so a crash between the unsealing and the prompts loses none and a repeat sends none twice.
         """
+        if not any(p.waits_on for p in list_records(self.sub.notebook, Problem)):
+            return
         for who, response in answers.items():
             if response in ("use", "test"):
                 mine = {p.id for p in self.view.problems_of(who)}
@@ -2461,10 +2464,6 @@ class FlowTools:
                 )
             )
         self.settle_finding(sub.find(Finding, f.id)[0])
-        if (
-            sealed.unsealed_at is not None
-        ):  # an answer after the unsealing is public at once; before it, ``settle_finding`` tells at the unsealing
-            self.review_answers(f, {me: a.response})
         effective = (
             a.response != "stop" or f.status == "replicated" or f.warranted is True
         )
@@ -3469,15 +3468,19 @@ class FlowTools:
     def set_waiting(self, agent: Agent, a: SetWaiting) -> dict[str, Any]:
         """Set what a problem waits on, or clear it with an empty list (R5-23); the postdoc's tool, called also for the professor by the console and for the lab by :meth:`step`.
 
-        The problem record's ``waits_on`` is written first, then a ``waiting`` decision (its time starts or ends the stop of the problem's day clock, gate 7:
-        :meth:`~autoresearch.submission.Submission.problem_age`), then ``problem.waiting`` tells the students on the problem, and the postdoc too when it did
-        not make the change. A call that is repeated after a crash changes nothing more.
+        The ``waiting`` decision is written first (its time starts or ends the stop of the problem's day clock, gate 7:
+        :meth:`~autoresearch.submission.Submission.problem_age`), then the problem record's ``waits_on``, then ``problem.waiting`` tells the students on the problem,
+        and the postdoc too when it did not make the change. The decision log is what the clock reads, so a crash between the two writes leaves the clock right and
+        :meth:`step` brings the record to the decision. A call repeated after a crash writes what is missing and no second decision; one that changes nothing
+        writes and tells nothing. A completion summary of a problem waited on (a closing report the professor approved) closes that problem, so it needs no prompt of its own:
+        :meth:`step` removes the entry and tells the postdoc and the students.
 
         Raises
         ------
         Refusal
-            ``invalid`` for an unknown problem, a problem listed twice or more, the problem itself, a listed problem that is unknown or closed, or a list that
-            makes a cycle (the problem is reachable from a listed one through the ``waits_on`` of the others).
+            ``invalid`` for an unknown problem, a closed problem that is set to wait (the lab's own clearing may leave a closed problem a shorter list), a problem listed
+            twice or more, the problem itself, a listed problem that is unknown or closed, or a list that makes a cycle (the problem is reachable from a listed one
+            through the ``waits_on`` of the others).
         """
         sub, me = self.sub, agent.lab_id
         try:
@@ -3493,7 +3496,12 @@ class FlowTools:
             raise Refusal(
                 "invalid", f"list each problem once, and not {problem.id} itself"
             )
-        if bad := sorted(set(listed) - (graph.keys() - sub.closed_problems())):
+        closed = sub.closed_problems()
+        if bad := sorted(set(listed) - (graph.keys() - closed)) or (
+            [problem.id]
+            if listed and problem.id in closed and me != "lab_manager"
+            else []
+        ):
             raise Refusal("invalid", f"{', '.join(bad)} is not an open problem")
         seen, todo = set(), list(listed)
         while todo:  # a cycle: the problem is reachable from a listed one
@@ -3502,10 +3510,15 @@ class FlowTools:
             if q not in seen:
                 seen.add(q)
                 todo += graph[q]
-        self.rewrite(
-            self.make(Problem, **{**problem.model_dump(), "waits_on": a.waits_on})
+        value = [w.model_dump() for w in a.waits_on]
+        fresh = (
+            waits_now(read_decisions(sub.decisions.path)).get(problem.id, []) != value
         )
-        append_decision(sub.decisions, kind="waiting", by=me, target=problem.id, value={"waits_on": [w.model_dump() for w in a.waits_on]}, reason="a problem it waited on closed" if me == "lab_manager" else None, at=utc_now(sub.clock().timestamp()))  # fmt: skip
+        if not fresh and problem.waits_on == a.waits_on:
+            return {"problem": problem.id, "waits_on": listed}  # nothing to change
+        if fresh:
+            append_decision(sub.decisions, kind="waiting", by=me, target=problem.id, value={"waits_on": value}, reason="a problem it waited on closed" if me == "lab_manager" else None, at=utc_now(sub.clock().timestamp()))  # fmt: skip
+        self.rewrite(self.make(Problem, **{**problem.model_dump(), "waits_on": a.waits_on}))  # fmt: skip
         told = sorted({*self.view.students_on(problem.id), "postdoc"} - {me})
         emit(sub.events, "problem.waiting", problem.id, f"{problem.id} " + (f"waits on {', '.join(listed)}: its day clock stops, work on other open work of the problem meanwhile" if listed else "waits on no problem: its day clock runs again"), data={"agent": told})  # fmt: skip
         return {"problem": problem.id, "waits_on": listed}
@@ -3837,9 +3850,14 @@ class FlowTools:
         if self.sub.lab.lab.phase >= 2:
             self.step_findings()
         if self.sub.lab.lab.phase >= 3:
-            closed = self.sub.closed_problems()
-            for p in list_records(
-                self.sub.notebook, Problem
-            ):  # a problem that closed no longer blocks (R5-23)
-                if any(w.problem in closed for w in p.waits_on):
+            closed, now = self.sub.closed_problems(), waits_now(read_decisions(self.sub.decisions.path))  # fmt: skip
+            for p in list_records(self.sub.notebook, Problem):
+                if (
+                    now.get(p.id, []) != [w.model_dump() for w in p.waits_on]
+                ):  # a crash between the decision and the record: the decision is what the clock reads (R5-23)
+                    p = self.make(Problem, **{**p.model_dump(), "waits_on": now.get(p.id, [])})  # fmt: skip
+                    self.rewrite(p)
+                if any(
+                    w.problem in closed for w in p.waits_on
+                ):  # a problem that closed no longer blocks
                     self.set_waiting(SimpleNamespace(lab_id="lab_manager"), SetWaiting(problem=p.id, waits_on=[w for w in p.waits_on if w.problem not in closed]))  # fmt: skip

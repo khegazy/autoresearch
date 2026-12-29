@@ -69,6 +69,7 @@ from autoresearch.records import (
     list_records,
     read_decisions,
     waiting_spans,
+    waits_now,
     write_record,
 )
 from autoresearch.submission import FINISHED, POOLED, DigestConfig, Submission
@@ -324,8 +325,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
     if (
         s.phase >= 3
     ):  # the problems that wait on others (R5-23): the ids they wait on and the days of the present wait, never the issue's text
-        last = {d.target: d for d in decisions if d.kind == "waiting"}
-        facts["problems_waiting"] = {p: {"on": [w["problem"] for w in d.value["waits_on"]], "days": (dt.datetime.fromisoformat(s.until) - waiting_spans(decisions, p)[-1][0]).days} for p, d in sorted(last.items()) if d.value["waits_on"]}  # fmt: skip
+        facts["problems_waiting"] = {p: {"on": [w["problem"] for w in waits], "days": (dt.datetime.fromisoformat(s.until) - waiting_spans(decisions, p)[-1][0]).days} for p, waits in sorted(waits_now(decisions).items()) if waits}  # fmt: skip
     memo = None
     if (
         s.phase >= 3

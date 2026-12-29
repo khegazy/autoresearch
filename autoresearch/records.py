@@ -1515,6 +1515,14 @@ def read_decisions(path: Path) -> list[Decision]:
     )
 
 
+def waits_now(decisions: list[Decision]) -> dict[str, list[dict[str, str]]]:
+    """Return what each problem with a ``waiting`` decision waits on now, ``{problem: [{problem, issue}]}``: the value of its newest decision (R5-23).
+
+    The decision log is what the day clock reads, so it is also what a problem record's ``waits_on`` is repaired to (:meth:`~autoresearch.flow_tools.FlowTools.step`).
+    """
+    return {d.target: d.value["waits_on"] for d in decisions if d.kind == "waiting"}
+
+
 def waiting_spans(
     decisions: list[Decision], problem: str
 ) -> list[tuple[datetime, datetime | None]]:

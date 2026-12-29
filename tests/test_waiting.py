@@ -5,9 +5,11 @@
 
 from datetime import timedelta
 
+import autoresearch.flow_tools as ft
 import pytest
 from autoresearch.digest import DigestState, build_digest
 from autoresearch.durable import read_jsonl
+from autoresearch.flow_tools import SetWaiting
 from autoresearch.pings import Event
 from autoresearch.records import (  # fmt: skip
     KINDS,
@@ -29,7 +31,9 @@ from test_findings import POSTDOC as POSTDOC_AGENT
 from test_findings import READER, everything_an_agent_can_read, pushed, scored
 from test_flow_tools import POSTDOC, refused
 
-SECOND = timedelta(seconds=2)  # a decision's time is kept to the second
+SECOND = timedelta(
+    seconds=5
+)  # the times of a problem and a decision are kept to the second, and the test's own work takes a moment
 
 
 def waiting(lab, problem="P-002", *waits_on, tool="set_waiting", agent=POSTDOC):
@@ -219,6 +223,120 @@ def test_at_phase_2_the_step_clears_nothing(tmp_path):
     assert not [d for d in read_decisions(lab.decisions.path) if d.kind == "waiting"]
 
 
+def waiting_decisions(lab, by=None):
+    return [
+        d
+        for d in read_decisions(lab.decisions.path)
+        if d.kind == "waiting" and by in (None, d.by)
+    ]
+
+
+def crash_once(monkeypatch, name, when=lambda *a, **k: True):
+    """Make ``flow_tools.<name>`` raise ``RuntimeError`` at its next call that ``when`` accepts (``serve`` died there), then work again."""
+    real, hit = getattr(ft, name), []
+
+    def crashing(*args, **kwargs):
+        if not hit and when(*args, **kwargs):
+            hit.append(1)
+            raise RuntimeError("serve died")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ft, name, crashing)
+
+
+def set_directly(lab, problem, *waits_on):
+    """Call ``FlowTools.set_waiting`` itself: the tool handler would turn a crash into an error answer."""
+    return lab.flow.set_waiting(
+        POSTDOC,
+        SetWaiting(
+            problem=problem, waits_on=[{"problem": p, "issue": i} for p, i in waits_on]
+        ),
+    )
+
+
+def writes_problem(notebook, record, *args, **kwargs):
+    return isinstance(record, Problem)
+
+
+def test_a_crash_between_the_decision_and_the_record_of_a_set_leaves_the_clock_right_and_a_repeat_ends_with_one_decision(
+    tmp_path, monkeypatch
+):
+    lab = lab3(tmp_path, clock=Clock())
+    crash_once(monkeypatch, "write_record", writes_problem)
+    with pytest.raises(RuntimeError):
+        set_directly(lab, "P-002", ("P-001", "x"))
+    assert (
+        entries(lab) == [] and len(waiting_decisions(lab)) == 1
+    )  # the clock reads the decision: stopped, as the postdoc asked
+    lab.flow.step()  # the next pass brings the record to the decision, writing no second one
+    assert entries(lab) == [("P-001", "x")] and len(waiting_decisions(lab)) == 1
+
+
+def test_a_repeated_set_after_a_crash_between_the_two_writes_writes_the_record_and_no_second_decision(
+    tmp_path, monkeypatch
+):
+    lab = lab3(tmp_path, clock=Clock())
+    crash_once(monkeypatch, "write_record", writes_problem)
+    with pytest.raises(RuntimeError):
+        set_directly(lab, "P-002", ("P-001", "x"))
+    assert waiting(lab, "P-002", ("P-001", "x"))["ok"]
+    assert entries(lab) == [("P-001", "x")] and len(waiting_decisions(lab)) == 1
+    assert len(events_of(lab, "problem.waiting")) == 1
+    assert waiting(lab, "P-002", ("P-001", "x"))["ok"] and len(waiting_decisions(lab)) == 1 and len(events_of(lab, "problem.waiting")) == 1  # a repeat that changes nothing tells nothing  # fmt: skip
+
+
+def test_a_crash_before_the_decision_changes_nothing_and_a_repeat_works(
+    tmp_path, monkeypatch
+):
+    lab = lab3(tmp_path, clock=Clock())
+    crash_once(
+        monkeypatch, "append_decision", lambda *a, **k: k.get("kind") == "waiting"
+    )
+    with pytest.raises(RuntimeError):
+        set_directly(lab, "P-002", ("P-001", "x"))
+    assert entries(lab) == [] and waiting_decisions(lab) == []
+    assert waiting(lab, "P-002", ("P-001", "x"))["ok"] and entries(lab) == [("P-001", "x")] and len(waiting_decisions(lab)) == 1  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("name", "when"),
+    [
+        ("write_record", writes_problem),
+        ("append_decision", lambda *a, **k: k.get("kind") == "waiting"),
+    ],
+)
+def test_a_crash_in_the_labs_clearing_does_not_leave_the_day_clock_stopped_for_ever(
+    tmp_path, monkeypatch, name, when
+):
+    clock = Clock()
+    lab = lab3(tmp_path, clock=clock)
+    waiting(lab, "P-002", ("P-001", "x"))
+    close_problem(lab, "P-001")
+    crash_once(monkeypatch, name, when)
+    with pytest.raises(RuntimeError):
+        lab.flow.step()  # died between the two writes, or before the first
+    lab.flow.step()  # restart: the decision and the record are brought together, the clearing is done
+    assert entries(lab) == [] and len(waiting_decisions(lab, "lab_manager")) == 1
+    clock.advance(days=100)
+    assert lab.sub.problem_age(
+        find_record(lab.notebook, Problem, "P-002")[0]
+    ) > timedelta(days=50)
+
+
+def test_a_closed_problem_cannot_be_set_to_wait_but_the_lab_may_shorten_its_list(
+    tmp_path,
+):
+    lab = lab_with_three(tmp_path)
+    waiting(lab, "P-002", ("P-001", "a"), ("P-003", "b"))
+    close_problem(lab, "P-002")
+    assert "not an open problem" in refused(lab, POSTDOC, "set_waiting", "invalid", problem="P-002", waits_on=[{"problem": "P-003", "issue": "x"}])  # fmt: skip
+    assert waiting(lab, "P-002")["ok"]  # clearing a closed problem is allowed
+    waiting(lab, "P-001", ("P-003", "c"))
+    close_problem(lab, "P-003")  # P-003 closes while P-001 waits on it; P-001 is open
+    lab.flow.step()
+    assert entries(lab, "P-001") == []
+
+
 # ------------------------------------------------------------------------------ the day clock (gate 7)
 
 
@@ -351,6 +469,41 @@ def test_no_review_prompt_shows_a_sealed_answer_and_each_answer_is_told_once_whe
     assert len(reviews(lab)) == len(posted) + 1  # once
     assert lab.call(make_agent("student3-g1"), "respond_key_finding", finding=finding, response="test", reason="r")["ok"]  # fmt: skip
     assert len(reviews(lab)) == len(posted) + 2 and "student3-g1 answered test" in events_of(lab, "waiting.review")[-1]["summary"]  # fmt: skip
+
+
+def test_a_crash_after_the_unsealing_loses_no_answer_prompt_and_a_repeat_sends_none_twice(
+    tmp_path, monkeypatch
+):
+    lab = lab3(tmp_path, clock=Clock())
+    lab.sessions.load = lambda: ({a: None for a in ("postdoc", "student1-g1", "student2-g1", "student3-g1")}, {})  # fmt: skip
+    waiting(lab, "P-002", ("P-001", "x"))
+    finding = pushed(lab)
+    assert lab.call(READER, "respond_key_finding", finding=finding, response="use", reason="r")["ok"]  # fmt: skip
+    lab.sub.clock.__self__.advance(hours=25)  # past the deadline
+    real = ft.FlowTools.review_answers
+    hit = []
+
+    def dies(self, *args):
+        if not hit:
+            hit.append(1)
+            raise RuntimeError("serve died")
+        return real(self, *args)
+
+    monkeypatch.setattr(ft.FlowTools, "review_answers", dies)
+    with pytest.raises(RuntimeError):
+        lab.flow.step()  # unsealed and told, then died before the prompts
+    for _ in range(2):
+        lab.flow.step()
+    assert (
+        len(
+            [
+                e
+                for e in events_of(lab, "waiting.review")
+                if "student2-g1 answered use" in e["summary"]
+            ]
+        )
+        == 1
+    )
 
 
 def test_a_hidden_id_in_an_issue_is_masked_where_it_is_shown(tmp_path):
