@@ -1322,6 +1322,7 @@ def test_a_candidate_is_judged_on_another_problem_by_its_numbering_pool_and_refe
         ("informs", 3, "invalid"),
         ("unrelated", 3, "invalid"),
         ("addresses", 1, "not_offered"),
+        ("addresses", 2, "not_offered"),
     ],
 )
 def test_a_problem_other_than_the_approachs_is_refused_unless_the_intent_addresses_it_and_the_lab_is_at_phase_3(tmp_path, answer, phase, code):  # fmt: skip
@@ -1354,3 +1355,60 @@ def test_a_problem_whose_opening_runs_are_not_finished_or_that_is_closed_is_refu
     append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
     closed = nominate(lab, problem="P-002")
     assert closed["code"] == "invalid" and "not open" in closed["reason"] and lab.tools.candidates() == []  # fmt: skip
+
+
+def foreign(lab, number, verdict, released=True, commit="d" * 40):
+    """Write a candidate of A-001 on P-002, as the lab does, with the ``acceptance`` entry if ``released``."""
+    ident = f"C-P-002-{number:02d}"
+    record = Candidate(id=ident, problem="P-002", number=number, nominated_at=utc_now(), level=0.01, commit=commit, approach="A-001", trials=[], best_trials=[], review="passed", challenger_runs=[], best_runs=[], verdict=verdict)  # fmt: skip
+    path = lab.tools.candidate_dir / "P-002" / f"{ident}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(record.model_dump_json())
+    if released:
+        append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=ident, value={"verdict": verdict, "rounded_full_score": 0.1})  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("verdict", "released"),
+    [
+        ("accepted", True),
+        ("rejected", True),
+        ("accepted", False),
+        ("not_judged", False),
+    ],
+)
+def test_an_approach_gets_one_nomination_on_a_problem_that_is_not_its_own_whatever_the_first_ones_state(tmp_path, verdict, released):  # fmt: skip
+    lab = cross_lab(tmp_path)
+    foreign(
+        lab, 1, verdict, released
+    )  # a not_judged verdict that is not released yet is not shown, so it counts
+    refused = nominate(lab, problem="P-002")
+    assert refused["code"] == "invalid" and "one nomination on a problem that is not its own" in refused["reason"]  # fmt: skip
+    assert len(lab.tools.candidates("P-002")) == 1 and hidden_runs(lab) == []
+    assert (
+        nominate(lab)["candidate"] == "C-P-001-01"
+    )  # the approach's own problem has no such limit
+
+
+def test_a_foreign_nomination_after_a_released_not_judged_is_allowed_and_two_of_them_end_it(tmp_path):  # fmt: skip
+    lab = cross_lab(tmp_path)
+    foreign(lab, 1, "not_judged", commit="c" * 40)
+    assert (
+        nominate(lab, problem="P-002")["candidate"] == "C-P-002-02"
+    )  # the not_judged one does not count
+    lab2 = cross_lab(tmp_path / "two")
+    foreign(lab2, 1, "not_judged", commit="c" * 40)
+    foreign(lab2, 2, "not_judged", commit="b" * 40)
+    assert (
+        nominate(lab2, problem="P-002")["code"] == "invalid"
+    )  # two released not_judged end it
+
+
+def test_a_refining_approach_is_refused_on_a_problem_that_is_not_its_own(tmp_path):
+    lab = cross_lab(tmp_path)
+    approach, body = lab.sub.find(Approach, "A-001")
+    write_record(
+        lab.notebook, approach.model_copy(update={"refines": "baseline"}), body
+    )
+    refused = nominate(lab, problem="P-002")
+    assert refused["code"] == "invalid" and lab.tools.candidates("P-002") == [] and not lab.sub.reservations  # fmt: skip

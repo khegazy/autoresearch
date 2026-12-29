@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import pytest
+from autoresearch import flow_tools as flow_module
 from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import FlowTools
 from autoresearch.records import (
+    Approach,
     Candidate,
     Problem,
     append_decision,
@@ -139,12 +141,12 @@ def test_a_share_lowered_to_a_reserved_charge_is_lowered_again_when_the_charge_s
 
 
 def refund_lab(tmp_path, share=0.25, phase=3, trials=8):
-    """A lab whose A-001 (student1-g1, on P-001) ran ``trials`` trials; P-002 and P-003 exist. Every job ran 60 s on one node and its charge is measured."""
+    """A lab whose A-001 (student1-g1, on P-001) ran ``trials`` trials; P-002, P-003 and P-004 exist. Every job ran 60 s on one node and its charge is measured."""
     changes = {"lab": {**SUBMISSION_LAB["lab"], "phase": phase}, "budget": {**SUBMISSION_LAB["budget"], "cross_problem_refund_share": share}}  # fmt: skip
     lab = make_phase1(tmp_path, lab_changes=changes)
-    for number in (2, 3):
+    for number in (2, 3, 4):
         write_record(lab.notebook, Problem(id=f"P-{number:03d}", question="q", success_test="s", baseline="b", site="test", originator="postdoc", created_at=utc_now()))  # fmt: skip
-    lab.sub.ready |= {"P-001", "P-002", "P-003"}
+    lab.sub.ready |= {"P-001", "P-002", "P-003", "P-004"}
     made = lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=list(range(trials)), approach="A-001"))["trials"]  # fmt: skip
     lab.sub.step()
     labels = [f"e{n}" for n in range(1, -(-trials // 4) + 1)]  # four trials to a job
@@ -338,3 +340,51 @@ def test_a_trial_made_after_the_nomination_adds_nothing_to_the_credit(tmp_path):
     lab.flow.step()
     [decision] = refunds(lab)
     assert decision.value["refund"] == {"candidate": "C-P-002-01", "node_hours_milli": 5, "trials": 1}  # the first job: a quarter of 20 and of 4  # fmt: skip
+
+
+def test_the_refunds_of_one_approach_together_never_exceed_what_it_was_charged(
+    tmp_path,
+):
+    lab = refund_lab(
+        tmp_path, share=0.6
+    )  # charged 40 milli-node-hours and 8 trials: 24 and 4 for the first problem
+    for problem in ("P-002", "P-003", "P-004"):
+        judged(lab, problem)
+        lab.flow.step()
+    got = [d.value["refund"] for d in refunds(lab)]
+    assert [(r["node_hours_milli"], r["trials"]) for r in got] == [(24, 4), (16, 4), (0, 0)]  # the second is cut to what is left, the third to nothing  # fmt: skip
+    assert (
+        len(news(lab)) == 2
+    )  # a refund cut to zero says nothing, but its decision is written once
+    lab.flow.step()
+    assert len(refunds(lab)) == 3
+
+
+def test_a_takeover_keeps_the_earlier_students_trials_in_the_amount(tmp_path):
+    lab = refund_lab(tmp_path)
+    approach, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, approach.model_copy(update={"student": "student2-g1"}), body)  # the trials were made by student1-g1  # fmt: skip
+    judged(lab, "P-002")
+    lab.flow.step()
+    [decision] = refunds(lab)
+    assert (decision.target, decision.value["refund"]["node_hours_milli"], decision.value["refund"]["trials"]) == ("student2-g1", 10, 2)  # fmt: skip
+
+
+def test_a_crash_between_the_news_and_the_decision_repeats_the_news_and_credits_once(tmp_path, monkeypatch):  # fmt: skip
+    lab = refund_lab(tmp_path)
+    judged(lab, "P-002")
+    real = flow_module.append_decision
+
+    def crash(*args, **kwargs):
+        raise OSError("the log could not be written")
+
+    monkeypatch.setattr(flow_module, "append_decision", crash)
+    with pytest.raises(OSError, match="could not be written"):
+        lab.flow.step()
+    assert len(news(lab)) == 1 and refunds(lab) == []
+    monkeypatch.setattr(flow_module, "append_decision", real)
+    lab.flow.step()
+    lab.flow.step()
+    assert (
+        len(news(lab)) == 2 and len(refunds(lab)) == 1
+    )  # the news repeats, the credit is made once
