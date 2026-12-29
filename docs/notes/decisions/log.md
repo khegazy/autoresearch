@@ -4686,3 +4686,24 @@ quiet moment instead.
   `owner` written first was printed by `ping-check` and in `serve`'s traceback; the config models (`_Keys`) now set
   `hide_input_in_errors`. Low, fixed: `accepts` entries are stripped of spaces, a leading `@` or `.`, and case.
 - **Reverse if:** a site's mail system relays to any address (then leave `accepts` out there).
+
+**D-253. How P3-RF passed in the live Phase 3 run, and what the run showed about memos (lead, 29 Dec 2026).**
+- **What the row needs.** A refinement that ran the lab's comparison round with no approval request, listed in the memo the
+  postdoc writes after the next digest (`phase3.md`, Sec. 6).
+- **What happened.**
+  1. The first refinement of the run (A-084, P-016) ran its comparison by hand with an override, which is not the lab's round.
+  2. Its student was replaced, and the successor was refused both A-084 and a second baseline refinement. That was the defect
+     fixed by D-251. In the run, the professor ended A-084 with `refinement_reversal`.
+  3. The successor's new refinement (A-089) ran the round correctly, and its report was approved 22 minutes before the memo.
+     `write_memo` lists only refinements that are agreed and not ended, so the memo did not list it.
+  4. The owner chose to bring the next digest forward instead of counting A-089: the test lab's `digest` was set to 03:00 UTC
+     for one day and set back afterwards. An owner message asked for a refinement of P-main's baseline that stays open, with
+     no report, until the memo lists it. A-091 ran its round at 01:31 UTC, the memo of 03:04 UTC listed it, and the row passed.
+- **Finding, not changed.** A refinement that starts and ends between two digests appears in no memo. The professor still sees
+  it through its report, and the memo's purpose is to show work under way, so the memo is left as it is.
+- **Side effect.** The digest named for 29 Dec was written at 03:00 UTC, so the timer skips the 29 Dec slot at the restored
+  time (`run_digests` writes a day's digest once). The next digest is the one for 30 Dec.
+- **Result.** `live-check` passed every Phase 3 and Phase 4 row and every fault check at 03:25 UTC on 29 Dec 2026, on main at
+  the merge of #143.
+- **Reverse if:** the owner wants memos to list every refinement that ran a round in the memo's period (then `write_memo`
+  adds those that ended, and P3-RF needs no held report).
