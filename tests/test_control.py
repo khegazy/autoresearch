@@ -829,6 +829,27 @@ def test_the_lab_wide_stop_clears_the_exemptions_in_the_block_that_writes_the_pa
     assert seen == [{}]
 
 
+@pytest.mark.parametrize("lost", ["a later stop", "a restart of serve"])
+def test_a_successor_made_during_a_pause_is_started_by_the_lab_wide_resume_even_if_its_queue_entry_is_lost(
+    lab, two, lost
+):
+    """Review of the stop-race commit: the entry is in memory only, and ``_stop_agents`` empties the queue."""
+    two.control.pause()
+    two.control.replace(S1)
+    assert [a for _, a in two.control.queue] == ["student1-g2"]
+    if lost == "a later stop":
+        two.control.stop()
+    else:
+        two.control.queue.clear()
+    assert states(two)["student1-g2"] == ("stopped", "created")
+    two.control.resume()
+    assert (
+        states(two)["student1-g2"][0] == "running"
+        and "test-lab--student1-g2" in lab.containers()
+    )
+    assert len(two.added) == 2  # the proxy was told again: ``add_agent`` is repeatable
+
+
 def test_the_owners_resume_of_one_agent_does_not_exempt_it_from_a_later_lab_wide_stop(
     lab, two, monkeypatch
 ):

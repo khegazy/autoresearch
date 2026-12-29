@@ -1181,8 +1181,9 @@ class Control:
         """Start the paused and stopped agents again (the owner's ``resume``), in admission order, at once.
 
         With no agent: every ``paused`` or ``stopped`` agent except a :data:`HELD` pause or a
-        successor that a refused ``replace`` left unstarted (a ``created`` agent that a ``replaced`` record names as its predecessor; a student of the cold start that never started is resumed), and
-        the lab-wide pause ends (``state/pause.json`` is removed, the queue is no longer held). With an agent: that
+        successor that ``replace`` left unstarted (a ``created`` agent that a ``replaced`` record names as its predecessor; a student of the cold start that never started is resumed), and
+        the lab-wide pause ends (``state/pause.json`` is removed, the queue is no longer held). Each unstarted successor is then made by ``replace`` again, which is repeatable
+        and gives it its proxy socket again: a replace during a pause queues it, and a later stop, a restart of ``serve`` or ``away off`` can lose that entry. With an agent: that
         agent only, which also clears a usage dispute or a security pause of it (its record no
         longer says paused, so its usage file counts again). The owner's resume is the
         one thing that ends a usage pause besides the lab's own reading. An agent that cannot
@@ -1247,6 +1248,11 @@ class Control:
                 (self.state / "pause.json").unlink(missing_ok=True)
                 self._ignore_before, self._last_fresh = now, None
                 end_probe(self.sessions)
+        if (
+            agent is None
+        ):  # a successor made and never started (a replace during the pause whose queue entry a later stop or a restart of ``serve`` lost, or a refused socket): ``replace`` again; first, so that ``drain`` finds it running
+            for old in unstarted.values():
+                self._try(self.replace, old)
         started, waiting = self.drain()
         return f"started {', '.join(started) or 'nobody'}" + (
             f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
