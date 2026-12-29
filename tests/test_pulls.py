@@ -606,6 +606,12 @@ def test_a_pull_request_that_enters_the_pending_branch_asks_the_postdoc_about_a_
     gh.pulls.dirty = True
     gh.pulls.step()
     assert len(reviews()) == 1  # the pull request was on the branch already
+    gh.pulls.included = (
+        set()
+    )  # a restart: the memory starts empty, the journal remembers
+    gh.pulls.dirty = True
+    gh.pulls.step()
+    assert gh.pulls.included == {"PR-7"} and len(reviews()) == 1
 
 
 def test_a_conflict_goes_back_to_the_author_and_stays_out_until_updated(gh):

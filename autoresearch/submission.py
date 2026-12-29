@@ -1486,12 +1486,14 @@ class Submission:
     def ask_waiting_review(
         self, source: str, why: str, only: set[str] | None = None
     ) -> None:
-        """Ask the postdoc to review the entry of each problem (of ``only``, if given) that waits on ``source``: ``source`` ``why`` (R5-23; the event ``waiting.review``, journal only)."""
+        """Ask the postdoc to review the entry of each problem (of ``only``, if given) that waits on ``source``: ``source`` ``why`` (R5-23; the event ``waiting.review``, journal only).
+
+        Told once for each problem, ``source`` and ``why``, from the journal (so also after a restart, or when the occasion comes back, for example a pull request that
+        left the pending branch and returned): ``why`` names the finding, answer or pull request, and is kept in ``data.why``.
+        """
         for p in list_records(self.notebook, Problem):
-            if (only is None or p.id in only) and any(
-                w.problem == source for w in p.waits_on
-            ):
-                emit(self.events, "waiting.review", p.id, f"{p.id} waits on {source}, which {why}: review the entry, and clear it with set_waiting if it no longer blocks", data={"agent": "postdoc", "on": source})  # fmt: skip
+            if (only is None or p.id in only) and any(w.problem == source for w in p.waits_on) and not any(e["event"] == "waiting.review" and e["subject"] == p.id and e["data"].get("on") == source and e["data"].get("why") == why for e in read_jsonl(self.events.path)):  # fmt: skip
+                emit(self.events, "waiting.review", p.id, f"{p.id} waits on {source}, which {why}: review the entry, and clear it with set_waiting if it no longer blocks", data={"agent": "postdoc", "on": source, "why": why})  # fmt: skip
 
     def allocations(self, problem: str) -> dict[str, dict[str, Any]]:
         """Return each student's current allocation on a problem, ``{student: {node_hours_milli, trials, ...}}``: the latest ``budget_allocation`` decision of each."""
