@@ -4830,10 +4830,21 @@ quiet moment instead.
   the CI failure; with the fix the same order passes.
 - **Repairs (tests only).**
   1. The leaking test takes the `monkeypatch` fixture.
-  2. A last test of the driver file fails if any test of the file leaves a name of the driver module changed.
+  2. `tests/conftest.py` checks the driver module after every test, once the test's fixtures are undone: every name is still bound to
+     the same object, and its dicts, lists and sets are unchanged. The test that leaves a change fails at its teardown, by name, in
+     whatever file it is and whatever order xdist runs the files in.
   3. The chain's round loop reaps adopted orphans every tenth round. The harness reaped them only after each test, and a chain is one test
      of several minutes whose fake `git` servers leave an orphan about every second; run in one process they stood as zombies by the
-     dozen on a shared login node until the test ended. `reap_orphan_zombies` now tolerates a `Popen` object that is still being built,
-     because it can now run while another thread starts a process.
+     dozen and more on a shared login node until the test ended.
+  4. `reap_orphan_zombies` reads only the process's own children (`/proc/self/task/<tid>/children`, `man 5 proc`) and falls back to every
+     process where the kernel has no such file. The scan of every process took about 0.4 s on a login node with 5,000 processes, and it
+     runs after every test. It also reaps nothing while a `Popen` of another thread has forked and does not yet know its child's pid:
+     that child has no owner yet, and reaping it would make a failed command read as exit status 0.
 - **Production is not affected:** the patch was on the test-side driver module only.
-- **Checked:** the driver and chain files together, 287 passed, with at most 2 zombies seen at any sample during the run and none after.
+- **Adversarial review (Opus).** No high finding. Three mediums, all fixed above: the first guard was a last test of the driver file,
+  which watched one file, missed changes made in place and blamed the wrong file (now item 2); the first tolerance of a half-built `Popen`
+  did not cover the window in which the child exists without an owner (now item 4); and the cost of the scan (item 4). Low, not done:
+  `tests/test_candidates.py` sets `rread.CHILD` by hand and restores it in a `finally` that starts one line too late.
+- **Checked:** a throwaway test that leaks a patch, and one that changes a dict of the driver in place, each fail at teardown, and tests
+  that undo their patches pass. The chain, driver, Phase 3 and adversarial rehearsal files together: 400 passed, with at most 2
+  zombies seen at any sample during the run and none after.

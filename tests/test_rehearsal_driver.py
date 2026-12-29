@@ -54,8 +54,6 @@ rr = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = rr  # a dataclass looks its module up here
 spec.loader.exec_module(rr)
 REAL_LAB_CLI, REAL_CTX, REAL_LAUNCH = rr.lab_cli, rr.Ctx, rr.launch_lease
-# The driver's names as run.py defined them, for the last test of this file.
-LOADED = dict(vars(rr))
 
 AGENT_IMAGE = "localhost/autoresearch-agent@sha256:" + "a" * 64
 
@@ -4936,12 +4934,3 @@ def test_live_rebuild_role_still_prices_an_f3_batch_that_only_a_replaced_predece
     live.edit(lambda raw: raw["budget"]["approval"].update(per_batch=0.5))
     with pytest.raises(SystemExit, match=r"must lie between"):
         live.main("live-rebuild-role")
-
-
-def test_no_test_of_this_file_leaves_a_patch_on_the_driver():
-    """Last in this file (pytest runs a file in order; ``--dist loadfile`` keeps it on one worker): every name of ``rr`` is the one
-    ``run.py`` defined. A ``pytest.MonkeyPatch()`` that was never undone left ``rr.list_records`` a fake for every later test of the
-    worker, so the Phase 3 chain's ``go_ready`` never saw P-003 and never released CAP (CI, 27-28 Dec 2026)."""
-    assert [
-        name for name, value in vars(rr).items() if LOADED.get(name, value) is not value
-    ] == []

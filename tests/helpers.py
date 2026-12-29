@@ -231,9 +231,20 @@ def reap_orphan_zombies() -> int:
     (``man 2 prctl``, ``PR_SET_CHILD_SUBREAPER``). Left until the worker ended, they reached thousands in a full run on a
     shared login node (25 Dec 2026). A child that a live ``Popen`` still owns is left to it, which reaps it and reads its exit
     status; a ``Popen`` collected later finds its child gone and records it as ended (``subprocess`` handles ``ChildProcessError``).
+    Nothing is reaped while a ``Popen`` of another thread is between its fork and learning its child's pid (``pid`` still ``None``):
+    that child has no owner yet, and reaping it would make a failed command read as exit status 0; the next call reaps.
+
+    Only this process's own children are looked at, from ``/proc/self/task/<tid>/children`` (Linux 3.5 on, ``man 5 proc``; an
+    adopted orphan is some thread's child; the file may miss a child that changes at that instant, which the next call finds).
+    Where the kernel has no such file every process is looked at, which on a login node with thousands of processes took
+    0.4 s a call, after every test.
     """
     me, zombies = str(os.getpid()), set()
-    for entry in Path("/proc").glob("[0-9]*"):
+    listed, children = list(Path("/proc/self/task").glob("*/children")), set()
+    for file in listed:
+        with contextlib.suppress(OSError):  # the thread ended
+            children |= set(file.read_text().split())
+    for entry in (Path("/proc", pid) for pid in children) if listed else Path("/proc").glob("[0-9]*"):  # fmt: skip
         try:
             state, parent = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:2]
         except OSError:  # it ended, or is another user's
@@ -243,6 +254,10 @@ def reap_orphan_zombies() -> int:
     if not zombies:
         return 0
     owned = {getattr(p, "pid", None) for p in gc.get_objects() if issubclass(type(p), Popen) and getattr(p, "returncode", None) is None}  # type(), not isinstance: isinstance reads __class__, which some modules (torch) answer with a warning; the imported Popen, because a test may still have subprocess.Popen patched at teardown  # fmt: skip
+    if (
+        None in owned
+    ):  # a child whose Popen does not know its pid yet: see the docstring
+        return 0
     reaped = 0
     for pid in zombies - owned:
         with contextlib.suppress(ChildProcessError):
