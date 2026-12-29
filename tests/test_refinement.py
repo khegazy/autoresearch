@@ -30,7 +30,7 @@ from autoresearch.records import (
 )
 from autoresearch.submission import SubmitTrial
 
-from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_agent, make_phase1
+from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_agent, make_phase1, plant_run
 from test_baseline import PHASE2, make_git_lab, refused, refused_code, trial_call
 from test_board import APPROACH, OTHER, answers, intent
 
@@ -344,14 +344,14 @@ def test_needs_you_shows_the_newest_memo_until_a_digest_is_read_after_it(tmp_pat
     lab = lab3(tmp_path)
     record = Memo(
         id="MEMO-0001", originator="postdoc", created_at=NOW, period={"start": NOW, "end": NOW},
-        refinements_underway=[{"approach": "A-001", "reason": "tuning the loss weight"}], refinements_spent={"A-001": 1500},
+        refinements_underway=[{"approach": "A-001", "reason": "tuning the loss weight"}], refinements_spent={"A-001": 1500}, refinements_ended=[{"approach": "A-002", "reason": "Reversed by the professor."}],
         direction_changes_waiting=[{"item": "P-001", "recommendation": "approve it"}], waiting_approvals={"P-001": "AR-0001"},
     )  # fmt: skip
     write_record(lab.notebook, record)
     rig = Rig(tmp_path / "console", lab=lab)
     assert rig.login().status_code == 303
     page = rig.get("/needs").text
-    assert "Refinement memo MEMO-0001" in page and "tuning the loss weight" in page and "A-001 1.5" in page and "P-001 (AR-0001)" in page  # fmt: skip
+    assert "Refinement memo MEMO-0001" in page and "tuning the loss weight" in page and "A-001 1.5" in page and "A-002 (ended): Reversed by the professor." in page and "P-001 (AR-0001)" in page  # fmt: skip
     assert "1 memos" in rig.get("/").text
     append_decision(
         lab.decisions, kind="digest_read", by="professor", target="D-2026-12-14"
@@ -427,6 +427,59 @@ def test_the_memo_lists_every_live_refinement_whatever_the_postdoc_names(tmp_pat
     }
 
 
+def test_the_memo_reports_each_ended_refinement_once_with_how_it_ended(tmp_path):
+    lab = git_lab3(tmp_path)  # A-001 refines CANDIDATE and is agreed
+    first, body = lab.sub.find(Approach, "A-001")
+    for number in (
+        2,
+        3,
+        4,
+        5,
+    ):  # A-002 will be reversed, A-003 abandoned without a trial, A-004 stays live, A-005 will be abandoned after a trial
+        write_record(lab.notebook, first.model_copy(update={"id": f"A-00{number}", "branch": f"idea/{number}", "status": "abandoned" if number == 3 else "agreed"}), body)  # fmt: skip
+    plant_run(lab, "agent", 8, approach="A-005", student="student1-g1", batch="B-000098")  # fmt: skip
+    for approach in ("A-001", "A-004"):
+        trial_call(lab, comparison=True, approach=approach)
+    plant_run(lab, "agent", 9, approach="A-002", student="student1-g1", batch="B-000099")  # a finished trial: a reversal gives the reservation of a cancelled one back  # fmt: skip
+    memo = lambda **changes: lab.call(POSTDOC, "write_memo", refinements_underway=[], direction_changes_waiting=[], **changes)  # noqa: E731  # fmt: skip
+    assert memo()["ok"]
+    assert [x.approach for x in list_records(lab.notebook, Memo)[0].refinements_underway] == ["A-001", "A-002", "A-004", "A-005"]  # nothing has ended yet  # fmt: skip
+    # A-001 is ended by a report, A-002 by the professor's reversal, A-005 by its status alone
+    lab.flow.rewrite(
+        lab.sub.find(Approach, "A-005")[0].model_copy(update={"status": "abandoned"})
+    )
+    lab.write_report("RP-001", stage="close")
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    lab.flow.tag_work("professor", "refinement_reversal", "A-002", "a bad slip")
+    underway_refused = lambda: refused(lab, POSTDOC, "write_memo", "invalid", refinements_underway=[{"approach": "A-001", "reason": "r"}], direction_changes_waiting=[])  # noqa: E731  # fmt: skip
+    assert "A-001 ended; do not list it as underway" in underway_refused()
+    assert memo()["ok"]
+    second = list_records(lab.notebook, Memo)[1]
+    ended = [
+        ("A-001", "Ended by report RP-001, marked approved_by_professor."),
+        ("A-002", "Reversed by the professor."),
+        ("A-005", "Abandoned with no report and no reversal."),
+    ]  # A-003 had no trial and is not listed
+    assert [(x.approach, x.reason) for x in second.refinements_ended] == ended
+    assert [x.approach for x in second.refinements_underway] == [
+        "A-004"
+    ]  # a live one is listed only as underway
+    assert second.refinements_spent == {x: lab.sub.spent(kinds={"agent"}, approach=x)[0] for x in ("A-001", "A-002", "A-004", "A-005")}  # fmt: skip
+    assert second.refinements_spent["A-001"] > 0
+    # the console shows the professor only the newest memo, so the next memo repeats the list until the professor has marked a digest read after one
+    assert memo()["ok"]
+    assert [(x.approach, x.reason) for x in list_records(lab.notebook, Memo)[2].refinements_ended] == ended  # fmt: skip
+    append_decision(lab.decisions, kind="digest_read", by="professor", target="D-2026-01-01")  # fmt: skip
+    assert memo()["ok"] and list_records(lab.notebook, Memo)[3].refinements_ended == []
+    assert (
+        "A-001 ended; do not list it as underway" in underway_refused()
+    )  # still refused once it is no longer reported
+    # a memo written before the field existed loads with nothing reported
+    path = lab.notebook / "memos" / "MEMO-0001.md"
+    path.write_text("".join(line for line in path.read_text().splitlines(keepends=True) if not line.startswith("refinements_ended")))  # fmt: skip
+    assert list_records(lab.notebook, Memo)[0].refinements_ended == []
+
+
 # ---- a replaced student's approaches go to its successor (D-251) ----------------------------------
 
 
@@ -495,3 +548,85 @@ def test_a_successor_runs_the_refinement_it_inherits_and_the_baseline_slot_stays
     assert "took over" not in lab.flow.close_replaced("student8-g3", "student8-g4")
     proposed = lab.sub.find(Approach, "A-001")[0]
     assert proposed.status == "abandoned" and proposed.student == "student8-g3"
+
+
+def news_of(lab, agent):
+    """The lines of the journal that ``agent`` is told of, from the start."""
+    return [line for _, _, line in lab.view.items(agent.lab_id, 0)[1]]
+
+
+def test_a_successor_owns_the_trials_its_predecessor_left_in_flight_on_a_handed_approach(
+    tmp_path,
+):
+    """D-251 follow-up: for an agent run on an approach, the student who cancels it and is woken for it is the approach's current student."""
+    lab = make_git_lab(tmp_path)
+    old, new = lab.agent, make_agent("student1-g2")
+    cancel, settle = (t["id"] for t in trial_call(lab)["trials"])
+    past = plant_run(lab, "agent", 7, state="running", approach="A-001", student=old.lab_id, batch="B-000097")  # fmt: skip
+    lab.sub.move(
+        [past], "failed"
+    )  # ended before the replace: the old student was told, the successor is not
+    hidden = plant_run(
+        lab, "full_eval", 0, state="running", approach="A-001"
+    )  # a hidden run of the approach: no student
+    checker = plant_run(
+        lab,
+        "skeptic_rerun",
+        0,
+        state="running",
+        approach="A-001",
+        student="skeptic-F-0001",
+    )  # a checker's own run
+    before = lab.sub.spent(student=old.lab_id, problem="P-001")
+    lab.flow.close_replaced(old.lab_id, new.lab_id)
+    owners = lab.sub.owners()
+    assert {lab.sub.runs[t].student for t in (cancel, settle)} == {
+        old.lab_id
+    }  # the submitter stays on the run
+    assert owners[cancel] == owners[settle] == new.lab_id
+    assert (
+        owners[hidden] is None and owners[checker] == "skeptic-F-0001"
+    )  # no kind other than ``agent`` changes hands
+    # (1) the successor sees the trial in its state and its stop gate holds; the old student has none in flight
+    assert [
+        t["trial"]
+        for t in lab.call(new, "lab_state")["approaches"][0]["trials_in_flight"]
+    ] == [cancel, settle]
+    assert lab.view.stop(new)["decision"] == "allow"
+    # (2) the successor is woken, the old student is not, when the predecessor's trial settles
+    for step in ("approved", "queued", "running", "failed"):
+        lab.sub.move([settle], step)
+    assert any(settle in line and "trial.state" in line for line in news_of(lab, new))
+    assert not any(settle in line for line in news_of(lab, old))
+    assert any(past in line for line in news_of(lab, old)) and not any(past in line for line in news_of(lab, new))  # fmt: skip
+    # (3) the old student can no longer cancel it, nor can the successor cancel a checker's run on the approach; the successor cancels the trial
+    refused(lab, old, "cancel_trial", "not_found", trial=cancel)
+    refused(
+        lab, new, "cancel_trial", "not_found", trial=checker
+    )  # the schema takes no hidden id, so ``owners`` above is what tests those
+    assert (
+        lab.call(new, "cancel_trial", trial=cancel)["ok"]
+        and lab.sub.state(cancel) == "cancelled"
+    )
+    # (4) the cancel gives the reservation back where it always went: the old student's share, and the approach
+    after = lab.sub.spent(student=old.lab_id, problem="P-001")
+    assert after[0] < before[0] and after == lab.sub.spent(
+        kinds={"agent"}, approach="A-001"
+    )
+    assert lab.sub.spent(student=new.lab_id, problem="P-001") == (0, 0)
+
+
+def test_a_trial_on_an_approach_that_was_not_handed_stays_its_submitters(tmp_path):
+    lab = make_git_lab(tmp_path)
+    old, new = lab.agent, make_agent("student1-g2")
+    trial = trial_call(lab)["trials"][0]["id"]
+    abandoned, body = lab.sub.find(Approach, "A-001")
+    write_record(
+        lab.notebook, abandoned.model_copy(update={"status": "abandoned"}), body
+    )
+    assert "took over" not in lab.flow.close_replaced(old.lab_id, new.lab_id)
+    assert lab.sub.owners()[trial] == old.lab_id
+    refused(lab, new, "cancel_trial", "not_found", trial=trial)
+    assert lab.call(old, "cancel_trial", trial=trial)[
+        "ok"
+    ]  # a student that was replaced is stopped; its own trial is still its own

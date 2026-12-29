@@ -78,7 +78,7 @@ def with_library(lab, tmp_path):
 def plant(lab):
     """Records of every kind the new pages show: a direction, a memo, an idea note and card, a digest and two findings (one with a hidden id in its text)."""
     write_record(lab.notebook, Direction(id="DIR-01", originator="professor", created_at=NOW, title="the direction", goal="find a faster solver"), "")  # fmt: skip
-    write_record(lab.notebook, Memo(id="MEMO-0001", originator="postdoc", created_at=NOW, period={"start": NOW, "end": NOW}, refinements_underway=[{"approach": "A-001", "reason": "tune the rate"}], direction_changes_waiting=[{"item": "DIR-01", "recommendation": "widen it"}]), "Memo body of the week.\n")  # fmt: skip
+    write_record(lab.notebook, Memo(id="MEMO-0001", originator="postdoc", created_at=NOW, period={"start": NOW, "end": NOW}, refinements_underway=[{"approach": "A-001", "reason": "tune the rate"}], refinements_ended=[{"approach": "A-002", "reason": "ended by the rate test"}], direction_changes_waiting=[{"item": "DIR-01", "recommendation": "widen it"}]), "Memo body of the week.\n")  # fmt: skip
     write_record(lab.notebook, IdeaNote(id="N-0001", originator="student1-g1", created_at=NOW, idea="note open idea", belongs_to="P-001"), "")  # fmt: skip
     write_record(lab.notebook, IdeaNote(id="N-0002", originator="student1-g1", created_at=NOW, idea="note parked idea", belongs_to="P-001", status="parked"), "")  # fmt: skip
     card = {"title": "card title", "claim": "c", "why": "w", "expected_effect": {"metric": "m", "direction": "d", "size": "s"}, "kill_criterion": "k", "cheapest_test": "t"}  # fmt: skip
@@ -137,7 +137,7 @@ def test_every_new_page_renders_with_records_and_a_script_in_a_claim_is_inert(
         "&lt;script&gt;" in rig.get("/findings").text
         and "&lt;script&gt;" in rig.get("/library").text
     )
-    assert all(w in seen for w in ("the direction", "Memo body of the week", "note open idea", "card title", "Alpha digest text", "F-0009", "blog2025", "Sec. 2"))  # fmt: skip
+    assert all(w in seen for w in ("the direction", "Memo body of the week", "ended by the rate test", "note open idea", "card title", "Alpha digest text", "F-0009", "blog2025", "Sec. 2"))  # fmt: skip
     board = rig.get("/").text
     assert (
         all(

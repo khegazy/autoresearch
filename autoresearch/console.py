@@ -964,7 +964,7 @@ class Console:
                     view = f"<table><tr><th>field</th><th>now</th><th>proposed, written by {t(request.requested_by)}</th></tr>{rows}</table>"
                 out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3>{view}{self.by(request.requested_by, request.note)}{self.study_html(request, self.by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             for memo in needs["memos"]:
-                out.append(f"<h2>Refinement memo {t(memo.id)}</h2><article>{self.by(memo.originator, self.flow.fill(chr(10).join([*(f'{x.approach}: {x.reason}' for x in memo.refinements_underway), *(f'{x.item}: {x.recommendation}' for x in memo.direction_changes_waiting)])))}<p>Node-hours spent by each refinement: {t(', '.join(f'{a} {n / 1000:g}' for a, n in memo.refinements_spent.items()) or 'none')}. Waiting approvals: {t(', '.join(f'{i} ({ar})' for i, ar in memo.waiting_approvals.items()) or 'none')}.</p></article>")  # fmt: skip
+                out.append(f"<h2>Refinement memo {t(memo.id)}</h2><article>{self.by(memo.originator, self.flow.fill(chr(10).join([*(f'{x.approach}: {x.reason}' for x in memo.refinements_underway), *(f'{x.approach} (ended): {x.reason}' for x in memo.refinements_ended), *(f'{x.item}: {x.recommendation}' for x in memo.direction_changes_waiting)])))}<p>Node-hours spent by each refinement: {t(', '.join(f'{a} {n / 1000:g}' for a, n in memo.refinements_spent.items()) or 'none')}. Waiting approvals: {t(', '.join(f'{i} ({ar})' for i, ar in memo.waiting_approvals.items()) or 'none')}.</p></article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
@@ -1982,15 +1982,18 @@ class Console:
         out += [f"<article><h3>{self.link(p.id)}</h3>{self.by(p.originator, f'Question: {p.question}\n\nSuccess test: {p.success_test}\n\nBaseline: {p.baseline}')}</article>" for p in sorted(rec(Problem), key=lambda p: (p.created_at, p.id), reverse=True)]  # fmt: skip
         out.append("<h2>Memos</h2>")
         for m in sorted(rec(Memo), key=lambda m: (m.created_at, m.id), reverse=True):
-            underway = "".join(
-                f"<li>{self.link(r.approach)}: {t(r.reason)}</li>"
-                for r in m.refinements_underway
+            refinements = "".join(
+                f"<p>{label}:</p><ul>{''.join(f'<li>{self.link(r.approach)}: {t(r.reason)}</li>' for r in rows)}</ul>"
+                for label, rows in (
+                    ("Refinements underway", m.refinements_underway),
+                    ("Refinements ended", m.refinements_ended),
+                )
             )
             waiting = "".join(
                 f"<li>{t(w.item)}: {t(w.recommendation)}</li>"
                 for w in m.direction_changes_waiting
             )
-            out.append(f"<article><h3>{t(m.id)}: {t(m.period.start)} to {t(m.period.end)}</h3>{self.by(m.originator, self.sub.find(Memo, m.id)[1])}<p>Refinements underway:</p><ul>{underway}</ul><p>Direction changes waiting:</p><ul>{waiting}</ul></article>")  # fmt: skip
+            out.append(f"<article><h3>{t(m.id)}: {t(m.period.start)} to {t(m.period.end)}</h3>{self.by(m.originator, self.sub.find(Memo, m.id)[1])}{refinements}<p>Direction changes waiting:</p><ul>{waiting}</ul></article>")  # fmt: skip
         log = [
             d
             for d in reversed(decisions)

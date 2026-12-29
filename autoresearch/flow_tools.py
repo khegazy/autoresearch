@@ -213,7 +213,7 @@ class WriteHandoff(tool_input(Handoff, "A")):  # type: ignore[misc]
 
 
 class WriteMemo(tool_input(Memo, "A")):  # type: ignore[misc]
-    """The A fields of a refinement memo; the lab adds the period, the node-hours each refinement spent and the approval each waiting change waits on."""
+    """The A fields of a refinement memo; the lab adds the period, the refinements that ended, the node-hours each refinement spent and the approval each waiting change waits on."""
 
 
 class SkipRefinement(Strict):
@@ -1457,14 +1457,15 @@ class FlowTools:
         Every unclosed request of ``old`` is closed with the closing summary "agent replaced", unless the postdoc already wrote one
         when it answered (:meth:`close_request`). A
         student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
-        what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
+        what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the old student and the approach.
         Its open approaches (not ``abandoned``, and not ended by a report the professor rejected or approved as closing, D-050) are handed to ``new``,
         except a ``proposed`` one, which is abandoned (its request is closed here, so no one would review it):
         ``student`` is set to ``new`` and an amendment says so, so the successor can submit trials on them, amend them, checkpoint and report on
         them, and run a refinement's comparison round, and the one-baseline-refinement limit of :meth:`write_approach_note` still holds the slot
-        for it (D-251). The branch, the rounds used and the trials already run stay with the approach; the old student's runs keep its name, so what
+        for it (D-251). The branch, the rounds used and the trials already run stay with the approach; the old student's runs keep its name (``run.student``), so what
         it spent stays on its own share (:meth:`lower_replaced_shares`) and on the approach (the refinement's share of the pool, :meth:`~autoresearch.submission.Submission.check_call`),
-        and ``new`` spends only from the share the postdoc gives it. A checkpoint that was owed on a handed approach is now owed by ``new``.
+        and ``new`` spends only from the share the postdoc gives it. A checkpoint that was owed on a handed approach is now owed by ``new``, and so are the trials the old student already submitted on it: ``new`` may cancel them and is woken when they settle
+        (:meth:`~autoresearch.submission.Submission.owners`), while their spend and job slots stay with the old student.
         The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers
         (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. It is told even when
         nothing was open, because the successor sees no problem until the postdoc gives it a share, and may stop until then
@@ -1494,7 +1495,7 @@ class FlowTools:
             else f" {new} sees no problem"
         )
         text = f"{old} was replaced by {new}{closed}. Its trials run on.{took} until you give it a share (allocate_budget)."  # fmt: skip
-        emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc"})
+        emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc", "successor": new})  # ``successor``: where the hand-over is in the journal (``LabView.items``)  # fmt: skip
         return text
 
     def main_commit(self) -> str:
@@ -1800,11 +1801,7 @@ class FlowTools:
             if not (isinstance(attempts, list) and len(attempts) >= 2 and isinstance(searched, list) and searched and all(isinstance(x, str) and x.strip() for x in attempts + searched)):  # fmt: skip
                 raise Refusal("invalid", "blocked needs attempts: a list of at least two sentences, each a thing you tried; and searched: where you looked, one sentence or a list of them")  # fmt: skip
         elif a.reason in ("early_kill", "early_success"):
-            mine = {
-                t
-                for t, r in sub.runs.items()
-                if r.student == agent.lab_id and r.kind == "agent"
-            }
+            mine = {t for t, o in sub.owners().items() if o == agent.lab_id and sub.runs[t].kind == "agent"}  # fmt: skip
             if not (
                 isinstance(values[0], list)
                 and values[0]
@@ -3153,7 +3150,8 @@ class FlowTools:
                     f"no finished trial holds the suspect version of {alert.id}",
                 )
             append_decision(sub.decisions, kind=kind, by=who, target=alert.id, value={"trials": tagged}, reason=reason)  # fmt: skip
-            students = {sub.runs[t].student for t in tagged}
+            owners = sub.owners()
+            students = {owners[t] for t in tagged}
             summary = f"the professor tagged {len(tagged)} of your finished trials that ran on the suspect version of {alert.id}: they no longer count until it is cleared"  # fmt: skip
         elif kind == "rejection":
             built = [a for a in sub.touched(target) if a.id != target]
@@ -3527,7 +3525,13 @@ class FlowTools:
     def write_memo(self, agent: Agent, a: WriteMemo) -> dict[str, Any]:
         """Write the refinement memo (Plan L273; spec Sec. 3.3 ``memo``): the postdoc names the refinements underway and the direction changes waiting, the lab fills the rest.
 
-        The lab adds every live refinement (a refinement approach that is agreed and has not ended) that the postdoc left out, so none is missing. ``refinements_spent`` is each such refinement's charge in milli-node-hours, counted from the run records of its own ``agent`` trials
+        The lab adds every live refinement (a refinement approach that is agreed and has not ended) that the postdoc left out, so none is missing.
+        It also fills ``refinements_ended`` (D-254) with each refinement that ended (a report ended it, or it is ``abandoned``), ran at least one
+        ``agent`` trial and is in no memo written before the professor last marked a digest read: the console shows the professor only the newest memo
+        since that mark (spec Sec. 3.3 ``memo``), so an ended refinement stays listed, memo after memo, until a memo that lists it has been in front of
+        the professor. Its ``reason`` is written from the records: the report that ended it and its mark, or the professor's
+        ``refinement_reversal``, or else that it was abandoned. ``refinements_spent`` is the charge in milli-node-hours
+        of each listed, live and ended refinement, counted from the run records of its own ``agent`` trials
         (:meth:`~autoresearch.submission.Submission.spent`, the counter gate 8a reads). ``waiting_approvals`` maps each waiting item to the open
         ``direction_change`` approval request on it. The period starts where the previous memo's ended; the first starts with the oldest refinement.
         Text is checked for typed digits as in :meth:`write_digest_commentary`.
@@ -3535,8 +3539,8 @@ class FlowTools:
         Raises
         ------
         Refusal
-            ``invalid`` for a listed approach that is not a refinement, a waiting item with no open ``direction_change`` request,
-            or a digit typed outside a placeholder.
+            ``invalid`` for a listed approach that is not a refinement or that has ended, a waiting item with no
+            open ``direction_change`` request, or a digit typed outside a placeholder.
         """
         sub = self.sub
         approaches = {r.id: r for r in list_records(sub.notebook, Approach)}
@@ -3548,8 +3552,28 @@ class FlowTools:
             (r, current_mark(decisions, r.id))
             for r in list_records(sub.notebook, Report)
         ]
-        live = [o.id for o in approaches.values() if o.refines is not None and o.status in ("agreed", "student_choice_stands") and not any(r.approach == o.id and m and approach_ended(r, m) for r, m in reports)]  # fmt: skip
+        by_report = {r.approach: f"Ended by report {r.id}, marked {m.value}." for r, m in reports if m and approach_ended(r, m)}  # fmt: skip
+        over = {
+            o.id
+            for o in approaches.values()
+            if o.refines is not None and (o.status == "abandoned" or o.id in by_report)
+        }
+        live = [o.id for o in approaches.values() if o.refines is not None and o.status in ("agreed", "student_choice_stands") and o.id not in over]  # fmt: skip
         listed = {x.approach for x in a.refinements_underway}
+        if clash := sorted(listed & over):
+            raise Refusal("invalid", f"{', '.join(clash)} ended; do not list it as underway")  # fmt: skip
+        earlier = list_records(sub.notebook, Memo)
+        seen = max(
+            (d.at for d in decisions if d.kind == "digest_read"), default=""
+        )  # memos up to here have left the professor's "Needs you" (console ``needs``)
+        reported = {
+            x.approach
+            for m in earlier
+            if m.created_at <= seen
+            for x in m.refinements_ended
+        }
+        reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
+        ended = [{"approach": o, "reason": "Reversed by the professor." if o in reversed_ else by_report.get(o, "Abandoned with no report and no reversal.")} for o in sorted(over - reported) if sub.spent(kinds={"agent"}, approach=o)[1]]  # fmt: skip
         underway = [*(x.model_dump() for x in a.refinements_underway), *({"approach": x, "reason": "listed by the lab: the postdoc did not list this refinement"} for x in live if x not in listed)]  # fmt: skip
         texts = [
             *(x.reason for x in a.refinements_underway),
@@ -3568,11 +3592,11 @@ class FlowTools:
                 f"no open direction_change approval request on {', '.join(missing)}",
             )
         now = utc_now()
-        earlier = list_records(sub.notebook, Memo)
         start = max((m.period.end for m in earlier), default=min((r.created_at for r in approaches.values() if r.refines is not None), default=now))  # fmt: skip
         record = self.make(
             Memo, id=next_id(sub.notebook, Memo), originator=agent.lab_id, created_at=now, **{**a.model_dump(), "refinements_underway": underway}, period={"start": start, "end": now},
-            refinements_spent={x: sub.spent(kinds={"agent"}, approach=x)[0] for x in sorted(listed | set(live))},
+            refinements_ended=ended,
+            refinements_spent={x: sub.spent(kinds={"agent"}, approach=x)[0] for x in sorted(listed | set(live) | {x["approach"] for x in ended})},
             waiting_approvals={x.item: open_requests[x.item] for x in a.direction_changes_waiting},
         )  # fmt: skip
         write_record(sub.notebook, record)
