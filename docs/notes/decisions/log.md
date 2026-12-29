@@ -5060,6 +5060,15 @@ quiet moment instead.
   - **Low, fixed.** The memo of a stopped refinement says "Stopped by the professor." The Agents page read the agents' usage files
     itself and shared a guard against a stuck reader with the lab's cycle; it now shows the cycle's last readings with their time
     (`Control.last_usage`) and opens no agent file.
+- **Second review, of the fixes (Opus; one proof test).** No high finding.
+  - **Medium, fixed.** The refusal during a hidden evaluation read only the approach's own problem, so a candidate judged on another
+    problem (D-267) did not hold the stop. The handoff note had the same gap from before. `LabView.evaluating` is now the one reader
+    of "under evaluation": it reads every problem, for the Stop gate, the handoff note and the stop.
+  - **Low, fixed.** A stop cut short by a crash could be repeated with the other kind or another reason, so the news and the log could
+    differ. The decision is now written first, then the news, then the record; a repeat keeps the first decision's reason, and the
+    other kind is refused. (The first fix had the news first.)
+  - **Low, not done.** Nothing finishes a half-done stop when the lab restarts: until the professor repeats it, the approach still
+    runs. The professor's form showed the failure, so the repeat is expected; a rule in gate 1 would close the window.
 - **Reverse if:** the owner wants tokens per session (the agent CLI does not report them to the lab today) or a settable student count.
 
 **D-265. Moving a student to another problem is built, and a move to a problem the student's own waits on keeps its session (lead, 29 Dec 2026; R5-29, R5-30, D-048, D-049).**
@@ -5238,4 +5247,7 @@ quiet moment instead.
     news says who set the order (the professor or the stand-in).
   - **Low, documented.** Reading the logs for a figure happens under the lab's lock and counts in its stall measure, as every read
     through that rule does (at most 3 figures of 5 trials each).
+- **Second review, of the fixes (Opus).** No high or medium finding. A failed summary still does not keep the owner away, and every
+  reader of digests skips a summary by the one test `Digest.away`. **Low, not done:** two away periods that start in the same second
+  share an id, so the second summary replaces the first; this needs a scripted on, off, on, off within one second.
 - **Reverse if:** the owner wants PNG (then add a plotting library to the lab's environment), or a binding order (Q-PG-2 (b)).
