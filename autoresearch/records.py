@@ -759,13 +759,21 @@ class Request(Record):
 
 
 class Digest(Record):
-    """Daily digest (Plan L1093-1095). Id and path carry the date."""
+    """Daily digest (Plan L1093-1095). Id and path carry the date.
+
+    The summary of an away period (``Control.set_away``; spec Sec. 10, item 4) is a digest too, with the id ``D-<date>-away-<HHMM>`` of its return, local time.
+    """
 
     KIND, PREFIX, PATH = "digest", "D", "digests/{id}.md"
-    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-away-[0-9]{4})?"
     period: Period = own("L")
     facts: dict[str, Any] = own("L")
     memo: ident("MEMO") | None = own("L", None)
+
+    @property
+    def away(self) -> bool:
+        """Whether this is the summary of an away period, not a day's digest."""
+        return "-away-" in self.id
 
 
 class Handoff(Record):

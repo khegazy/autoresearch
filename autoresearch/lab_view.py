@@ -574,7 +574,8 @@ class LabView:
             out |= self.student_view(me)
         elif agent.role == "postdoc":
             latest = max(
-                (d.id for d in list_records(sub.notebook, Digest)), default=None
+                (d.id for d in list_records(sub.notebook, Digest) if not d.away),
+                default=None,
             )
             students = sorted(
                 {

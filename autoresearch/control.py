@@ -634,6 +634,9 @@ class Control:
     awaiting : Callable[[], set[str]]
         The agents that wait for the professor: a problem-finishing report he has not marked, a live meeting he was asked to
         (:meth:`~autoresearch.lab_view.LabView.awaiting_professor`); :meth:`away_cycle`.
+    away_summary : Callable[[str], str], optional
+        Called by ``away off`` with the start of the away period, under the lab's lock: writes the one summary digest of the period and returns its id
+        (:func:`autoresearch.digest.write_digest`). ``None``: a lab without trial tools writes none.
 
     Attributes
     ----------
@@ -663,6 +666,7 @@ class Control:
         away: AwayConfig | None = None,
         awaiting: Callable[[], set[str]] = set,
         boundary_test: Callable[[str, int, int | None], str] | None = None,
+        away_summary: Callable[[str], str] | None = None,
     ) -> None:
         self.over_limit, self.checking, self.void_review, self.boundary_test = (
             over_limit,
@@ -670,6 +674,7 @@ class Control:
             void_review,
             boundary_test,
         )
+        self.away_summary = away_summary
         self.away, self.awaiting = away, awaiting
         self._start_failed: set[str] = (
             set()
@@ -898,11 +903,18 @@ class Control:
             record = read_away(self.state)
         now = utc_now()
         write_durable(self.state / "away.json", AwayRecord(since=record.since if state == "off" and record else now, until=None if state == "on" else now).model_dump_json() + "\n")  # fmt: skip
+        summary = None
+        if state == "off" and record and self.away_summary:
+            try:  # the lab is back whatever the summary does: a failure is logged and said in the answer
+                summary = self.away_summary(record.since)
+            except Exception:
+                logger.exception("away off: the summary of the away period could not be written")  # fmt: skip
         emit(
             self.events,
             f"away.{state}",
             "lab",
             f"the owner is {'away' if state == 'on' else 'back'}",
+            data={"summary": summary} if summary else None,
         )
         held: list[str] = []
         if state == "off":
@@ -910,7 +922,14 @@ class Control:
                 held = [a for _, a in self.queue if role_of(a) == "student"]
                 self.queue = [(t, a) for t, a in self.queue if a not in held]
         changed = self.away_cycle(held)
-        return f"away mode is {state}; {'paused' if state == 'on' else 'resuming'}: {', '.join(changed) or 'nobody'}"
+        return (
+            f"away mode is {state}; {'paused' if state == 'on' else 'resuming'}: {', '.join(changed) or 'nobody'}"
+            + (
+                f"; the summary of your away period is digest {summary}"
+                if summary
+                else ""
+            )
+        )
 
     def away_cycle(self, held: Iterable[str] = ()) -> list[str]:
         """Make the students match away mode (Phase 3); return the students paused (away) or queued to resume (back).

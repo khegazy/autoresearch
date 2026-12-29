@@ -1046,23 +1046,24 @@ class Console:
         elif page == "/digest":
             q = query.get("q", "")
             out.append(f'<form method="get" action="/digest"><input name="q" maxlength="100" value="{t(q)}"><button>search</button></form>')  # fmt: skip
-            digests = list_records(sub.notebook, Digest)[
-                ::-1
-            ]  # every digest, newest first
+            digests = sorted(
+                list_records(sub.notebook, Digest)[::-1], key=lambda d: not d.away
+            )  # every digest, newest first, the summaries of away periods before them
             for d in digests:
                 commentary = sub.notebook / "digests" / f"{d.id}.commentary.md"
                 body = sub.find(Digest, d.id)[1] + (
                     "\n\n" + commentary.read_text() if commentary.exists() else ""
                 )
                 if self.matches(q, d.id, body):
-                    out.append(f"<h2>{t(d.id)}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
+                    out.append(f"<h2>{t(d.id)}{' (the summary of your away period)' if d.away else ''}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
             if not digests:
                 out.append("<p>No digest has been written yet.</p>")
             if sub.lab.lab.phase >= 3 and (away := self.away_period()[0]):
                 period = [
                     d.id
                     for d in digests
-                    if away.since <= d.created_at
+                    if not d.away
+                    and away.since <= d.created_at
                     and (away.until is None or d.created_at <= away.until)
                 ]
                 out.append(f"<h2>Digests of your away period ({t(away.since)} to {t(away.until or 'now')})</h2><p>{', '.join(t(i) for i in period) or 'none'}</p>")  # fmt: skip

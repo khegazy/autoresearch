@@ -37,9 +37,11 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 import httpx
 import yaml
@@ -74,7 +76,7 @@ from autoresearch.control import (
     progress_times,
     serve_control,
 )
-from autoresearch.digest import run_digests
+from autoresearch.digest import run_digests, write_digest
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import (
@@ -1165,6 +1167,7 @@ async def serve(
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
             **({"void_review": lambda review, reason: call_locked(loop, lock, partial(parts.flow.view.checkers.void_review, review, reason), RELOAD_WAIT_S)} if parts.flow is not None and parts.flow.view.checkers is not None else {}),
             **({"boundary_test": lambda problem, target, per_call: call_locked(loop, lock, partial(boundary_runs, parts.flow.view.trials, problem, target, per_call), RELOAD_WAIT_S)} if parts.flow is not None else {}),
+            **({"away_summary": lambda since: call_locked(loop, lock, partial(write_digest, submission, parts.candidates, datetime.now(ZoneInfo(lab.digest.timezone)), since), RELOAD_WAIT_S)} if parts.flow is not None else {}),
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
         await sockets_up(control_socket, [sockets / "control.sock"])

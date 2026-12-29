@@ -99,7 +99,7 @@ class DigestState:
     day : str
         ``YYYY-MM-DD``, the local date (in ``digest.timezone``) of the slot at ``until``; it names the digest.
         The UTC date would let two local days share one name (a day's slot moves across the UTC date
-        when the clocks change).
+        when the clocks change). The summary of an away period has ``YYYY-MM-DD-away-HHMM``, the local time of the return (:func:`write_digest`).
     events : list of Event
         The journal up to ``until``, oldest first (trial states before the period matter).
     decisions : list of Decision
@@ -349,7 +349,12 @@ def _text(digest: Digest) -> str:
     lines = [
         f"# Digest {digest.id}",
         "",
-        f"Period: {digest.period.start} to {digest.period.end}.",
+        f"Period: {digest.period.start} to {digest.period.end}."
+        + (
+            " This is the one summary of your away period; the days in it have their own digests."
+            if digest.away
+            else ""
+        ),
         "",
         "## Students",
         "",
@@ -434,17 +439,23 @@ def _text(digest: Digest) -> str:
 
 
 def write_digest(
-    sub: Submission, candidates: Callable[[], list[Candidate]], until: dt.datetime
+    sub: Submission,
+    candidates: Callable[[], list[Candidate]],
+    until: dt.datetime,
+    since: str | None = None,
 ) -> str:
     """Load the lab's state, write the digest that ends at ``until``, and raise ``digest.ready``; return its id.
 
-    ``until`` is the slot in ``digest.timezone``: its date names the digest (:class:`DigestState`). The period starts where the newest digest's ended (a day before ``until`` for the first).
+    ``until`` is the slot in ``digest.timezone``: its date names the digest (:class:`DigestState`). The period starts where the newest day's digest ended (a day before ``until`` for the first).
+    With ``since`` (a time of spec Sec. 0: the start of an away period, ``until`` its end, the return in ``digest.timezone``) the record is instead the one summary of that period,
+    named ``D-<date>-away-<HHMM>`` (:attr:`~autoresearch.records.Digest.away`); it is built by the same code over that period, and no day's digest takes it for its predecessor.
     The state is read from the lab's own records, as :class:`DigestState` documents; hidden
     events and facts are left out by :func:`build_digest`, and the pools are the agent view
     (hidden runs at their reserved size, spec Sec. 3.4). Call under the lab's lock.
     """
     stamp = utc_now(until.timestamp())
-    since = max((d.period.end for d in list_records(sub.notebook, Digest)), default=utc_now((until - dt.timedelta(days=1)).timestamp()))  # fmt: skip
+    away = since is not None
+    since = since or max((d.period.end for d in list_records(sub.notebook, Digest) if not d.away), default=utc_now((until - dt.timedelta(days=1)).timestamp()))  # fmt: skip
     pools = {}
     for problem in list_records(sub.notebook, Problem):
         used = sub.spent(kinds=POOLED, problem=problem.id, agent_view=True)[0]
@@ -456,7 +467,7 @@ def write_digest(
     )
     hidden = sub.hidden_requests()  # the digest is read by agents: nothing of a hidden request (its events, decisions, listing)
     digest, body = build_digest(DigestState(
-        since=since, until=stamp, day=until.date().isoformat(),
+        since=since, until=stamp, day=until.strftime("%Y-%m-%d") + (f"-away-{until:%H%M}" if away else ""),
         events=[e for line in read_jsonl(sub.events.path) if (e := Event.model_validate(line)).subject not in hidden],
         decisions=[d for d in read_decisions(sub.decisions.path) if d.target not in hidden],
         records=[r for kind in KINDS.values() for r in list_records(sub.notebook, kind)],
