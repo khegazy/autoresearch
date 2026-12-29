@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -135,6 +134,8 @@ ADDRESSED = frozenset(
         "meeting.critiqued",
         "meeting.professor_replied",
         "meeting.closed",
+        "problem.waiting",
+        "waiting.review",
     }
 )  # with ``data.agent`` (an id, or a list of ids: ``addressed_to``); ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
@@ -637,6 +638,7 @@ class LabView:
                 },
                 "direction": direction and {"direction": direction.id, "title": show(direction.title, "text"), "goal": show(direction.goal, "text")},  # the newest one
                 "ideas": self.ideas(),
+                **({"waiting": {p.id: self.waits_view(p)["waits_on"] for p in list_records(sub.notebook, Problem) if p.waits_on}} if sub.lab.lab.phase >= 3 else {}),  # the problems that wait on others (R5-23)
                 **({"key_findings_to_cross_check": [{"finding": f.id, "from": f.originator, "category": f.category, "route": f.route, "claim_released": f.claim_released} for f in self.cross_check()]} if sub.lab.lab.phase >= 2 else {}),  # a held claim is shown to no agent: only its skeptic's audit tells the postdoc what it says
                 "latest_digest": latest,
                 # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
@@ -930,9 +932,7 @@ class LabView:
         mine, my_count = (
             sub.spent(student=student, problem=problem.id) if student else (0, 0)
         )
-        age = (
-            sub.clock() - datetime.fromisoformat(problem.created_at)
-        ).days  # the lab's clock, as the gate (check_budgets)
+        age = sub.problem_age(problem).days  # the day clock of the gate (check_budgets)
         try:
             sub.check_budgets("agent", problem, student, 0, 1)
             gate = None
@@ -948,4 +948,9 @@ class LabView:
             "allocation_left": share and {"node_hours": max(share["node_hours_milli"] - mine, 0) / 1000, "trials": max(share["trials"] - my_count, 0)},
             "next_trial_blocked_by": gate,
             "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]},
+            **self.waits_view(problem),
         }  # fmt: skip
+
+    def waits_view(self, problem: Problem) -> dict[str, Any]:
+        """Return ``{"waits_on": [{problem, issue}]}`` for a problem, from phase 3 (R5-23), else nothing: the field exists only from then. The issue is the postdoc's text, shown as data with any hidden id masked."""
+        return {"waits_on": [{"problem": w.problem, "issue": show(HIDDEN_ID.sub("<hidden>", w.issue), "text")} for w in problem.waits_on]} if self.sub.lab.lab.phase >= 3 else {}  # fmt: skip

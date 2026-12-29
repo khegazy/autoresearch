@@ -318,6 +318,13 @@ class Intent(Record):
     preflight_matches: list[dict[str, Any]] = own("L", [])
 
 
+class WaitsOn(Strict):
+    """One problem that another waits on and the issue it waits for (R5-23)."""
+
+    problem: ident("P")
+    issue: Line
+
+
 class Problem(Record):
     """Problem statement (Plan L281). Whether it is closed is derived, not stored."""
 
@@ -329,6 +336,9 @@ class Problem(Record):
     site: str = own("A")
     pool: Pool | None = own("A", None)
     references: list[str] = own("A", [])
+    waits_on: list[WaitsOn] = own(
+        "P", [], max_length=10
+    )  # set only by ``set_waiting`` (R5-23)
     baseline_commit: Commit | None = own("L", None)
     lab_api_idea_id: str | None = own("L", None)
     professor_words: str | None = QUOTE
@@ -1353,7 +1363,19 @@ _MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
     "rejected_by_professor": ({"professor", "stand_in"}, "reason"),
     "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
 }
-_VALUE_MODELS = {"budget_allocation": BudgetAllocation, "pool_extension": PoolExtension}
+
+
+class Waiting(Strict):
+    """The ``value`` of a ``waiting`` decision (target: the problem): what it waits on from now on; empty when it waits on nothing."""
+
+    waits_on: list[WaitsOn] = Field(max_length=10)
+
+
+_VALUE_MODELS = {
+    "budget_allocation": BudgetAllocation,
+    "pool_extension": PoolExtension,
+    "waiting": Waiting,
+}
 HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
     "digest_read": HUMAN,
@@ -1368,6 +1390,7 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "problem_move": {
         "lab_manager"
     },  # the lab writes the student's answer (``FlowTools.answer_move``); a student is no ``by``
+    "waiting": HUMAN | {"postdoc", "lab_manager"},
     "refinement_reversal": HUMAN,
     "approach_stop": HUMAN,
     "alert_hold": HUMAN,
@@ -1395,7 +1418,7 @@ class Decision(Strict):
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
         "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
-        "refinement_skip", "approach_stop", "problem_move",
+        "refinement_skip", "approach_stop", "problem_move", "waiting",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
@@ -1515,6 +1538,26 @@ def read_decisions(path: Path) -> list[Decision]:
     return once(
         path, lambda: [Decision.model_validate(entry) for entry in read_jsonl(path)]
     )
+
+
+def waiting_spans(
+    decisions: list[Decision], problem: str
+) -> list[tuple[datetime, datetime | None]]:
+    """Return when ``problem`` waited on others, from its ``waiting`` decisions (R5-23): ``(start, end)`` spans, the last ``end`` None while it waits.
+
+    A decision with a non-empty list starts a span unless one is open; an empty list ends the open one. The one reader of the day clock's
+    stopped time (gate 7, :meth:`~autoresearch.submission.Submission.problem_age`) and of the digest's days of waiting.
+    """
+    spans: list[tuple[datetime, datetime | None]] = []
+    for d in decisions:
+        if d.kind != "waiting" or d.target != problem:
+            continue
+        at, waits = datetime.fromisoformat(d.at), bool(d.value["waits_on"])
+        if waits and not (spans and spans[-1][1] is None):
+            spans.append((at, None))
+        elif not waits and spans and spans[-1][1] is None:
+            spans[-1] = (spans[-1][0], at)
+    return spans
 
 
 def current_mark(decisions: list[Decision], target: str) -> Decision | None:
