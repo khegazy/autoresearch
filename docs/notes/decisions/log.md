@@ -4782,3 +4782,35 @@ quiet moment instead.
     and `lab_state` already read them all). Its cost at about 100 approaches is one folder listing and 100 cached record reads per call;
     it is called at most once per call site and never inside a loop over runs or events (estimated, not timed).
 - **Reverse if:** a successor should start with no trial in flight (then cancel the old student's trials at the replace instead).
+
+**D-256. A trial cancelled before its start is not final, and its job's reservation stays counted, while its job is alive (lead, 29 Dec 2026; issue `charge_final_cancelled_job`, now deleted).**
+- **What was wrong.** Once Slurm has a job, the lab does not cancel it when every one of its trials is cancelled: the job is left to start,
+  skip the cancelled steps and end, so that its accounting is kept (`Submission.follow`, step 5; the tests of
+  `cancelled_experiment_has_no_slurm_evidence`). `settle_experiment` then shares the measured charge among the cancelled trials. But
+  `charge_is_final` called a trial cancelled before its start final at a charge of 0. So `get_trial` reported `charge_final: true` for a
+  charge that would still change, and while the job lived its reserved size was missing from the pool, share, allocation and site sums.
+- **Decision.**
+  1. One predicate, `Submission.cancelled_unstarted`, is used by `charge_is_final`, `charges` and `settle_experiment`.
+  2. A trial cancelled before its start is final only when no live job holds it: the batch's experiment has ended, or the trial carries
+     another experiment's label, or none (cancelled before the experiment was made).
+  3. `charges` prices such a trial at 0 while a sibling that is not final carries the job (unchanged: the siblings carry the whole reserved
+     size). When every trial of a live job was cancelled before a start, they share the reserved size until the job ends.
+  4. `rejected`, `submit_error`, `submit_lost` and a cancelled trial whose job has ended are unchanged.
+- **Cost, accepted.** The lab does not record whether Slurm has accepted a job, so the rule waits for the experiment to end in both cases.
+  - Not yet accepted: the lab cancels the experiment through the_lab.api, and the reservation is released about two lab steps later.
+  - Accepted and waiting in Slurm's queue: the reservation is held for the whole queue wait, which can be hours, although the empty job
+    will then be charged only its seconds of run time. A student who cancels all trials of a queued job to free budget is refused a
+    resubmission that needs that budget until the job has run. I chose this over releasing the reservation early because the budget
+    sums are the lab's hard limits and must not under-count a job that can still be charged.
+- **Adversarial review (Opus).** No high finding. The totals of a batch, finality, the answer after a restart and the agreement of `charges`
+  with `settle_experiment` were traced and the key cases run.
+  - **Medium, documented here.** The queue-wait cost above; the builder's report had named only the two-step case.
+  - **Medium, fixed.** Two sentences of `docs/design/submission.qmd` said that a cancelled trial is free until its accounting arrives.
+  - **Low, fixed.** The docstrings of `charge_is_final`, `cancelled_unstarted` and `charges` (which needs the whole batch).
+  - **Low, not done.** Finality never arrives if the_lab.api never reports the experiment ended (already true of queued trials). `in_job`
+    counts a trial cancelled in an earlier attempt, so a later attempt's remaining trial is charged the size of a job one trial larger
+    (it predates this change). "The job is alive" is spelled in several places in `submission.py`. No kept test covers the two-step
+    window, the earlier-attempt case, the answer after a restart, or `get_trial`'s `charge_final` (the reviewer ran each as a throwaway
+    test, and all passed).
+- **Reverse if:** long queue waits make the held reservation a real obstacle. Then either record the Slurm job id in the batch's job record
+  and cancel an accepted job that has not started, or price an all-cancelled live job at what an empty job can cost while keeping it not final.

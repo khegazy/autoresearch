@@ -1488,13 +1488,73 @@ def test_once_slurm_has_a_job_cancelling_every_trial_leaves_the_job_to_end_and_b
     lab.sub.step()
     lab.sub.step()
     assert lab.api.cancelled == [] and not lab.sub.experiment["B-000001"]["ended"]
+    # Issue charge_final_cancelled_job: the job may still run and be charged, so until it ends its reservation stays counted
+    # (pool, allocation, site) and the charge is not final.
+    reserved = 2 * -(-lab.sub.job_milli(lab.sub.walltime(ids), 2) // 2)
+    assert not any(lab.sub.charge_is_final(t) for t in ids)
+    assert lab.sub.charges(ids) == dict.fromkeys(ids, reserved // 2)
+    for where in ({"problem": "P-001"}, {"student": "student1-g1", "problem": "P-001"}, {"site": lab.sub.site.site}):  # fmt: skip
+        assert lab.sub.spent(**where) == (reserved, 2)
+    assert lab.sub.spent(problem="P-001", agent_view=True) == (reserved, 2)
     end_job(lab, label, elapsed_s=30)
     lab.sub.step()
     assert lab.sub.experiment["B-000001"]["ended"]
+    assert all(lab.sub.charge_is_final(t) for t in ids)
+    assert lab.sub.charges(ids) == {t: round(lab.sub.results[t].charge_node_hours * 1000) for t in ids}  # fmt: skip
     assert (
         lab.sub.spent(problem="P-001")[0] == 10
     )  # 30 s of one node is 9 milli (rounded up), shared by the 2 cancelled trials
     assert {lab.sub.state(t) for t in ids} == {"cancelled"}
+
+
+def test_a_trial_cancelled_before_its_start_in_a_job_with_a_sibling_that_runs_is_free_and_its_share_stays_in_the_job(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0, 1])
+    cancel(lab, ids[0])
+    reserved = lab.sub.job_milli(lab.sub.walltime(ids), 2)
+    assert lab.sub.charges(ids) == {
+        ids[0]: 0,
+        ids[1]: reserved,
+    }  # the whole reservation is still counted
+    assert lab.sub.spent(problem="P-001") == (reserved, 1)
+    assert not lab.sub.charge_is_final(
+        ids[0]
+    )  # the sibling may be cancelled too, and the job then charges both
+    write_file(lab, ids[1], "started")
+    lab.sub.step()
+    end_job(lab, label, elapsed_s=1800)
+    lab.sub.step()
+    assert lab.sub.charge_is_final(ids[0]) and lab.sub.charges(ids)[ids[0]] == 0
+    assert lab.sub.spent(problem="P-001") == (
+        500,
+        1,
+    )  # the job's 500 milli go to the trial that started
+
+
+def test_a_trial_that_never_had_a_job_or_whose_job_has_ended_is_final_as_before(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    before, kept, doomed = (t["id"] for t in submit(lab, seeds=[0, 1, 2])["trials"])
+    cancel(
+        lab, before
+    )  # cancelled before its experiment was made: not in the job at all
+    lab.sub.step()
+    assert lab.sub.charge_is_final(before) and lab.sub.charges([before, kept, doomed])[before] == 0  # fmt: skip
+    cancel(lab, kept)
+    cancel(lab, doomed)
+    lab.sub.step()  # Slurm has no job: the lab cancels the experiment through the API
+    assert lab.api.cancelled == ["e1"]
+    lab.sub.step()
+    assert lab.sub.experiment["B-000001"]["ended"]
+    assert all(lab.sub.charge_is_final(t) for t in (before, kept, doomed))
+    assert lab.sub.spent(problem="P-001") == (0, 0)
+    [failed] = (t["id"] for t in submit(lab, seeds=[3])["trials"])
+    lab.api.fail_next = 422  # the server refuses the experiment: no job
+    lab.sub.step()
+    assert lab.sub.last[failed]["failure"] == "submit_error" and lab.sub.charge_is_final(failed)  # fmt: skip
 
 
 def test_a_cancel_asked_while_the_submission_is_unsettled_waits_for_it(tmp_path):

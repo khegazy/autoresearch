@@ -147,7 +147,8 @@ is not a whole number of milli-node-hours (`0.0004`) is refused at load.
   by packing and by a call's reserved size); then each pays its share of the
   measured charge (`result.json` with `charge_source: sacct`; the measurement on Perlmutter is in
   `docs/sites/perlmutter.qmd`, Section 12). A trial that never started (rejected, cancelled before a start, a submission
-  that failed) costs nothing. The node fraction of a running job is the `share` recorded in its
+  that failed) costs nothing, with one exception: when every trial of a job was cancelled before a start and the job is still alive, they
+  hold its reserved size until it ends and then share its measured charge (D-256). The node fraction of a running job is the `share` recorded in its
   `trial.experiment` event, so a site file changed during the job does not change its charge. A lab-fault failure
   (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`, `job_lost`) is left out of the student's counter
   and kept in the pool's and the project's, because the node-hours were used.
@@ -529,8 +530,8 @@ their state atomically, and test code shared by several files is in `tests/helpe
   `#SBATCH --requeue` (measured, `docs/sites/perlmutter.qmd` Section 12). A job requeued after a node failure would run its trials again under
   one experiment. Not handled here; a patch of the shared clone is needed.
 - **The patched `cancel` does not report a failed `scancel`**, as the ruling asked: that needs a 15th patch to the shared clone, which is not
-  mine to change. The lab avoids the route once a job id exists (Section 8). A trial cancelled before its start is free until its job's accounting arrives;
-  a charge for the reserved size in the meantime is not built.
+  mine to change. The lab avoids the route once a job id exists (Section 8). A trial cancelled before its start is free while a sibling carries the job. When every
+  trial of a live job was cancelled before a start, they hold the reserved size until the job ends (D-256).
 - **The bundle's R-READ import** (gate 3.3 to 3.5) still runs in `serve`'s process under the lock.
 - **One approval request covers a whole call** (all its batches), not one per batch, because
   Section 3.4 allows one open request per (requester, type, target) and the target is the approach.

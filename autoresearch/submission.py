@@ -1342,34 +1342,49 @@ class Submission:
 
     # ---------------------------------------------------------------------------- budgets
 
-    def charge_is_final(self, trial: str) -> bool:
-        """Return whether what ``trial`` costs can no longer change: its job's accounting arrived, or it never started.
+    def cancelled_unstarted(self, trial: str) -> bool:
+        """Return whether a trial was cancelled before it started. It used none of its job's time, so the job's other trials share the cost (:meth:`charges`, :meth:`settle_experiment`)."""
+        result = self.results.get(trial)
+        return self.state(trial) == "cancelled" and not (result and result.started_at)
 
-        The two cases of :meth:`charges` that are not the batch's reserved size. A trial that fails with ``nonzero_exit`` is
+    def charge_is_final(self, trial: str) -> bool:
+        """Return whether what ``trial`` costs can no longer change: its job's accounting arrived, or it never started and no live job holds it.
+
+        A trial that fails with ``nonzero_exit`` is
         charged the reserved size until its job's end, and :meth:`settle_experiment` may then relabel it a lab fault
         (:data:`LAB_FAULTS`, not charged to the student) or replace the reserved size by the smaller measured charge.
+        A trial cancelled before its start is final only once its job has ended, or if it was never in one (cancelled before
+        the experiment was made, or in an attempt that ended before a later one): while its job lives, Slurm may have it
+        (the lab cancels a job only before Slurm has it, :meth:`follow`) and :meth:`settle_experiment` then charges the
+        cancelled trials their share if none of the job's trials started.
         """
-        state, result = self.state(trial), self.results.get(trial)
-        started = result is not None and result.started_at is not None
+        run, state, result = (
+            self.runs[trial],
+            self.state(trial),
+            self.results.get(trial),
+        )
+        job = self.experiment.get(run.batch)
+        in_live_job = bool(job and not job["ended"] and result and result.experiment_label == job["label"])  # fmt: skip
         no_job = self.last[trial].get("failure") in ("submit_error", "submit_lost")
         return (
             (result is not None and result.charge_source == "sacct")
             or state == "rejected"
             or no_job
-            or (state == "cancelled" and not started)
+            or (self.cancelled_unstarted(trial) and not in_live_job)
         )
 
     def charges(self, trials: list[str]) -> dict[str, int]:
-        """Return what each trial of one batch costs now, in milli-node-hours.
+        """Return what each trial of one batch costs now, in milli-node-hours; ``trials`` must be the whole batch, because the job's size is shared among them.
 
         A trial whose job's accounting arrived costs its share of the measured charge
         (``result.json``, ``charge_source`` ``sacct``). A trial that never started costs nothing
-        (``rejected``, ``cancelled`` before a start, a submission that failed). Every other trial shares the
-        batch's whole reserved size (:meth:`job_milli` of the trials :meth:`in_job`), rounded up: one batch is one
-        job on one node, so a sibling cancelled after the job was asked for, before its start, moves its share to
-        the trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge"); one cancelled before
-        the experiment was made is not in the job at all (Sec. 4). The first two are the trials whose charge is
-        final (:meth:`charge_is_final`).
+        (``rejected``, a submission that failed, ``cancelled`` before a start with its job over or none). Every other
+        trial shares the batch's whole reserved size (:meth:`job_milli` of the trials :meth:`in_job`), rounded up: one
+        batch is one job on one node, so a sibling cancelled after the job was asked for, before its start, moves its
+        share to the trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge"); one cancelled before
+        the experiment was made is not in the job at all (Sec. 4). If every trial of a live job was cancelled before a start,
+        the job may still run and its accounting be shared by them (:meth:`settle_experiment`): they hold its reserved
+        size until it ends, which for a job Slurm has accepted includes its whole wait in the queue (D-256). The trials whose charge is final are those of :meth:`charge_is_final`.
         """
         cost, waiting = {}, []
         for trial in trials:
@@ -1378,8 +1393,13 @@ class Submission:
                 waiting.append(trial)
             else:
                 cost[trial] = round(result.charge_node_hours * 1000) if result is not None and result.charge_source == "sacct" else 0  # fmt: skip
+        sharing = [t for t in waiting if not self.cancelled_unstarted(t)] or waiting
         job = self.job_milli(self.walltime(trials), len(self.in_job(trials)))
-        return cost | {t: -(-job // len(waiting)) for t in waiting}
+        return (
+            cost
+            | dict.fromkeys(waiting, 0)
+            | {t: -(-job // len(sharing)) for t in sharing}
+        )
 
     def spent(
         self,
@@ -3451,7 +3471,7 @@ class Submission:
                 if (r := self.results.get(t))
                 and r.experiment_label == experiment["label"]
             ]
-            sharing = [t for t in asked if not (self.state(t) == "cancelled" and self.results[t].started_at is None)] or asked  # fmt: skip
+            sharing = [t for t in asked if not self.cancelled_unstarted(t)] or asked
             f = Fraction(experiment["share"])
             job_milli = -(-int(nodes) * int(elapsed) * 1000 * f.numerator // (3600 * f.denominator))  # fmt: skip
             for trial in sharing:
