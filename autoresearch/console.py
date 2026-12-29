@@ -2374,7 +2374,7 @@ class Console:
             if unknown := [i for i in order if i not in ideas]:
                 raise Refused(400, f"{unknown[0]} is not an idea")
             append_decision(sub.decisions, kind="priority", by=who, target="ideas", value={"order": order})  # fmt: skip
-            emit(sub.events, "priorities.changed", "ideas", "the professor put the open ideas in a new order: see professor_priorities in lab_state", data={"agent": "postdoc"})  # fmt: skip
+            emit(sub.events, "priorities.changed", "ideas", f"{who} put the open ideas in a new order: see professor_priorities in lab_state", data={"agent": "postdoc"})  # fmt: skip
             return "the order of the ideas is saved"
         if (
             path == "/idea"

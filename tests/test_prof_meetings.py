@@ -12,8 +12,8 @@ import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
-from autoresearch import flow_tools
-from autoresearch.meetings import Meetings
+from autoresearch import flow_tools, rread
+from autoresearch.meetings import Figure, Meetings
 from autoresearch.records import (
     Meeting,
     Report,
@@ -23,6 +23,7 @@ from autoresearch.records import (
     write_record,
 )
 from autoresearch.sealed import Entry, Sealed, seal_entry, write_sealed
+from pydantic import ValidationError
 
 from helpers import plant_lab, serve_threads
 from test_checkers import (  # noqa: F401  (``make_rig`` is a fixture)
@@ -611,6 +612,34 @@ def test_figures_are_drawn_by_the_lab_from_visible_logs_and_the_path_is_in_the_r
         len(request(mt, supporting="See the figures.")["meeting"])
         and "Figures" not in record(mt, "M-0002")[1]
     )
+
+
+def test_a_measure_must_match_the_name_pattern_whole_and_the_text_names_the_bytes_read(
+    mt,  # noqa: F811
+    monkeypatch,
+):
+    for bad in (
+        "loss<script>x</script>",
+        "loss x",
+        "a" * 65,
+    ):  # pydantic searches: an unanchored pattern let these through to the later match
+        with pytest.raises(ValidationError):
+            Figure(trials=["T-000001"], measure=bad)
+        got = request(mt, supporting="See the figures.", figures=[{"trials": ["T-000001"], "measure": bad}])  # fmt: skip
+        assert (
+            got["ok"] is False and "measure" in got["reason"]
+        )  # refused by the input model, before any read
+    assert list_records(mt.p.notebook, Meeting) == []
+    one = logged(mt)
+    monkeypatch.setattr(
+        rread, "SERIES_BYTES", 4 << 20
+    )  # the text states what the lab reads, not a copy of the number
+    request(
+        mt,
+        supporting="See the figures.",
+        figures=[{"trials": [one], "measure": "loss"}],
+    )
+    assert "the last 4 MiB of each" in record(mt)[1]
 
 
 def test_a_figure_of_a_hidden_unknown_or_unlogged_trial_is_refused_and_nothing_is_written(

@@ -154,7 +154,7 @@ The Phase 1 pages:
 - **Leaderboard.** `TrialTools.ranked` for each problem: rank, candidate, status, the full score
   rounded to `delta`, and the working mean. It never returns the ranking keys.
 - **Digest.** Every digest with the postdoc's commentary, newest first, `?q=` a case-blind text search (printable ASCII, at
-  most 100 characters, `console.FILTERS`), from phase 3 the digests of the owner's last away period (`state/away.json`) listed by id above them, the summary digests of away periods (`D-<date>-away-<HHMM>`) first and marked, a "mark read" button on each (`digest_read`), and the items whose originator is
+  most 100 characters, `console.FILTERS`), from phase 3 the digests of the owner's last away period (`state/away.json`) listed by id above them, the summary digests of away periods (`D-<date>-away-<HHMMSS>`) first and marked, a "mark read" button on each (`digest_read`), and the items whose originator is
   `professor_present`, each with "not mine" (`originator_disowned`).
 - **Findings, Library, Plan and the idea board (D-229).** Each page is built for both consoles with R-SHOW and R-VIEW, in
   `Console.render`; none reads outside the lab's lock, so `Console.wanted` is unchanged. `/findings` (`?problem=`, `?q=`)

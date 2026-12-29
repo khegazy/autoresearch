@@ -911,14 +911,14 @@ class Control:
         record = None
         with contextlib.suppress(ValueError):  # an unreadable file keeps no start time
             record = read_away(self.state)
-        now = utc_now()
-        write_durable(self.state / "away.json", AwayRecord(since=record.since if state == "off" and record else now, until=None if state == "on" else now).model_dump_json() + "\n")  # fmt: skip
         summary = None
         if state == "off" and record and self.away_summary:
-            try:  # the lab is back whatever the summary does: a failure is logged and said in the answer
+            try:  # before the away record is cleared, so a crash leaves the lab away and the repeated ``away off`` finishes it; a failure is logged and does not keep the owner away
                 summary = self.away_summary(record.since)
             except Exception:
                 logger.exception("away off: the summary of the away period could not be written")  # fmt: skip
+        now = utc_now()
+        write_durable(self.state / "away.json", AwayRecord(since=record.since if state == "off" and record else now, until=None if state == "on" else now).model_dump_json() + "\n")  # fmt: skip
         emit(
             self.events,
             f"away.{state}",
