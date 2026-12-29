@@ -61,7 +61,7 @@ for f in "${files[@]}"; do
     rc=$?
     [[ ${rc} -eq 0 ]] || failed=1
     echo "${f} exit ${rc} $(( $(date +%s) - t0 ))s | $(tail -n 1 "${log}" | tr -d '=' | cut -c1-120) | zombies $(ps -u "${USER}" -o stat= | grep -c Z) | containers $("${podman[@]}" ps -a -q 2> /dev/null | wc -l)" >> "${out}/summary.txt"
-    grep -E "^(FAILED|ERROR) " "${log}" | sed -E 's/ - .*//' | cut -c1-200 >> "${out}/summary.txt"
+    grep -E "^(FAILED|ERROR) tests/" "${log}" | sed -E 's/ - .*//' | cut -c1-200 >> "${out}/summary.txt"
     grep -E "^SKIPPED " "${log}" | sed -E 's/^(SKIPPED \[[0-9]+\] [^:]+:[0-9]+).*/\1/' | cut -c1-120 >> "${out}/summary.txt"
 done
 echo "done $(date -u +%FT%TZ)" >> "${out}/summary.txt"

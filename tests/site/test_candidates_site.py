@@ -141,9 +141,9 @@ def lab():
             (made.private / "evaluator" / "full_eval.py").write_text(EVALUATOR)
             for args in (
                 ["init", "-q", "-b", "main"],
-                ["add", "evaluator"],
+                ["add", "evaluator", "hidden"],
                 ["commit", "-q", "-m", "private evaluator"],
-            ):  # the scorer exports the private evaluator from this commit
+            ):  # the scorer exports the private evaluator and the case set's refs from this commit (D-185)
                 subprocess.run(
                     ["git", "-C", made.private, *args],
                     check=True,

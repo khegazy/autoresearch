@@ -168,7 +168,12 @@ def lab():
                 )
             for args in (
                 ["init", "-q", "-b", "main"],
-                ["add", "evaluator", "methods"],
+                [
+                    "add",
+                    "evaluator",
+                    "methods",
+                    "hidden",
+                ],  # the case set's refs are staged from this commit too (D-185)
                 ["commit", "-q", "-m", "private evaluator and methods"],
             ):
                 subprocess.run(
