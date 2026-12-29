@@ -4715,18 +4715,35 @@ quiet moment instead.
   1. `Memo` has a new lab-filled field `refinements_ended: list[Refinement]` (`approach`, `reason`). `WriteMemo` takes only the author fields,
      so the postdoc cannot write it.
   2. `FlowTools.write_memo` fills it with every refinement approach that is not live (by the rule that fills `refinements_underway`), has at least
-     one `agent` trial that was charged (`Submission.spent(kinds={"agent"}, approach=...)` returns a trial count above 0), and is in no earlier
-     memo's `refinements_ended`. Each ended refinement is thus reported once, in the first memo written after it ended, whether or not an
-     earlier memo listed it as underway. Nothing new is stored: it is derived from the memos, approaches, reports and decision log.
+     one `agent` trial that was charged (`Submission.spent(kinds={"agent"}, approach=...)` returns a trial count above 0), and is in no memo
+     written at or before the professor's last `digest_read` decision. "Not live" here means ended: a report ended it, or its status is
+     `abandoned`. Each ended refinement is thus listed in every memo from the first one after it ended until the professor has marked a digest
+     read after a memo that lists it, whether or not an earlier memo listed it as underway (see the review below for why it is not listed
+     only once). Nothing new is stored: it is derived from the memos, approaches, reports and decision log.
   3. Each entry's `reason` is written by the lab from records only: "Ended by report RP-nnn, marked <mark>." (the `approach_ended` test the live
      rule uses), "Reversed by the professor." (a `refinement_reversal` decision on the approach), or "Abandoned with no report and no reversal."
   4. `refinements_spent` also has an entry for each ended refinement listed in the memo.
-  5. If the postdoc lists as underway a refinement that the lab reports as ended in the same memo, `write_memo` refuses with `invalid`, naming
-     the approach (the lab's ended entry wins; otherwise the approach would be in both lists). A postdoc entry for a refinement that is not live
-     and was reported as ended by an earlier memo is accepted as before.
+  5. If the postdoc lists as underway a refinement that has ended, `write_memo` refuses with `invalid`, naming the approach, in every memo and
+     not only in those that report it as ended.
   6. The console shows the ended refinements in the "Needs you" memo (each line marked "(ended)") and under "Refinements ended" on the memos page.
      `roles/postdoc.md` says in one clause that the lab adds them. Rehearsal row P3-RF accepts a refinement in either list of a memo.
 - **Not done.** The digest's `facts["memo"]` and its text still carry only `refinements_spent` and `waiting_approvals`. A refinement whose
   trials were all cancelled before any charge (a reversal gives a cancelled trial's reservation back) has no charged trial and is not listed.
 - **Reverse if:** the postdoc should be allowed to list an ended refinement as underway (then drop the refusal in item 5), or an ended
   refinement should be reported whatever it spent (then drop the trial-count test).
+- **Adversarial review (Opus, of the first two commits).**
+  - **High, fixed.** As first built, each ended refinement was listed in exactly one memo. The professor is shown only the newest memo: "Needs
+    you" shows the newest memo since the last `digest_read`, and the digest links the newest memo of its period. A second memo written before
+    the professor read a digest would therefore have hidden the only memo that reported the ending. Now a refinement counts as reported only
+    once a memo that lists it is older than the last `digest_read`, which is the rule by which "Needs you" drops a memo.
+  - **Medium, fixed.** The refusal in item 5 applied only in the one memo that reported the ending; a later memo accepted the ended refinement
+    as underway. It now applies to every ended refinement in every memo.
+  - **Medium, fixed (tests).** The test now covers the "Abandoned" reason with a charged trial, two memos before a digest is read, the
+    refusal after the ending is no longer reported, and a memo file written before the field existed.
+  - **Medium, not done.** A refinement note that a newer note replaced while still `proposed` is `abandoned`; had it a charged trial, its reason
+    would read "Abandoned with no report and no reversal." without naming the replacement. A `proposed` approach is not expected to have
+    charged trials, so this is left.
+  - **Low, not done.** On "Needs you" the lab-written ended lines are shown inside the postdoc's block, as the existing "listed by the lab"
+    lines are. The digest's "Node-hours spent by each refinement" line now also counts ended refinements. Each memo scans the batches once
+    per ended refinement that is not yet reported. The first memo after this is deployed lists every refinement that ever ended with a
+    charged trial, and keeps listing them until a digest is marked read.

@@ -434,33 +434,50 @@ def test_the_memo_reports_each_ended_refinement_once_with_how_it_ended(tmp_path)
         2,
         3,
         4,
-    ):  # A-002 will be reversed, A-003 abandoned without a trial, A-004 stays live
+        5,
+    ):  # A-002 will be reversed, A-003 abandoned without a trial, A-004 stays live, A-005 will be abandoned after a trial
         write_record(lab.notebook, first.model_copy(update={"id": f"A-00{number}", "branch": f"idea/{number}", "status": "abandoned" if number == 3 else "agreed"}), body)  # fmt: skip
+    plant_run(lab, "agent", 8, approach="A-005", student="student1-g1", batch="B-000098")  # fmt: skip
     for approach in ("A-001", "A-004"):
         trial_call(lab, comparison=True, approach=approach)
     plant_run(lab, "agent", 9, approach="A-002", student="student1-g1", batch="B-000099")  # a finished trial: a reversal gives the reservation of a cancelled one back  # fmt: skip
     memo = lambda **changes: lab.call(POSTDOC, "write_memo", refinements_underway=[], direction_changes_waiting=[], **changes)  # noqa: E731  # fmt: skip
     assert memo()["ok"]
-    assert [x.approach for x in list_records(lab.notebook, Memo)[0].refinements_underway] == ["A-001", "A-002", "A-004"]  # nothing has ended yet  # fmt: skip
-    # A-001 is ended by a report, A-002 by the professor's reversal
+    assert [x.approach for x in list_records(lab.notebook, Memo)[0].refinements_underway] == ["A-001", "A-002", "A-004", "A-005"]  # nothing has ended yet  # fmt: skip
+    # A-001 is ended by a report, A-002 by the professor's reversal, A-005 by its status alone
+    lab.flow.rewrite(
+        lab.sub.find(Approach, "A-005")[0].model_copy(update={"status": "abandoned"})
+    )
     lab.write_report("RP-001", stage="close")
     append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
     lab.flow.tag_work("professor", "refinement_reversal", "A-002", "a bad slip")
-    assert "ended, and this memo reports it as ended" in refused(lab, POSTDOC, "write_memo", "invalid", refinements_underway=[{"approach": "A-001", "reason": "r"}], direction_changes_waiting=[])  # fmt: skip
+    underway_refused = lambda: refused(lab, POSTDOC, "write_memo", "invalid", refinements_underway=[{"approach": "A-001", "reason": "r"}], direction_changes_waiting=[])  # noqa: E731  # fmt: skip
+    assert "A-001 ended; do not list it as underway" in underway_refused()
     assert memo()["ok"]
     second = list_records(lab.notebook, Memo)[1]
-    assert [(x.approach, x.reason) for x in second.refinements_ended] == [
+    ended = [
         ("A-001", "Ended by report RP-001, marked approved_by_professor."),
         ("A-002", "Reversed by the professor."),
+        ("A-005", "Abandoned with no report and no reversal."),
     ]  # A-003 had no trial and is not listed
+    assert [(x.approach, x.reason) for x in second.refinements_ended] == ended
     assert [x.approach for x in second.refinements_underway] == [
         "A-004"
     ]  # a live one is listed only as underway
-    assert second.refinements_spent == {x: lab.sub.spent(kinds={"agent"}, approach=x)[0] for x in ("A-001", "A-002", "A-004")}  # fmt: skip
+    assert second.refinements_spent == {x: lab.sub.spent(kinds={"agent"}, approach=x)[0] for x in ("A-001", "A-002", "A-004", "A-005")}  # fmt: skip
     assert second.refinements_spent["A-001"] > 0
+    # the console shows the professor only the newest memo, so the next memo repeats the list until the professor has marked a digest read after one
+    assert memo()["ok"]
+    assert [(x.approach, x.reason) for x in list_records(lab.notebook, Memo)[2].refinements_ended] == ended  # fmt: skip
+    append_decision(lab.decisions, kind="digest_read", by="professor", target="D-2026-01-01")  # fmt: skip
+    assert memo()["ok"] and list_records(lab.notebook, Memo)[3].refinements_ended == []
     assert (
-        memo()["ok"] and list_records(lab.notebook, Memo)[2].refinements_ended == []
-    )  # reported once
+        "A-001 ended; do not list it as underway" in underway_refused()
+    )  # still refused once it is no longer reported
+    # a memo written before the field existed loads with nothing reported
+    path = lab.notebook / "memos" / "MEMO-0001.md"
+    path.write_text("".join(line for line in path.read_text().splitlines(keepends=True) if not line.startswith("refinements_ended")))  # fmt: skip
+    assert list_records(lab.notebook, Memo)[0].refinements_ended == []
 
 
 # ---- a replaced student's approaches go to its successor (D-251) ----------------------------------

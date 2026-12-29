@@ -676,7 +676,7 @@ class Memo(Record):
 
     Each refinement's ``spent`` and each waiting change's ``approval`` (L in the spec) are
     the dicts ``refinements_spent`` and ``waiting_approvals``. ``refinements_ended`` is the lab's list of the
-    refinements that ended since an earlier memo reported them (D-254).
+    refinements that ended and that no memo the professor has had yet reports (D-254).
     """
 
     KIND, PREFIX, PATH = "memo", "MEMO", "memos/{id}.md"
