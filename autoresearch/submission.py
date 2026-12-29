@@ -117,6 +117,7 @@ from autoresearch.records import (
     ident,
     list_records,
     next_state_id,
+    numeric_order,
     once,
     read_decisions,
     read_record,
@@ -2297,7 +2298,9 @@ class Submission:
         }
         found = [
             read_state_json(p, ApprovalRequest)
-            for p in sorted((self.state_dir / "approvals").glob("AR-*.json"))
+            for p in sorted(
+                (self.state_dir / "approvals").glob("AR-*.json"), key=numeric_order
+            )
         ]
         return [(request, decided.get(request.id)) for request in found]
 
@@ -2757,7 +2760,9 @@ class Submission:
         """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
         cleared = self.cleared_alerts()
         found: list[Alert | None] = []
-        for path in sorted((self.notebook / "alerts").glob("AL-*.md")):
+        for path in sorted(
+            (self.notebook / "alerts").glob("AL-*.md"), key=numeric_order
+        ):
             if path.stem not in cleared:
                 try:
                     found.append(
