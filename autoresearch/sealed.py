@@ -6,6 +6,7 @@ meetings call it for their sealed positions. An entry is readable by nobody (no 
 durably, so a restart of ``serve`` keeps the entries sealed and keeps the deadline.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import Field
@@ -67,16 +68,21 @@ def seal_entry(state_dir: Path, target: str, agent: str, entry: Entry) -> Sealed
     )
 
 
-def unseal(state_dir: Path, target: str, now: str) -> Sealed | None:
+def unseal(state_dir: Path, target: str, now: str, gone: Callable[[str], bool] = lambda agent: False) -> Sealed | None:  # fmt: skip
     """Unseal ``target`` if every expected agent has an entry or ``now`` is at or after the deadline; return its file as it is then (``None`` if it has none).
 
-    ``now`` and the deadline are times of spec Sec. 0, which compare as text.
+    ``now`` and the deadline are times of spec Sec. 0, which compare as text. ``gone(agent)`` says that an expected agent will never answer
+    (a replaced student, whose session is stopped for good): the file does not wait for it, and it stays in ``expected``, so the record still
+    shows that it gave no answer (D-263).
     """
     sealed = read_sealed(state_dir, target)
     if (
         sealed is not None
         and sealed.unsealed_at is None
-        and (now >= sealed.deadline or set(sealed.expected) <= sealed.entries.keys())
+        and (
+            now >= sealed.deadline
+            or all(a in sealed.entries or gone(a) for a in sealed.expected)
+        )
     ):
         sealed = write_sealed(state_dir, sealed.model_copy(update={"unsealed_at": now}))
     return sealed

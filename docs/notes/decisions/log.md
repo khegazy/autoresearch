@@ -5003,3 +5003,21 @@ quiet moment instead.
     was never saved. Every other invitee is woken, even at a close with no decision and no action item (one nudge each; see "Reverse
     if"). The successor of a replaced invitee is not told, as with the other meeting events, which address `Meeting.invitees`.
 - **Reverse if:** the invitees' wake-up at a close costs turns for nothing (then keep the event and drop it from `ADDRESSED`).
+
+**D-263. A sealed file does not wait for a replaced student (lead, 29 Dec 2026).**
+- **What was wrong.** `sealed.unseal` opened a key finding's responses, or a meeting round's positions, when every agent in `expected`
+  had an entry or the deadline passed. A student replaced after the file was written stays in `expected` and its session is stopped
+  for good, so the file waited for the deadline every time: up to `communication.key_finding_response_hours` (24 by default) for a key
+  finding and `communication.position_deadline_hours` for a meeting. In the live test lab the postdoc replaces a student whenever its
+  approach ends, so a finding released near the end of a peer's approach would meet it. Found by reading the code; not observed
+  live.
+- **Decision.** `unseal` takes `gone(agent)`, and an expected agent for which it is true is not waited for. Both callers
+  (`FlowTools.settle_finding`, `Meetings.step`) pass "the agent's state is `replaced`". The agent stays in `expected`, so the tally
+  ("1 of 2 did not answer") and a meeting's "No position" list still name it.
+- **Why not hand the entry to the successor.** A successor starts with a fresh context and a new approach; `owed_responses` already
+  says a replaced student owes nothing and never asked its successor. An answer from an agent that has not done the work the finding
+  is about would add a view with nothing behind it.
+- **Tests.** `tests/test_findings.py` and `tests/test_meetings.py`: with one expected student still running the file stays sealed;
+  once that student is replaced the next step unseals it, with no clock moved, and the counts still include it. Both fail with the
+  change switched off.
+- **Reverse if:** a replaced student's successor should answer in its place (then put the successor in `expected` at the replacement).

@@ -685,7 +685,14 @@ class Meetings:
             try:
                 if (
                     meeting.status == "positions"
-                    and (sealed := unseal(sub.state_dir, meeting.id, self.now()))
+                    and (
+                        sealed := unseal(
+                            sub.state_dir,
+                            meeting.id,
+                            self.now(),
+                            lambda a: sub.agent_state(a) == "replaced",
+                        )
+                    )
                     and sealed.unsealed_at
                 ):
                     _, body = sub.find(Meeting, meeting.id)
