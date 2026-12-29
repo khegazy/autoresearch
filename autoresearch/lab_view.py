@@ -939,5 +939,5 @@ class LabView:
         }  # fmt: skip
 
     def waits_view(self, problem: Problem) -> dict[str, Any]:
-        """Return ``{"waits_on": [{problem, issue}]}`` for a problem, from phase 3 (R5-23), else nothing: the field exists only from then. The issue is the postdoc's text, shown as data."""
-        return {"waits_on": [{"problem": w.problem, "issue": show(w.issue, "text")} for w in problem.waits_on]} if self.sub.lab.lab.phase >= 3 else {}  # fmt: skip
+        """Return ``{"waits_on": [{problem, issue}]}`` for a problem, from phase 3 (R5-23), else nothing: the field exists only from then. The issue is the postdoc's text, shown as data with any hidden id masked."""
+        return {"waits_on": [{"problem": w.problem, "issue": show(HIDDEN_ID.sub("<hidden>", w.issue), "text")} for w in problem.waits_on]} if self.sub.lab.lab.phase >= 3 else {}  # fmt: skip

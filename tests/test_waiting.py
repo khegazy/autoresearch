@@ -22,11 +22,11 @@ from autoresearch.records import (  # fmt: skip
 )
 from autoresearch.submission import Refusal
 
-from helpers import Clock
+from helpers import Clock, make_agent
 from test_console import Rig
 from test_direction_change import PHASE_3, events_of, lab3
 from test_findings import POSTDOC as POSTDOC_AGENT
-from test_findings import READER, pushed, scored
+from test_findings import READER, everything_an_agent_can_read, pushed, scored
 from test_flow_tools import POSTDOC, refused
 
 SECOND = timedelta(seconds=2)  # a decision's time is kept to the second
@@ -116,8 +116,6 @@ def test_the_student_on_the_problem_and_the_postdoc_see_waits_on_in_lab_state(tm
 
 
 def make_student():
-    from helpers import make_agent
-
     return make_agent("student2-g1")
 
 
@@ -323,6 +321,43 @@ def test_a_use_or_test_answer_of_a_student_on_the_waiting_problem_asks_for_a_rev
         reviews(lab)[-1] == ("P-002", "P-001", "postdoc")
         and "answered use" in events_of(lab, "waiting.review")[-1]["summary"]
     )
+
+
+def test_no_review_prompt_shows_a_sealed_answer_and_each_answer_is_told_once_when_it_is_public(
+    tmp_path,
+):
+    """While the responses are sealed no event may show that, or what, a student answered; the unsealing tells once for each ``use`` or ``test``, a later answer at once."""
+    lab = lab3(tmp_path, clock=Clock())
+    lab.sessions.load = lambda: (
+        {a: None for a in ("postdoc", "student1-g1", "student2-g1", "student3-g1")},
+        {},
+    )  # a third student, who is slow
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target="student3-g1", value={"problem": "P-002", "node_hours_milli": 5000, "trials": 50})  # fmt: skip
+    waiting(lab, "P-002", ("P-001", "x"))
+    finding = pushed(lab)
+    posted = reviews(lab)  # the prompt for the key finding itself
+    assert lab.call(READER, "respond_key_finding", finding=finding, response="use", reason="r")["ok"]  # fmt: skip
+    lab.flow.step()
+    assert reviews(
+        lab
+    ) == posted and "student2-g1 answered" not in everything_an_agent_can_read(lab)
+    lab.sub.clock.__self__.advance(hours=25)  # past the deadline: unsealed
+    lab.flow.step()
+    [asked] = [
+        e for e in events_of(lab, "waiting.review") if "answered" in e["summary"]
+    ]
+    assert (asked["subject"], asked["data"]["agent"]) == ("P-002", "postdoc") and "student2-g1 answered use" in asked["summary"]  # fmt: skip
+    lab.flow.step()
+    assert len(reviews(lab)) == len(posted) + 1  # once
+    assert lab.call(make_agent("student3-g1"), "respond_key_finding", finding=finding, response="test", reason="r")["ok"]  # fmt: skip
+    assert len(reviews(lab)) == len(posted) + 2 and "student3-g1 answered test" in events_of(lab, "waiting.review")[-1]["summary"]  # fmt: skip
+
+
+def test_a_hidden_id_in_an_issue_is_masked_where_it_is_shown(tmp_path):
+    lab = lab3(tmp_path)
+    waiting(lab, "P-002", ("P-001", "see H-000123 for it"))
+    [view] = [p for p in lab.call(make_student(), "lab_state")["problems"] if p["problem"] == "P-002"]  # fmt: skip
+    assert view["waits_on"][0]["issue"] == "see <hidden> for it" and "H-000123" not in str(lab.call(POSTDOC, "lab_state"))  # fmt: skip
 
 
 def test_the_pending_branch_prompt_goes_to_the_postdoc_once_for_a_new_pull_request(

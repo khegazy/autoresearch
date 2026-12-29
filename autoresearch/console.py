@@ -248,6 +248,7 @@ TEXT_FIELDS = (
     "idea",
     "identifier",
     "bibtex",
+    "waits_on",
 )
 MIN_SIGNIFICANT, MAX_SIGNIFICANT = (
     3,

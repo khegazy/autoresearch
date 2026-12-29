@@ -2287,6 +2287,24 @@ class FlowTools:
                 or "none"
             )
             emit(sub.events, "key_finding.finalized", f.id, f"the responses to key finding {f.id} are unsealed: {tally}; {len(sealed.expected) - len(sealed.entries)} of {len(sealed.expected)} did not answer")  # fmt: skip
+            self.review_answers(
+                f, {who: e.value for who, e in sealed.entries.items()}
+            )  # once: only the call that unsealed gets here
+
+    def review_answers(self, f: Finding, answers: dict[str, str]) -> None:
+        """For each unsealed ``use`` or ``test`` answer, ask the postdoc to review the entry of each problem of its student that waits on a problem of ``f`` (R5-23).
+
+        Called only once an answer is public (:meth:`settle_finding` at the unsealing, :meth:`respond_key_finding` after it): while responses are sealed, no event may show that or what a student answered.
+        """
+        for who, response in answers.items():
+            if response in ("use", "test"):
+                mine = {p.id for p in self.view.problems_of(who)}
+                for p in f.problems:
+                    self.sub.ask_waiting_review(
+                        p,
+                        f"is where {f.id} comes from, and {who} answered {response} to it",
+                        mine,
+                    )
 
     def promote_finding(self, agent: Agent, a: PromoteFinding) -> dict[str, Any]:
         """Cross-check a finding as the postdoc (Plan L377, L391). ``warranted`` true makes the finding a key finding that is pushed: an ordinary one gets route ``postdoc``, is held and owes the skeptic's quick check like a posted key finding (spec Sec. 5.5.8, item 2); a held one whose quick check did not pass is released over the verdict; false only records it, and counts against its author's allowance.
@@ -2444,15 +2462,9 @@ class FlowTools:
             )
         self.settle_finding(sub.find(Finding, f.id)[0])
         if (
-            a.response in ("use", "test")
-        ):  # a problem of this student that waits on the finding's problem is asked to review its entry (R5-23)
-            mine = {p.id for p in self.view.problems_of(me)}
-            for p in f.problems:
-                sub.ask_waiting_review(
-                    p,
-                    f"is where {f.id} comes from, and {me} answered {a.response} to it",
-                    mine,
-                )
+            sealed.unsealed_at is not None
+        ):  # an answer after the unsealing is public at once; before it, ``settle_finding`` tells at the unsealing
+            self.review_answers(f, {me: a.response})
         effective = (
             a.response != "stop" or f.status == "replicated" or f.warranted is True
         )
