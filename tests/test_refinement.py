@@ -548,3 +548,80 @@ def test_a_successor_runs_the_refinement_it_inherits_and_the_baseline_slot_stays
     assert "took over" not in lab.flow.close_replaced("student8-g3", "student8-g4")
     proposed = lab.sub.find(Approach, "A-001")[0]
     assert proposed.status == "abandoned" and proposed.student == "student8-g3"
+
+
+def news_of(lab, agent):
+    """The lines of the journal that ``agent`` is told of, from the start."""
+    return [line for _, _, line in lab.view.items(agent.lab_id, 0)[1]]
+
+
+def test_a_successor_owns_the_trials_its_predecessor_left_in_flight_on_a_handed_approach(
+    tmp_path,
+):
+    """D-251 follow-up: for an agent run on an approach, the student who cancels it and is woken for it is the approach's current student."""
+    lab = make_git_lab(tmp_path)
+    old, new = lab.agent, make_agent("student1-g2")
+    cancel, settle = (t["id"] for t in trial_call(lab)["trials"])
+    hidden = plant_run(
+        lab, "full_eval", 0, state="running", approach="A-001"
+    )  # a hidden run of the approach: no student
+    checker = plant_run(
+        lab,
+        "skeptic_rerun",
+        0,
+        state="running",
+        approach="A-001",
+        student="skeptic-F-0001",
+    )  # a checker's own run
+    before = lab.sub.spent(student=old.lab_id, problem="P-001")
+    lab.flow.close_replaced(old.lab_id, new.lab_id)
+    owners = lab.sub.owners()
+    assert {lab.sub.runs[t].student for t in (cancel, settle)} == {
+        old.lab_id
+    }  # the submitter stays on the run
+    assert owners[cancel] == owners[settle] == new.lab_id
+    assert (
+        owners[hidden] is None and owners[checker] == "skeptic-F-0001"
+    )  # no kind other than ``agent`` changes hands
+    # (1) the successor sees the trial in its state and its stop gate holds; the old student has none in flight
+    assert [
+        t["trial"]
+        for t in lab.call(new, "lab_state")["approaches"][0]["trials_in_flight"]
+    ] == [cancel, settle]
+    assert lab.view.stop(new)["decision"] == "allow"
+    # (2) the successor is woken, the old student is not, when the predecessor's trial settles
+    for step in ("approved", "queued", "running", "failed"):
+        lab.sub.move([settle], step)
+    assert any(settle in line and "trial.state" in line for line in news_of(lab, new))
+    assert not any(settle in line for line in news_of(lab, old))
+    # (3) the old student can no longer cancel it, nor can the successor cancel a checker's run on the approach; the successor cancels the trial
+    refused(lab, old, "cancel_trial", "not_found", trial=cancel)
+    refused(
+        lab, new, "cancel_trial", "not_found", trial=checker
+    )  # the schema takes no hidden id, so ``owners`` above is what tests those
+    assert (
+        lab.call(new, "cancel_trial", trial=cancel)["ok"]
+        and lab.sub.state(cancel) == "cancelled"
+    )
+    # (4) the cancel gives the reservation back where it always went: the old student's share, and the approach
+    after = lab.sub.spent(student=old.lab_id, problem="P-001")
+    assert after[0] < before[0] and after == lab.sub.spent(
+        kinds={"agent"}, approach="A-001"
+    )
+    assert lab.sub.spent(student=new.lab_id, problem="P-001") == (0, 0)
+
+
+def test_a_trial_on_an_approach_that_was_not_handed_stays_its_submitters(tmp_path):
+    lab = make_git_lab(tmp_path)
+    old, new = lab.agent, make_agent("student1-g2")
+    trial = trial_call(lab)["trials"][0]["id"]
+    abandoned, body = lab.sub.find(Approach, "A-001")
+    write_record(
+        lab.notebook, abandoned.model_copy(update={"status": "abandoned"}), body
+    )
+    assert "took over" not in lab.flow.close_replaced(old.lab_id, new.lab_id)
+    assert lab.sub.owners()[trial] == old.lab_id
+    refused(lab, new, "cancel_trial", "not_found", trial=trial)
+    assert lab.call(old, "cancel_trial", trial=trial)[
+        "ok"
+    ]  # a student that was replaced is stopped; its own trial is still its own

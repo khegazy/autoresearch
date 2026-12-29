@@ -2397,6 +2397,19 @@ class Submission:
             if r.approach == approach and r.kind in kinds
         )
 
+    def owners(self) -> dict[str, str]:
+        """Return ``{trial: the student who may act on it and is told about it now}`` for every run: the one rule of who owns a run.
+
+        An ``agent`` run on an approach belongs to the approach's current student, so after a replace
+        (:meth:`~autoresearch.flow_tools.FlowTools.close_replaced`) the successor of a handed approach owns the trials its predecessor
+        submitted: it may cancel them and is woken when they settle. Every other run (a checker's own, a hidden kind, a run with no
+        approach or whose approach was not handed) belongs to ``run.student``, which stays the submitter. Visibility, wake-ups and
+        cancelling go through this; spend, shares, job limits and packing keep ``run.student`` (D-251). Read once per call by a
+        caller that loops: it reads every approach record.
+        """
+        current = {a.id: a.student for a in list_records(self.notebook, Approach)}
+        return {t: current.get(r.approach, r.student) if r.kind == "agent" else r.student for t, r in self.runs.items()}  # fmt: skip
+
     def summary_due(self, approach: str) -> dict[str, Any] | None:
         """Return ``{"batch": "B-...", "seq": int}`` if the student of ``approach`` owes a summary, else ``None`` (console plan R2).
 
@@ -2940,7 +2953,7 @@ class Submission:
     # ------------------------------------------------------------------------------ cancel
 
     def cancel_trial(self, agent: Agent, arguments: CancelTrial) -> dict[str, Any]:
-        """Cancel one of the caller's own trials; its siblings in the batch are unaffected (Sec. 4, rule 5).
+        """Cancel one of the caller's own trials, those of an approach it took over from a replaced student included (:meth:`owners`); its siblings in the batch are unaffected (Sec. 4, rule 5).
 
         * ``pending`` or ``approved`` with no experiment yet: cancelled at once and left out of its batch.
         * ``approved`` with an experiment, ``queued`` or ``running``: a ``cancel`` file is written in the
@@ -2958,10 +2971,14 @@ class Submission:
         Raises
         ------
         Refusal
-            ``not_found`` for an id that is not the caller's own agent trial; ``invalid`` for a trial no longer cancellable.
+            ``not_found`` for an id that is not an agent trial the caller owns (:meth:`owners`); ``invalid`` for a trial no longer cancellable.
         """
         run = self.runs.get(arguments.trial)
-        if run is None or run.student != agent.lab_id or run.kind != "agent":
+        if (
+            run is None
+            or run.kind != "agent"
+            or self.owners()[arguments.trial] != agent.lab_id
+        ):
             raise Refusal("not_found", f"no trial {arguments.trial}")
         return self.cancel_now(arguments.trial)
 

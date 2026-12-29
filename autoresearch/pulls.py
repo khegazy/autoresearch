@@ -653,7 +653,8 @@ class Pulls:
         emit(sub.events, "pr.closed", pr.id, f"{pr.id} was closed without a merge")
         runs = {t: r for t, r in sub.runs.items() if r.kind == "agent" and r.student}
         hit = self.blocked({r.commit for r in runs.values()})
-        for student in sorted({r.student for r in runs.values() if r.commit in hit}):
+        owners = sub.owners()
+        for student in sorted({owners[t] for t, r in runs.items() if r.commit in hit}):
             emit(sub.events, "capability.rejected", pr.id, f"{pr.id}, a pull request your trials ran on, was rejected: those trials no longer count", data={"agent": student})  # fmt: skip
 
     def fetch_main(self) -> bool:

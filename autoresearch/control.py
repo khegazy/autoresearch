@@ -1200,7 +1200,7 @@ class Control:
 
         The student is asked to wind down first, and has ``stop_grace_minutes`` to answer (:meth:`wind_down`,
         :data:`REPLACE_TEXT`), whoever asks: the owner's command, or :meth:`retire` at an approach end (G30). Nothing
-        else is done for the old student: its trials run on, stay charged to its approach and are not touched; its open
+        else is done for the old student: its trials run on and stay charged to it and its approach (the successor owns those of a handed approach, :meth:`~autoresearch.submission.Submission.owners`); its open
         requests are closed with the reason "agent replaced" and the postdoc is told, once
         (``abandon``, :meth:`~autoresearch.flow_tools.FlowTools.close_replaced`; Q-FLOW-2, D-073); the successor starts with none
         of them. With ``note`` (the path of the problem's handoff note in the notebook) the

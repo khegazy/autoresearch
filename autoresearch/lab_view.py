@@ -244,7 +244,7 @@ class LabView:
             start, count = 0, 0
         if start == after >= self.sub.events.seq:
             return count, [], after
-        found, scanned = [], after
+        found, scanned, owners = [], after, {}
         for raw in read_jsonl(self.sub.events.path):
             if raw["seq"] <= start:
                 continue
@@ -258,9 +258,11 @@ class LabView:
                     "agent",
                     *REVIEW_KINDS,
                 }  # a checker's own trial ends: news for it, which wakes it (spec Sec. 5.4)
-                and run.student == agent_id
                 and event.data.get("state") in TRIAL_NEWS
             )
+            if news:  # the news is for the run's owner: the successor, not the submitter, once the approach was handed over (D-251); read at the first such event
+                owners = owners or self.sub.owners()
+                news = owners.get(event.subject) == agent_id
             # A student that makes no progress is news for the postdoc, its first supervisor, not for the student (nudged no more):
             # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
             # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.
@@ -371,7 +373,8 @@ class LabView:
         A student with a trial still ``pending`` to ``finished`` (:data:`~autoresearch.submission.IN_FLIGHT`), of any approach (a report the professor
         rejected while trials still run), is left out until they end: the automatic replacement waits (Q-FLOW-2, D-073).
         """
-        busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
+        owners = self.sub.owners()
+        busy = {owners[t] for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
         return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff")) if p.parent.name not in busy}  # fmt: skip
 
     def awaiting_professor(self) -> set[str]:
@@ -451,7 +454,7 @@ class LabView:
             )
 
         holds = (
-            any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)
+            any(sub.state(t) in IN_FLIGHT for t, o in sub.owners().items() if o == me)
             or any(r.student == me and r.status in ("open", "held", "over_allowance") for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
@@ -564,8 +567,9 @@ class LabView:
                 )  # the counter of the student's own allocation_left
                 return {"share": {"node_hours": share["node_hours_milli"] / 1000, "trials": share["trials"]}, "spent": {"node_hours": used / 1000, "trials": count}}  # fmt: skip
 
+            owners = sub.owners()
             rows = [{
-                "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in IN_FLIGHT),
+                "student": s, "trials_in_flight": sum(1 for t, o in owners.items() if o == s and sub.state(t) in IN_FLIGHT),
                 "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
                 "state": (state := sub.agent_state(s)), "paused": state == "paused",
                 "replaced": state == "replaced",  # its share may only be lowered (D-099)

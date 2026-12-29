@@ -1457,14 +1457,15 @@ class FlowTools:
         Every unclosed request of ``old`` is closed with the closing summary "agent replaced", unless the postdoc already wrote one
         when it answered (:meth:`close_request`). A
         student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
-        what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
+        what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the old student and the approach.
         Its open approaches (not ``abandoned``, and not ended by a report the professor rejected or approved as closing, D-050) are handed to ``new``,
         except a ``proposed`` one, which is abandoned (its request is closed here, so no one would review it):
         ``student`` is set to ``new`` and an amendment says so, so the successor can submit trials on them, amend them, checkpoint and report on
         them, and run a refinement's comparison round, and the one-baseline-refinement limit of :meth:`write_approach_note` still holds the slot
-        for it (D-251). The branch, the rounds used and the trials already run stay with the approach; the old student's runs keep its name, so what
+        for it (D-251). The branch, the rounds used and the trials already run stay with the approach; the old student's runs keep its name (``run.student``), so what
         it spent stays on its own share (:meth:`lower_replaced_shares`) and on the approach (the refinement's share of the pool, :meth:`~autoresearch.submission.Submission.check_call`),
-        and ``new`` spends only from the share the postdoc gives it. A checkpoint that was owed on a handed approach is now owed by ``new``.
+        and ``new`` spends only from the share the postdoc gives it. A checkpoint that was owed on a handed approach is now owed by ``new``, and so are the trials the old student already submitted on it: ``new`` may cancel them and is woken when they settle
+        (:meth:`~autoresearch.submission.Submission.owners`), while their spend and job slots stay with the old student.
         The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers
         (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. It is told even when
         nothing was open, because the successor sees no problem until the postdoc gives it a share, and may stop until then
@@ -1800,11 +1801,7 @@ class FlowTools:
             if not (isinstance(attempts, list) and len(attempts) >= 2 and isinstance(searched, list) and searched and all(isinstance(x, str) and x.strip() for x in attempts + searched)):  # fmt: skip
                 raise Refusal("invalid", "blocked needs attempts: a list of at least two sentences, each a thing you tried; and searched: where you looked, one sentence or a list of them")  # fmt: skip
         elif a.reason in ("early_kill", "early_success"):
-            mine = {
-                t
-                for t, r in sub.runs.items()
-                if r.student == agent.lab_id and r.kind == "agent"
-            }
+            mine = {t for t, o in sub.owners().items() if o == agent.lab_id and sub.runs[t].kind == "agent"}  # fmt: skip
             if not (
                 isinstance(values[0], list)
                 and values[0]
@@ -3153,7 +3150,8 @@ class FlowTools:
                     f"no finished trial holds the suspect version of {alert.id}",
                 )
             append_decision(sub.decisions, kind=kind, by=who, target=alert.id, value={"trials": tagged}, reason=reason)  # fmt: skip
-            students = {sub.runs[t].student for t in tagged}
+            owners = sub.owners()
+            students = {owners[t] for t in tagged}
             summary = f"the professor tagged {len(tagged)} of your finished trials that ran on the suspect version of {alert.id}: they no longer count until it is cleared"  # fmt: skip
         elif kind == "rejection":
             built = [a for a in sub.touched(target) if a.id != target]
