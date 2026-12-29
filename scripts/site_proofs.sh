@@ -47,7 +47,8 @@ failed=0
 for f in "${files[@]}"; do
     [[ -f "tests/site/${f}" ]] || { echo "site_proofs.sh: no tests/site/${f}" >&2; exit 2; }
     log="${out}/${f##*/}.log"
-    if pgrep -u "${USER}" -f "autoresearch.lab_manager serve" > /dev/null; then
+    # A real lab's private repository is never under /tmp; the unit tests of other worktrees start fake labs there.
+    if pgrep -u "${USER}" -af "autoresearch.lab_manager serve" | grep -v -q " /tmp/"; then
         echo "site_proofs.sh: a lab manager of ${USER} runs on this node; stop it first" | tee -a "${out}/summary.txt" >&2; exit 3
     fi
     k=""; [[ "${f}" == test_claude_site.py && -z "${AUTORESEARCH_RUN_S2:-}" ]] && k="not s2"
