@@ -240,10 +240,17 @@ def reap_orphan_zombies() -> int:
     0.4 s a call, after every test.
     """
     me, zombies = str(os.getpid()), set()
-    listed, children = list(Path("/proc/self/task").glob("*/children")), set()
-    for file in listed:
-        with contextlib.suppress(OSError):  # the thread ended
-            children |= set(file.read_text().split())
+    listed, children = False, set()
+    for thread in (
+        os.listdir("/proc/self/task") if LINUX else ()
+    ):  # listdir, not a glob: a test may still have os.scandir patched at teardown
+        with contextlib.suppress(
+            OSError
+        ):  # the thread ended, or the kernel has no such file
+            children |= set(
+                Path("/proc/self/task", thread, "children").read_text().split()
+            )
+            listed = True
     for entry in (Path("/proc", pid) for pid in children) if listed else Path("/proc").glob("[0-9]*"):  # fmt: skip
         try:
             state, parent = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:2]
