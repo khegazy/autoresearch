@@ -256,6 +256,14 @@ def test_long_synthesis_entries_are_split_and_a_fourth_round_is_refused(mt):
         and [e["category"] for e in meeting.board] == ["decision"] * 2 + ["item"]
     )
     refused(mt.tool(ONE, "submit_position", meeting="M-0001", text="p"), "invalid")
+    [closed] = mt.events(
+        "meeting.closed"
+    )  # once, at the closing synthesis only: a round that opens the next one writes ``meeting.opened`` (D-262)
+    assert len(mt.events("meeting.opened")) == 3 and closed["subject"] == "M-0001" and closed["data"]["agent"] == ["student1-g1", "student2-g1"]  # fmt: skip
+    assert "decisions: 0, action items: 0" in closed["summary"] and "read the synthesis" in closed["summary"]  # the last round's counts; never the postdoc's own words  # fmt: skip
+    assert "M-0001 is closed" in json.dumps(
+        mt.route(TWO, "GET", "/lab/v1/hooks/post_tool")[1]
+    )  # the invitee is told at its next tool call
 
 
 def test_a_restart_of_serve_keeps_the_positions_sealed(mt):
@@ -288,7 +296,7 @@ def test_the_stop_gate_holds_an_invitee_that_owes_a_position(mt):
 
 
 def test_the_stop_gate_holds_the_postdoc_until_it_writes_the_synthesis(mt):
-    """D-261 (live run, 29 Dec 2026): the postdoc is told once that the critique is in; without the gate a meeting stayed open for good."""
+    """D-261: the postdoc is told once that the critique is in; without the gate a meeting it forgot would stay open for good."""
     call(mt)
     stop = lambda agent: mt.route(agent, "GET", "/lab/v1/hooks/stop")[1]  # noqa: E731
 

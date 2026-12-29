@@ -185,6 +185,10 @@ def test_at_most_max_open_requests_are_open_and_a_close_frees_one(mt):  # noqa: 
     )  # the professor's answer frees the slot
     assert request(mt)["meeting"] == "M-0004"
     assert mt.tool(POSTDOC, "write_synthesis", meeting="M-0002", outcome="The loss stays.", decisions=["Keep it."], action_items=[{"owner": "student1-g1", "item": "write it up"}], close=True)["status"] == "closed"  # fmt: skip
+    [closed] = mt.events(
+        "meeting.closed"
+    )  # the minutes close it in the journal too, for the invitee that holds the action item (D-262)
+    assert closed["subject"] == "M-0002" and closed["data"]["agent"] == ["student1-g1"] and "decisions: 1, action items: 1): read the minutes" in closed["summary"]  # fmt: skip
 
 
 def test_minutes_close_a_meeting_with_the_professor_once_and_it_takes_no_positions(mt):  # noqa: F811

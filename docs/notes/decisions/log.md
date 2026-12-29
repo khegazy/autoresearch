@@ -4939,12 +4939,14 @@ quiet moment instead.
 - **Reverse if:** the request log should hold everything for the owner (then filter investigators in the digest and in the stand-in's
   agents page instead of in the log).
 
-**D-261. The postdoc cannot end its turn while a meeting waits for its synthesis (lead, 29 Dec 2026; seen in the live test lab).**
-- **What was wrong.** In the live lab the postdoc called meeting M-0002 on a new problem. The positions were unsealed and the skeptic's
-  critique came in two minutes later (`meeting.critiqued`, 16:24 UTC). The postdoc then agreed the students' approaches in two turns
-  and ended each turn without `write_synthesis`. Nothing in the lab would ever remind it: the event is delivered once, the Stop rule
-  let the postdoc go "always", no deadline applies after the positions, and nothing reads a meeting in the status `synthesis`. The
-  meeting would have stayed open for good, with no decisions or action items on its board.
+**D-261. The postdoc cannot end its turn while a meeting waits for its synthesis (lead, 29 Dec 2026; corrected by D-262).**
+- **Correction (D-262).** This entry first said the gap was seen in the live test lab: that the postdoc ended two turns without
+  writing the synthesis of meeting M-0002. That was false. The postdoc closed that meeting four minutes after the critique. The gap
+  below is real in the code and the test shows it, but it has not been observed in a live lab.
+- **What was wrong.** After a critique (`meeting.critiqued`) nothing in the lab would remind a postdoc that ended its turn without
+  `write_synthesis`: the event is delivered once, the Stop rule let the postdoc go "always", no deadline applies after the positions,
+  and nothing reads a meeting in the status `synthesis`. Such a meeting would stay open for good, with no decisions or action items on
+  its board.
 - **Decision.** The Stop rule blocks the postdoc while any meeting has the status `synthesis`, with "Meeting <id> awaits your synthesis:
   call write_synthesis (lab_state lists it)", from Phase 3, the way it already holds an invitee that owes a position (D-226). The usual
   bound applies: after `STOP_LIMIT` blocks in a row the stop is allowed and `agent.stop_gate_exhausted` is raised. A meeting with the
@@ -4970,3 +4972,34 @@ quiet moment instead.
   sentence and writes no `postdoc.turn`, and neither the convener nor another invitee is told to synthesise; after `write_synthesis`
   the stop is allowed and is one turn.
 - **Reverse if:** a meeting should be allowed to end without a synthesis (then close it by a deadline instead).
+
+**D-262. A closing synthesis writes `meeting.closed`; D-261's claim of a live failure is withdrawn (lead, 29 Dec 2026).**
+- **What was wrong, in the record.** D-261, a comment in `lab_view.py`, a test docstring, and the commit message and description of
+  pull request #152 said the live postdoc had left meeting M-0002 without a synthesis. The meeting's record in the notebook shows the
+  status `closed`, and its history shows the closing synthesis four minutes after the critique. The lead read only the journal, saw
+  `meeting.critiqued` with nothing after it, and took the missing event for a missing synthesis without opening the record. D-261,
+  the comment and the docstring are corrected here; the commit message and the pull request's description cannot be changed and are
+  corrected by this entry.
+- **What was wrong, in the code.** `write_synthesis` wrote a journal event only when it opened a next round (`meeting.opened`). A
+  closing synthesis wrote the board, the thread's message and the record, and nothing in the journal. So the journal could not tell
+  a closed meeting from one left waiting, which is what misled the lead, and would mislead the owner or any rule that reads the
+  journal. The invitees, who may hold the action items, also got no news of the close from the lab's hooks, which read the journal:
+  the synthesis reached them only as a message in the meeting's thread.
+- **Decision.** A closing `write_synthesis` (a synthesis, or the minutes of a meeting with the professor) emits `meeting.closed`:
+  journal only, class research, addressed to the invitees other than the writer (`data.agent`; `lab_view.ADDRESSED`), which wakes an
+  idle one, as the other meeting events do. Its one line gives the meeting, the number of decisions and of action items, and where to
+  read them. It never carries the outcome, a decision or an action item: those are an agent's own words, and the journal's line goes
+  to every sink as lab-written text.
+- **The spec** had no row for the journal-only meeting events of D-226; Section 8 now has one row for the five.
+- **Tests.** `tests/test_meetings.py` (three rounds: `meeting.opened` three times, `meeting.closed` once, at the close only, addressed
+  to the two students, with the last round's counts, and the invitee's next hook shows it) and `tests/test_prof_meetings.py` (the
+  minutes of a meeting with the professor write it, addressed to the student). `tests/test_pings.py` pins the event's name.
+- **Adversarial review (Opus).** No high or medium finding. Nothing else closes a meeting, nothing reads the new event, and no reader
+  of the journal lists the meeting events by name.
+  - **Low, fixed.** The docstring's crash order ended at the record, though the event is written after it; the spec's row called all
+    five events steps of item 11, which a meeting with the professor does not follow.
+  - **Low, not done.** If `serve` dies between saving the record and writing the event, the meeting is closed with no event, as was
+    already true of `meeting.opened`. Writing the event first is worse: a retry would write it twice, or it would claim a close that
+    was never saved. Every other invitee is woken, even at a close with no decision and no action item (one nudge each; see "Reverse
+    if"). The successor of a replaced invitee is not told, as with the other meeting events, which address `Meeting.invitees`.
+- **Reverse if:** the invitees' wake-up at a close costs turns for nothing (then keep the event and drop it from `ADDRESSED`).

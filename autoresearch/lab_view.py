@@ -131,6 +131,7 @@ ADDRESSED = frozenset(
         "meeting.unsealed",
         "meeting.critiqued",
         "meeting.professor_replied",
+        "meeting.closed",
     }
 )  # with ``data.agent`` (an id, or a list of ids: ``addressed_to``); ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
@@ -452,7 +453,7 @@ class LabView:
         meetings, answer = sub.lab.lab.phase >= 3, None
         if meetings and (owed := sub.owed_positions(me)):  # spec Sec. 10, item 11 (D-226): never while a meeting's position is owed and its deadline has not passed  # fmt: skip
             answer = self.gate(me, False, f"Meeting {', '.join(owed)} awaits your position: call submit_position (lab_state lists it).")  # fmt: skip
-        elif meetings and agent.role == "postdoc" and (owed := [m.id for m in list_records(sub.notebook, Meeting) if m.status == "synthesis"]):  # the critique is in and only the postdoc can close the round: nothing else would ever remind it (live run, 29 Dec 2026; D-261)  # fmt: skip
+        elif meetings and agent.role == "postdoc" and (owed := [m.id for m in list_records(sub.notebook, Meeting) if m.status == "synthesis"]):  # the critique is in and only the postdoc can close the round: nothing else would ever remind it (D-261)  # fmt: skip
             answer = self.gate(me, False, f"Meeting {', '.join(owed)} awaits your synthesis: call write_synthesis (lab_state lists it).")  # fmt: skip
         if agent.role == "postdoc":
             answer = answer or self.gate(
