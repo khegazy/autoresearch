@@ -690,7 +690,7 @@ class Meetings:
                             sub.state_dir,
                             meeting.id,
                             self.now(),
-                            lambda a: sub.agent_state(a) == "replaced",
+                            sub.agent_state,
                         )
                     )
                     and sealed.unsealed_at
