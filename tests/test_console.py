@@ -33,6 +33,7 @@ from autoresearch.console import (
     relay_app,
     serve_console,
 )
+from autoresearch.control import Reading
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_manager import main, process_start
 from autoresearch.records import (
@@ -104,6 +105,7 @@ class FakeControl:
         self.uncommitted_at_reload = None  # what ``git status`` showed when the reload came: the real one refuses uncommitted files
         self.private = lab.private
         self.state = lab.private / "state"
+        self.last_usage = None  # ``Control.last_usage``: the time and the readings of the lab's last usage cycle; a test sets it
         records = {
             "postdoc": SimpleNamespace(state="running", stop_reason=None),
             "student1-g1": SimpleNamespace(state="paused", stop_reason="owner_pause"),
@@ -636,13 +638,6 @@ def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):
     )
 
 
-def usage_file(rig, agent, text):
-    """Write an agent's ``.lab/usage.json`` (what its status line writes) under the fake control's sessions root."""
-    home = rig.control.sessions.root / "agents" / agent / "home" / ".lab"
-    home.mkdir(parents=True)
-    (home / "usage.json").write_text(text)
-
-
 def test_the_owners_agents_page_shows_each_agents_last_usage_reading_and_the_stand_ins_does_not(
     tmp_path,
 ):
@@ -654,17 +649,15 @@ def test_the_owners_agents_page_shows_each_agents_last_usage_reading_and_the_sta
     rigs = {who: Rig(tmp_path / who, who) for who in ("professor", "stand_in")}
     for rig in rigs.values():
         assert rig.login().status_code == 303
-        usage_file(rig, "postdoc", json.dumps(reading))
-        usage_file(
-            rig,
-            "student1-g1",
-            json.dumps({**reading, "five_hour": {"used_percentage": 150}}),
-        )  # out of range: refused
+        rig.control.last_usage = (
+            "2026-12-14T09:31:00Z",
+            {"postdoc": Reading.model_validate(reading), "student1-g1": None},
+        )  # student1-g1's file was no valid reading
     page = rigs["professor"].get("/agents").text
     assert (
         "12.5% / 40%, read 2026-12-14T09:30:00Z" in page
         and "written by the agent" in page
-        and "150" not in page
+        and "as of 2026-12-14T09:31:00Z" in page
     )
     row = re.search(r"<tr><td>student1-g1</td>.*?</tr>", page).group()
     assert row.split("</td>")[-3].endswith(
@@ -696,13 +689,21 @@ def test_the_agents_page_shows_the_student_count_and_how_to_change_it_but_has_no
         assert rig.control.commands == []  # nothing reached the lab manager
 
 
-def test_the_agents_page_says_so_when_the_usage_files_cannot_be_read(rig, monkeypatch):
-    def stuck(homes):
-        raise TimeoutError("an earlier reader of the usage files is still stuck")
+def test_the_agents_page_reads_no_agent_file_and_says_when_the_lab_last_read_the_usage(
+    rig, monkeypatch
+):
+    def never(*args, **kwargs):
+        raise AssertionError(
+            "the Agents page opened an agent file through a reader child"
+        )
 
-    monkeypatch.setattr(console, "read_usage_files", stuck)
+    monkeypatch.setattr(
+        console.rread, "Child", never
+    )  # a stuck console read once made the lab's own cycle raise lab.io_stalled
     page = rig.get("/agents")
-    assert page.status_code == 200 and "usage readings could not be read (TimeoutError)" in page.text and "student1-g1" in page.text  # fmt: skip
+    assert page.status_code == 200 and "nothing has been read since the lab manager started" in page.text and "student1-g1" in page.text  # fmt: skip
+    rig.control.last_usage = ("2026-12-14T09:31:00Z", {})
+    assert "as of 2026-12-14T09:31:00Z" in rig.get("/agents").text
 
 
 def test_the_digest_page_marks_read_and_disowns_items(rig):

@@ -763,6 +763,9 @@ class Control:
         self._no_progress: set[str] = {e["subject"] for e in stuck if e["event"] == "agent.no_progress" and epoch(e["at"]) > last.get(e["subject"], 0.0)}  # fmt: skip
         self._memory_low = False
         self._stalled = False  # lab.io_stalled was raised and the usage files have not been read since
+        self.last_usage: tuple[str, dict[str, Reading | None]] | None = (
+            None  # the time and the readings of the last successful ``usage_cycle`` read
+        )
         self._folders: rread.Child | None = (
             None  # the folder measurement of the last watchdog cycle; a stuck one is not started again
         )
@@ -1435,6 +1438,11 @@ class Control:
                     )
                 return
             self._stalled = False
+            with self._lock:
+                self.last_usage = (
+                    utc_now(now),
+                    files,
+                )  # for the console's Agents page, which reads no agent file itself
             fresh = {
                 a: r for a, r in files.items()
                 if r is not None and self._ignore_before < r.epoch <= now + FUTURE_SKEW_S and now - r.epoch <= config.max_reading_age_minutes * 60

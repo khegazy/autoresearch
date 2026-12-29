@@ -720,6 +720,52 @@ def test_a_stop_ends_one_approach_cancels_its_unfinished_trials_and_leaves_its_w
         lab.flow.tag_work("professor", "approach_stop", "A-001", "again")
 
 
+@pytest.mark.parametrize(
+    ("kind", "ident", "student"),
+    [
+        ("approach_stop", "A-001", "student1-g1"),
+        ("refinement_reversal", "A-003", "student1-g1"),
+    ],
+)
+def test_a_crash_between_the_writes_of_a_stop_leaves_a_retry_that_tells_once_and_decides_once(
+    tmp_path, monkeypatch, kind, ident, student
+):
+    lab = world(tmp_path)
+    planted(lab, ident, student, 7, state="running", batch="B-000009")
+    real, calls = lab.flow.rewrite, []
+
+    def dies_once(record):
+        calls.append(record.id)
+        if len(calls) == 1:
+            raise OSError("serve died")
+        return real(record)
+
+    monkeypatch.setattr(lab.flow, "rewrite", dies_once)
+    with pytest.raises(OSError, match="serve died"):
+        lab.flow.tag_work("professor", kind, ident, "no longer promising")
+    assert (
+        find_record(lab.notebook, Approach, ident)[0].status == "agreed"
+    )  # the record is last, so the retry is still accepted
+    assert len(tagged_events(lab)) == 1 and len([d for d in read_decisions(lab.decisions.path) if d.kind == kind]) == 1  # fmt: skip
+    lab.flow.tag_work("professor", kind, ident, "no longer promising")
+    assert find_record(lab.notebook, Approach, ident)[0].status == "abandoned"
+    assert len(tagged_events(lab)) == 1 and len([d for d in read_decisions(lab.decisions.path) if d.kind == kind]) == 1  # fmt: skip
+
+
+def test_a_stop_waits_for_the_verdict_of_a_candidate_under_evaluation_and_is_allowed_after_it(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    write_state_json(lab.tools.candidate_dir / "P-001" / "C-P-001-01.json", Candidate(id="C-P-001-01", problem="P-001", number=1, nominated_at=NOW, level=0.05, commit="e" * 40, approach="A-001", trials=[lab.t["a1"]], best_trials=[], review="passed", challenger_runs=[], best_runs=[], verdict="accepted", rounded_full_score=-1.5, evaluated_at=NOW))  # fmt: skip
+    with pytest.raises(Refusal, match="wait for its verdict") as refused:
+        lab.flow.tag_work("professor", "approach_stop", "A-001", "enough")
+    assert refused.value.code == "invalid" and "accepted" not in str(refused.value)  # the same sentence for every outcome: it shows nothing the agents may not see  # fmt: skip
+    assert find_record(lab.notebook, Approach, "A-001")[0].status == "agreed" and not tagged_events(lab)  # fmt: skip
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target="C-P-001-01", value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "enough")
+    assert find_record(lab.notebook, Approach, "A-001")[0].status == "abandoned" and lab.sub.state(lab.t["a1"]) == "counted"  # the trials keep counting  # fmt: skip
+
+
 def test_the_students_page_has_a_stop_form_for_both_consoles_with_csrf_and_a_reason(
     tmp_path,
 ):
