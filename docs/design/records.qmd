@@ -169,7 +169,8 @@ run's real events with `pings_sent.json`: it lists each event whose route names 
 holds a lock). Every attack refusal (rules `auth`, `framing`, `fetch_attack`) is a
 `security.refused` event; `pings.attack_refusals_pause` of them within an hour pause the
 agent and raise `agent.paused`. More than `pings.policy_refusals_per_hour` policy refusals
-within an hour raise `agent.policy_refusals`. The pause is called first, and the counting
+within an hour raise `agent.policy_refusals`, whose text and `data.rules` count the window's
+refusals by rule, most frequent first. The pause is called first, and the counting
 window is cleared only after it succeeded, so a failing pause is tried again at the next
 attack. One burst gives one event.
 

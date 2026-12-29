@@ -750,7 +750,11 @@ class Proxy:
         rule: str | None,
         sha: str | None,
     ) -> bool:
-        """Append one line to the request log (spec Section 6); ``False`` if it cannot be written."""
+        """Append one line to the request log (spec Section 6); ``False`` if it cannot be written.
+
+        ``rule`` is the proxy's own refusal rule or, for a refused lab tool call, the ``code`` of
+        its result (never the reason: the log is not filtered by viewer).
+        """
         line = {
             "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "agent": agent.lab_id,
@@ -790,7 +794,7 @@ class Proxy:
                 sha = hashlib.sha256(body).hexdigest()
                 parsed = self._parse_json(body, request.headers, method)
                 if route is None:
-                    response = await self._answer_locally(
+                    response, rule = await self._answer_locally(
                         agent, path, method, request, parsed
                     )
                 else:
@@ -884,8 +888,15 @@ class Proxy:
         method: str,
         request: Request,
         body: dict[str, Any] | None,
-    ) -> Response:
-        """``GET /openapi.json`` (filtered, never forwarded) and ``/lab/v1/*`` (Section 5)."""
+    ) -> tuple[Response, str | None]:
+        """``GET /openapi.json`` (filtered, never forwarded) and ``/lab/v1/*`` (Section 5).
+
+        Returns the answer and the rule for the request log: the ``code`` of a lab tool's refusal
+        (an ordinary 200 result whose ``ok`` is false), else ``None``. Only the code, never the reason.
+        An investigator's refusal is logged as ``None``: its code can tell of a hidden request
+        (``duplicate_open`` of a ``hidden_patch_run``), and the log is read for the digest and the
+        agents page, which agents and the stand-in see (D-260).
+        """
         if path == "/openapi.json":
             if not self._openapi:
                 await self.refresh_openapi()
@@ -895,14 +906,18 @@ class Proxy:
                 for tag in request.headers.get("if-none-match", "").split(",")
             }
             if etag in wanted:
-                return Response(status_code=304, headers={"ETag": etag})
-            return Response(
-                document, media_type="application/json", headers={"ETag": etag}
+                return Response(status_code=304, headers={"ETag": etag}), None
+            return (
+                Response(
+                    document, media_type="application/json", headers={"ETag": etag}
+                ),
+                None,
             )
         if self._lab_tools is None:
-            return JSONResponse({"detail": "lab_tools: not available"}, 404)
+            return JSONResponse({"detail": "lab_tools: not available"}, 404), None
         status, result = await self._lab_tools(agent, method, path, body)
-        return JSONResponse(result, status)
+        refused = result.get("code") if result.get("ok") is False and agent.role != "investigator" else None  # fmt: skip
+        return JSONResponse(result, status), refused
 
     async def _forward(
         self,

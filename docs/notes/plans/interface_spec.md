@@ -2629,7 +2629,10 @@ A new thread adds people through `members` (`schemas.py:394`); an existing one t
 appended to `state/proxy/requests.jsonl` (`at`, `agent`, `method`, `path`, `status`,
 `body_sha256`, `refused_rule` or null), so any action can be traced to the agent whose
 socket it came through (review M5). The refusal returns HTTP 403 with a JSON body
-`{"detail": "<rule>: <one sentence>"}`, which the bridge shows to the agent.
+`{"detail": "<rule>: <one sentence>"}`, which the bridge shows to the agent. A lab tool's
+refusal is an ordinary 200 answer; its line carries the answer's `code` as `refused_rule`
+(`fetch_refused` for an attack refusal, which the events call `fetch_attack`), never the
+reason, and nothing for an investigator, whose code could tell of a hidden request (D-260).
 
 **Which refusals are security events** (reviews W3, R3-6, R3-7). The proxy calls
 `on_refusal(agent, rule, detail)` once per refusal below 500, with that refusal's own rule,
@@ -2646,7 +2649,7 @@ window only after the pause succeeded, so a failing pause is tried again at the 
 | Class | Rules | Effect |
 | --- | --- | --- |
 | Attack: what a confused agent cannot cause | `auth` (another agent's token, or none), `framing`; from lab tools, `fetch_attack`: the `fetch_refused` of a tree entry named `.the_lab` or of an R-READ refusal of the bundle, reported under its own rule name (Section 5.1) | `security.refused` to the owner, urgent (Plan L1081). `pings.attack_refusals_pause` of them from one agent within an hour pause that agent (`agent.paused`, cause `security`); the owner resumes it with `resume <agent>` |
-| Policy | `route`, `bad_path` (the proxy's path rule is a character allowlist that a trailing slash already breaks), `bad_json`, `bad_query`, `body_too_large`, `no_humans`, `postdoc_unreachable`, `lab_thread`, `bad_reference`, `unknown_recipient`, `message_size`, `rate_limit`, `concurrency`; every other tool refusal, `role`, `not_offered` and the other gate-3 fixed paths included | Counted per agent and rule; the counts appear in the digest and on the agents page. When one agent's policy refusals in the last hour pass `pings.policy_refusals_per_hour`, `agent.policy_refusals` goes to the owner. A lab tool's refusal of a rule in `pings.POLICY_REPEAT_SECONDS` (`invalid`, a wrong argument, 60 s; `review_pending` and `audit_pending`, the lab's "not yet, try again after the review or audit is submitted", 3600 s) with the same agent, rule and text as one counted within that rule's window counts once toward this alarm (the digest and agents-page counts are unchanged); every other refusal counts, because the boundary rules (`bad_path`, `route`, `role`, ...) carry fixed text that distinct probes share (D-198) |
+| Policy | `route`, `bad_path` (the proxy's path rule is a character allowlist that a trailing slash already breaks), `bad_json`, `bad_query`, `body_too_large`, `no_humans`, `postdoc_unreachable`, `lab_thread`, `bad_reference`, `unknown_recipient`, `message_size`, `rate_limit`, `concurrency`; every other tool refusal, `role`, `not_offered` and the other gate-3 fixed paths included | Counted per agent and rule; the counts appear in the digest and on the agents page. When one agent's policy refusals in the last hour pass `pings.policy_refusals_per_hour`, `agent.policy_refusals` goes to the owner, with the hour's split by rule in its text and in `data.rules` (codes only, D-260). A lab tool's refusal of a rule in `pings.POLICY_REPEAT_SECONDS` (`invalid`, a wrong argument, 60 s; `review_pending` and `audit_pending`, the lab's "not yet, try again after the review or audit is submitted", 3600 s) with the same agent, rule and text as one counted within that rule's window counts once toward this alarm (the digest and agents-page counts are unchanged); every other refusal counts, because the boundary rules (`bad_path`, `route`, `role`, ...) carry fixed text that distinct probes share (D-198) |
 
 ## 7. Console, approvals and commands [WP2b; the commands row is WP2a]
 
@@ -2742,7 +2745,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `alert.cleared` | professor | no | research | Review W9 |
 | `lab.paused` (`usage`, `site_ceiling`, `command`, `stalled`) | owner | yes, at most once an hour per cause | usage | Plan L1080; review R3-4 |
 | `agent.paused` (`usage_dispute`, `security`) | owner | yes | security | Sections 2.3, 6; reviews R3-4, R3-7 |
-| `agent.policy_refusals` (one agent past `pings.policy_refusals_per_hour`, identical `POLICY_REPEAT_SECONDS` refusals counted once per window) | owner | no | security | Section 6; review R3-6; D-198; D-208 |
+| `agent.policy_refusals` (one agent past `pings.policy_refusals_per_hour`, identical `POLICY_REPEAT_SECONDS` refusals counted once per window; `data.rules` is the hour's count by rule) | owner | no | security | Section 6; review R3-6; D-198; D-208; D-260 |
 | `security.refused`, `security.console_login`, `lab_manager.takeover` | owner | yes | security | Plan L1081; Sections 6, 7, 9 |
 | `lab_manager.restarted` | owner | yes | operations | Plan L1082; Section 9. "Could not be restarted" needs an outside watchdog, which Perlmutter does not allow today (Plan L724), so it is not sent |
 | `scorer.failed` | owner | yes | operations (or `hidden`, by the rule above); grouped per student | Section 4; review R3-7 |

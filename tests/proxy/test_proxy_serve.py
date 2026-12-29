@@ -259,6 +259,10 @@ class TestLabToolsHook:
 
         async def tools(agent, method, path, body):
             seen.append((agent.lab_id, method, path, body))
+            if path.endswith(
+                "/refuse_me"
+            ):  # a lab tool's refusal: an ordinary 200 result
+                return 200, {"ok": False, "code": "budget_student", "reason": "SECRET reason text", "retry_after": None}  # fmt: skip
             return 200, {"ok": True, "tools": []}
 
         harness = Harness(stack.fake.path, folder, make_agents(), lab_tools=tools)
@@ -290,6 +294,21 @@ class TestLabToolsHook:
             "/lab/v1/tools/submit_trial",
             "/lab/v1/tools",
         ]
+
+    def test_a_refused_tool_call_logs_its_code_and_an_accepted_one_logs_none(self, lab):
+        with lab.client("student1-g1") as client:
+            refused_call = client.post("/lab/v1/tools/refuse_me", json={})
+            accepted = client.post("/lab/v1/tools/submit_trial", json={})
+            listing = client.get("/lab/v1/tools")
+        assert refused_call.status_code == 200 and refused_call.json()["reason"] == "SECRET reason text"  # the answer is unchanged  # fmt: skip
+        assert [(r["status"], r["refused_rule"]) for r in lab.log()] == [(200, "budget_student"), (200, None), (200, None)]  # fmt: skip
+        assert accepted.status_code == 200 and listing.status_code == 200
+        assert (
+            "SECRET" not in lab.log_path.read_text()
+        )  # the code only, never the reason
+        with lab.client("investigator-IV-001") as client:
+            assert client.post("/lab/v1/tools/refuse_me", json={}).json()["code"] == "budget_student"  # fmt: skip
+        assert lab.log()[-1]["refused_rule"] is None  # an investigator's code could tell of a hidden request (D-260)  # fmt: skip
 
     def test_the_lab_paths_need_the_credential_and_a_clean_path_and_body(
         self, lab, fake

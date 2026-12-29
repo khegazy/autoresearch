@@ -1103,6 +1103,11 @@ def test_attack_rules_raise_security_events_and_the_fifth_in_an_hour_pauses_the_
         "agent": "student1-g1",
         "cause": "security",
     }
+    assert (
+        env.journal("security.refused")[-1]["summary"]
+        == f"student1-g1 refused ({rule}): detail"
+    )  # the attack events keep their text
+    assert env.journal("agent.paused")[0]["summary"] == "student1-g1 paused after 5 attack refusals in an hour"  # fmt: skip
 
 
 def test_attack_refusals_older_than_an_hour_do_not_count_and_agents_are_counted_apart(
@@ -1168,6 +1173,25 @@ def test_policy_refusals_past_the_hourly_threshold_raise_one_event(env, monitor)
     (event,) = env.journal("agent.policy_refusals")
     assert event["subject"] == "a" and "20" in event["summary"] and paused == []
     assert EVENTS["agent.policy_refusals"][2] == "security"
+
+
+def test_the_policy_alert_splits_the_window_by_rule_most_frequent_first(env, monitor):
+    mon, _ = monitor
+    for i in range(
+        21
+    ):  # the less frequent rule comes first; the 21st, a budget refusal, crosses the threshold
+        mon("student1-g29", "budget_student" if i in (0, 9, 15, 20) else "invalid", f"detail {i}")  # fmt: skip
+        env.clock.advance(10)
+    (event,) = env.journal("agent.policy_refusals")
+    assert event["summary"] == "student1-g29 had more than 20 policy refusals in an hour (invalid 17, budget_student 4)"  # fmt: skip
+    assert event["data"] == {"agent": "student1-g29", "rule": "budget_student", "rules": {"invalid": 17, "budget_student": 4}}  # fmt: skip
+    assert list(event["data"]["rules"]) == [
+        "invalid",
+        "budget_student",
+    ]  # the order is the count order
+    assert not mon._windows["student1-g29", False]  # emptied when it fires, as before
+    mon("student1-g29", "invalid", "after")
+    assert len(env.journal("agent.policy_refusals")) == 1 and len(mon._windows["student1-g29", False]) == 1  # fmt: skip
 
 
 def test_identical_wrong_argument_refusals_within_a_minute_count_once(env, monitor):

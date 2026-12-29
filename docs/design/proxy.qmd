@@ -165,7 +165,12 @@ write is not sent.
 
 ## 6. Refusal events and the log
 
-Each refusal is one line of the log with `refused_rule`. Every refusal that is not a 5xx
+Each refusal is one line of the log with `refused_rule`. A lab tool's refusal is an ordinary
+200 answer, and its line carries the `code` of that answer as `refused_rule` (never the
+reason, because the log is not filtered by viewer); an attack refusal of a tool, which is
+reported as `fetch_attack`, is logged under its answer's code `fetch_refused`. An investigator's
+tool refusal is logged with no rule: its code could tell of a hidden request, and the digest and
+the agents page, which agents and the stand-in read, count from this log (D-260). Every refusal that is not a 5xx
 also calls `on_refusal(agent, rule, detail)` once, with that refusal's own rule, in a worker
 thread, so a slow callback (it writes the event journal with `fsync` and may pause an agent)
 delays only the refused request and not the event loop. The proxy does no grouping and
