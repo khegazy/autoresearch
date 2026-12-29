@@ -52,6 +52,7 @@ from helpers import (
     init_project,
     make_agent,
     make_phase1,
+    reap_orphan_zombies,
     write_case_set,
     write_file,
 )
@@ -1090,6 +1091,10 @@ class Chain:
         """Take rounds until ``until()`` or an agent ends; return the number of rounds."""
         for number in range(rounds):
             self.clock[0] += 30
+            if (
+                number % 10 == 0
+            ):  # a chain is one test of minutes: reaped only after it, its fakes' orphans (a ``git-upload-pack`` a second) stood as zombies by the hundred on a shared login node (29 Dec 2026)
+                reap_orphan_zombies()
             self.play()
             self.lab_moves_on(scenario)
             for actor in list(self.actors.values()):

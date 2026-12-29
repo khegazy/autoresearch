@@ -4814,3 +4814,26 @@ quiet moment instead.
     test, and all passed).
 - **Reverse if:** long queue waits make the held reservation a real obstacle. Then either record the Slurm job id in the batch's job record
   and cancel an accepted job that has not started, or price an all-cancelled live job at what an empty job can cost while keeping it not final.
+
+**D-257. Why the Phase 3 chain test failed now and then in CI, and two repairs to the test harness (lead, 29 Dec 2026; issue `chain_go_cap_flake`, now deleted).**
+- **Cause.** `tests/test_rehearsal_driver.py::test_live_prepare_writes_the_baseline_last_mode_600_and_again_over_the_old_one` built its fake
+  notebook with `Notebook(pytest.MonkeyPatch())`. `Notebook` replaces the driver's `list_records` (`tests/rehearsal/run.py`, loaded once per
+  process) with a fake, and a `MonkeyPatch` made by hand is never undone. Every later test of the same process then got the fake's answer.
+  The fake had no problem, so the chain's `go_ready` never found P-003 in the notebook, never released CAP, and the planter's wait ran out.
+- **Why only sometimes, and only in CI.** It needs the driver file to run before the chain file on the same xdist worker. Which files share a
+  worker changes from run to run and between the two Python jobs. Run alone, the chain file never meets the patch. The leaking line is
+  from 24 Dec and `go_ready`'s check of the notebook from 27 Dec; the first failure was on 27 Dec. That the failing CI runs had this order
+  is inferred from the failure text, which matches field for field, and not read from CI logs.
+- **How it was found.** The failure message added on 28 Dec showed `list_records(notebook, Problem)` empty while a glob of the same folder
+  found the three problem files. My first guess, a `read_once` cache left set in the worker's main thread, was tested and ruled out
+  (no test of the console, pulls and records files leaves it set). Running the leaking test and then the chain in one process reproduces
+  the CI failure; with the fix the same order passes.
+- **Repairs (tests only).**
+  1. The leaking test takes the `monkeypatch` fixture.
+  2. A last test of the driver file fails if any test of the file leaves a name of the driver module changed.
+  3. The chain's round loop reaps adopted orphans every tenth round. The harness reaped them only after each test, and a chain is one test
+     of several minutes whose fake `git` servers leave an orphan about every second; run in one process they stood as zombies by the
+     dozen on a shared login node until the test ended. `reap_orphan_zombies` now tolerates a `Popen` object that is still being built,
+     because it can now run while another thread starts a process.
+- **Production is not affected:** the patch was on the test-side driver module only.
+- **Checked:** the driver and chain files together, 287 passed, with at most 2 zombies seen at any sample during the run and none after.
