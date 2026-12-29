@@ -1203,6 +1203,10 @@ class Submission:
                         data["cause"],
                     )
                 )
+            elif (
+                kind == "waiting.review" and "why" in data
+            ):  # told once (:meth:`ask_waiting_review`)
+                self.warned.add(("waiting", subject, f"{data['on']} {data['why']}"))
             elif kind == "checkpoint.posted":
                 self.posted[subject] = entry["seq"]
             elif kind == "trial.submit_intent":
@@ -1416,6 +1420,7 @@ class Submission:
         student: str | None = None,
         agent_view: bool = False,
         until: str | None = None,
+        charged: bool = False,
         **where: str,
     ) -> tuple[int, int]:
         """Return ``(milli-node-hours, trials)`` charged to the runs that match; the one counter of Sec. 2.5.
@@ -1426,6 +1431,8 @@ class Submission:
             Run kinds to count (default: every kind).
         student : str, optional
             Count only this student's trials, leaving out lab faults (not charged to the student, Sec. 2.5).
+        charged : bool
+            Leave out lab faults without choosing a student: what was charged to students, whoever ran the trials (the cross-problem refund, R5-24).
         agent_view : bool
             Charge each hidden run (``full_eval``, ``locked_test``, ``planted``) at its reserved size, whatever
             its state or measured charge, and leave out a rerun of a failed hidden run (``retry_of``), so no
@@ -1445,7 +1452,8 @@ class Submission:
                 (kinds and run.kind not in kinds)
                 or (until is not None and run.submitted_at > until)
                 or any(getattr(run, k) != v for k, v in where.items())
-                or (student is not None and (run.student != student or self.last[trial].get("failure") in LAB_FAULTS))
+                or (student is not None and run.student != student)
+                or ((student is not None or charged) and self.last[trial].get("failure") in LAB_FAULTS)
             )  # fmt: skip
 
         for trials in self.batches().values():
@@ -1488,11 +1496,14 @@ class Submission:
     ) -> None:
         """Ask the postdoc to review the entry of each problem (of ``only``, if given) that waits on ``source``: ``source`` ``why`` (R5-23; the event ``waiting.review``, journal only).
 
-        Told once for each problem, ``source`` and ``why``, from the journal (so also after a restart, or when the occasion comes back, for example a pull request that
-        left the pending branch and returned): ``why`` names the finding, answer or pull request, and is kept in ``data.why``.
+        Told once for each problem, ``source`` and ``why`` (``why`` names the finding, answer or pull request, and is kept in ``data.why``). What was told is
+        in :attr:`warned`, rebuilt from the journal at the start (:meth:`load`), so a restart repeats nothing and a pass reads no journal; the occasion that comes
+        back (a pull request that left the pending branch and returned) is not told again.
         """
         for p in list_records(self.notebook, Problem):
-            if (only is None or p.id in only) and any(w.problem == source for w in p.waits_on) and not any(e["event"] == "waiting.review" and e["subject"] == p.id and e["data"].get("on") == source and e["data"].get("why") == why for e in read_jsonl(self.events.path)):  # fmt: skip
+            key = ("waiting", p.id, f"{source} {why}")
+            if (only is None or p.id in only) and any(w.problem == source for w in p.waits_on) and key not in self.warned:  # fmt: skip
+                self.warned.add(key)
                 emit(self.events, "waiting.review", p.id, f"{p.id} waits on {source}, which {why}: review the entry, and clear it with set_waiting if it no longer blocks", data={"agent": "postdoc", "on": source, "why": why})  # fmt: skip
 
     def allocations(self, problem: str) -> dict[str, dict[str, Any]]:

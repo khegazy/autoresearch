@@ -6,6 +6,7 @@
 from datetime import timedelta
 
 import autoresearch.flow_tools as ft
+import autoresearch.submission as sub_module
 import pytest
 from autoresearch.digest import DigestState, build_digest
 from autoresearch.durable import read_jsonl
@@ -272,6 +273,20 @@ def test_a_crash_between_the_decision_and_the_record_of_a_set_leaves_the_clock_r
     assert entries(lab) == [("P-001", "x")] and len(waiting_decisions(lab)) == 1
 
 
+def test_the_labs_repair_of_a_record_after_a_crash_tells_the_students_and_the_postdoc_once(
+    tmp_path, monkeypatch
+):
+    lab = lab3(tmp_path, clock=Clock())
+    crash_once(monkeypatch, "write_record", writes_problem)
+    with pytest.raises(RuntimeError):
+        set_directly(lab, "P-002", ("P-001", "x"))
+    assert events_of(lab, "problem.waiting") == []  # the dead call told nobody
+    for _ in range(2):
+        lab.flow.step()
+    [told] = events_of(lab, "problem.waiting")
+    assert told["data"]["agent"] == ["postdoc", "student2-g1"] and "P-001" in told["summary"]  # fmt: skip
+
+
 def test_a_repeated_set_after_a_crash_between_the_two_writes_writes_the_record_and_no_second_decision(
     tmp_path, monkeypatch
 ):
@@ -511,6 +526,39 @@ def test_a_hidden_id_in_an_issue_is_masked_where_it_is_shown(tmp_path):
     waiting(lab, "P-002", ("P-001", "see H-000123 for it"))
     [view] = [p for p in lab.call(make_student(), "lab_state")["problems"] if p["problem"] == "P-002"]  # fmt: skip
     assert view["waits_on"][0]["issue"] == "see <hidden> for it" and "H-000123" not in str(lab.call(POSTDOC, "lab_state"))  # fmt: skip
+
+
+def count_journal_reads(monkeypatch, lab):
+    """Count the reads of the event journal that ``Submission`` makes from now on."""
+    real, reads = sub_module.read_jsonl, []
+
+    def counting(path, *args, **kwargs):
+        reads.append(path) if path == lab.events.path else None
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(sub_module, "read_jsonl", counting)
+    return reads
+
+
+def test_many_passes_with_a_waiting_problem_and_an_unsealed_finding_read_no_journal_and_a_restart_tells_nothing_twice(
+    tmp_path, monkeypatch
+):
+    lab = lab3(tmp_path, clock=Clock())
+    waiting(lab, "P-002", ("P-001", "x"))
+    finding = pushed(lab)
+    assert lab.call(READER, "respond_key_finding", finding=finding, response="use", reason="r")["ok"]  # fmt: skip
+    lab.flow.step()  # unsealed (the students on the problem have answered): the answers are told
+    told = len(reviews(lab))
+    reads = count_journal_reads(monkeypatch, lab)
+    for _ in range(5):
+        lab.flow.step()
+    assert reads == [] and len(reviews(lab)) == told
+    again = (
+        lab.reopen()
+    )  # a restart of serve: what was told is read from the journal once
+    for e in events_of(lab, "waiting.review"):
+        again.ask_waiting_review(e["data"]["on"], e["data"]["why"])
+    assert len(reviews(lab)) == told and len(reads) == 1  # the restart's own load
 
 
 def test_the_pending_branch_prompt_goes_to_the_postdoc_once_for_a_new_pull_request(
