@@ -4994,4 +4994,12 @@ quiet moment instead.
 - **Tests.** `tests/test_meetings.py` (three rounds: `meeting.opened` three times, `meeting.closed` once, at the close only, addressed
   to the two students, with the last round's counts, and the invitee's next hook shows it) and `tests/test_prof_meetings.py` (the
   minutes of a meeting with the professor write it, addressed to the student). `tests/test_pings.py` pins the event's name.
+- **Adversarial review (Opus).** No high or medium finding. Nothing else closes a meeting, nothing reads the new event, and no reader
+  of the journal lists the meeting events by name.
+  - **Low, fixed.** The docstring's crash order ended at the record, though the event is written after it; the spec's row called all
+    five events steps of item 11, which a meeting with the professor does not follow.
+  - **Low, not done.** If `serve` dies between saving the record and writing the event, the meeting is closed with no event, as was
+    already true of `meeting.opened`. Writing the event first is worse: a retry would write it twice, or it would claim a close that
+    was never saved. Every other invitee is woken, even at a close with no decision and no action item (one nudge each; see "Reverse
+    if"). The successor of a replaced invitee is not told, as with the other meeting events, which address `Meeting.invitees`.
 - **Reverse if:** the invitees' wake-up at a close costs turns for nothing (then keep the event and drop it from `ADDRESSED`).

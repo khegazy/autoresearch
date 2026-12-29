@@ -584,7 +584,7 @@ class Meetings:
         In this order, so that a crash repeats what is left (a repeated call can write the board entries twice): the board, the thread's message, the sealed
         file of a next round, the record. A closed meeting copies the board once into ``Meeting.board`` (spec Sec. 10, item 9). For a meeting with the professor
         (:meth:`request_professor_meeting`) this writes the minutes, in place of a synthesis, once, with ``close`` true, and only after the professor's decision (``professor: attending``), so a request cannot be closed to free its slot and ask again. ``questions_for_professor`` go
-        into the record only; the postdoc asks them with ``ask_professor``. The journal gets ``meeting.closed`` or, for a next round, ``meeting.opened``.
+        into the record only; the postdoc asks them with ``ask_professor``. The journal event comes last (``meeting.closed`` or, for a next round, ``meeting.opened``): a crash after the record is saved loses it, and writing it first would repeat it at the retry.
 
         Raises
         ------
