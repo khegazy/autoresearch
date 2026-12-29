@@ -298,6 +298,7 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
         run_tmux(cold.sockets, "detach-client", "-s", f"={name}")
         assert owner.wait(30) == 0
     finally:
+        owner.stdin.close()
         owner.kill()
         owner.wait()
     assert run_tmux(cold.sockets, "list-clients", "-t", f"={name}").stdout == ""
