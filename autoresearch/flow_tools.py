@@ -2247,7 +2247,7 @@ class FlowTools:
         """
         sub = self.sub
         before = read_sealed(sub.state_dir, f.id)
-        sealed = unseal(sub.state_dir, f.id, utc_now(sub.clock().timestamp()))
+        sealed = unseal(sub.state_dir, f.id, utc_now(sub.clock().timestamp()), sub.agent_state)  # fmt: skip
         if sealed is None or sealed.unsealed_at is None:
             return
         missing = {

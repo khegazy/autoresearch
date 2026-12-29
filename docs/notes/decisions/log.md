@@ -5003,3 +5003,33 @@ quiet moment instead.
     was never saved. Every other invitee is woken, even at a close with no decision and no action item (one nudge each; see "Reverse
     if"). The successor of a replaced invitee is not told, as with the other meeting events, which address `Meeting.invitees`.
 - **Reverse if:** the invitees' wake-up at a close costs turns for nothing (then keep the event and drop it from `ADDRESSED`).
+
+**D-263. A sealed file does not wait for a replaced student (lead, 29 Dec 2026).**
+- **What was wrong.** `sealed.unseal` opened a key finding's responses, or a meeting round's positions, when every agent in `expected`
+  had an entry or the deadline passed. A student replaced after the file was written stays in `expected` and its session is stopped
+  for good, so the file waited for the deadline every time: up to `communication.key_finding_response_hours` (24 by default) for a key
+  finding and `communication.position_deadline_hours` for a meeting. In the live test lab the postdoc replaces a student whenever its
+  approach ends, so a finding released near the end of a peer's approach would meet it. Found by reading the code; not observed
+  live.
+- **Decision.** `unseal` takes the lab's `agent_state`, and an expected agent whose state is `replaced` is not waited for. Both
+  callers (`FlowTools.settle_finding`, `Meetings.step`) pass `Submission.agent_state`. The agent stays in `expected`, so the tally
+  ("1 of 2 did not answer") and a meeting's "No position" list still name it.
+- **Why not hand the entry to the successor.** A successor starts with a fresh context and a new approach; `owed_responses` already
+  says a replaced student owes nothing and never asked its successor. An answer from an agent that has not done the work the finding
+  is about would add a view with nothing behind it.
+- **Tests.** `tests/test_findings.py` and `tests/test_meetings.py`: with one expected student still running the file stays sealed;
+  once that student is replaced the next step unseals it, with no clock moved, and the counts still include it. Both fail with the
+  change switched off.
+- **Adversarial review (Opus; one throwaway test).** No high or medium finding. The state `replaced` is final, no live agent that
+  still owes an answer can read an opened file early, and a file whose expected agents were all replaced opens with no entry.
+  - **Low, fixed.** The rule was written as the same lambda in both callers; `unseal` now takes `agent_state` and holds the rule once.
+    The docstring said a replaced student's session is stopped for good, but the record is marked `replaced` before the student's
+    wind-down turn (D-219).
+  - **Low, not done.** In that last turn a replaced student can still answer. A key finding's file may be open by then, so its
+    answer is recorded unsealed, after the tally said it did not answer, exactly as an answer after the deadline already is; a
+    position is refused once the round has moved on. Refusing a replaced student's answer would close this, at the price of a rule
+    in two more tools.
+  - **Low, not done.** `agent_state` reads the resume record and raises if it is missing or damaged. `unseal` now makes that call for
+    each expected agent without an entry, so a damaged record stops the settling of findings at each step until the deadline (the
+    error is logged; a meeting is caught one by one). `owed_responses` already had the same exposure.
+- **Reverse if:** a replaced student's successor should answer in its place (then put the successor in `expected` at the replacement).

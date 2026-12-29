@@ -159,6 +159,24 @@ def test_the_deadline_unseals_with_the_positions_that_are_in(mt):
     )  # the round is closed
 
 
+def test_a_replaced_invitee_does_not_hold_the_positions_sealed(mt):
+    """D-263: a replaced student will never give its position, so the round must not wait for it until the deadline."""
+    call(mt)
+    for agent in (ONE, POSTDOC):
+        mt.tool(agent, "submit_position", meeting="M-0001", text="p")
+    mt.meetings.step()
+    assert (
+        record(mt)[0].status == "positions"
+    )  # student 2 is running: the round waits for it
+    mt.sub.agent_state = lambda agent: "replaced" if agent == "student2-g1" else "running"  # fmt: skip
+    mt.meetings.step()  # no clock moved: long before the deadline
+    meeting, body = record(mt)
+    assert meeting.status == "critique" and "## No position, round 1\n\nstudent2-g1\n" in body  # fmt: skip
+    assert (
+        "(2 of 3 in)" in mt.events("meeting.unsealed")[0]["summary"]
+    )  # still counted as expected
+
+
 def test_a_student_may_not_call_a_third_meeting_on_a_problem(mt):
     for n in (1, 2):
         assert call(mt)["meeting"] == f"M-000{n}"

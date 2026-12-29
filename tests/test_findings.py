@@ -561,6 +561,22 @@ def test_responses_stay_sealed_until_all_are_in_or_the_deadline_passes_and_a_res
     )
 
 
+def test_a_replaced_student_does_not_hold_the_responses_sealed(tmp_path):
+    """D-263: a replaced student will never answer, so the file must not wait for it until the deadline."""
+    lab = lab2(tmp_path)
+    lab.sessions.load = lambda: ({a: None for a in ("postdoc", "student1-g1", "student2-g1", "student3-g1")}, {})  # fmt: skip
+    fid = pushed(lab)
+    lab.call(READER, "respond_key_finding", finding=fid, response="use", reason="r")
+    lab.flow.step()
+    assert (
+        read_sealed(lab.sub.state_dir, fid).unsealed_at is None
+    )  # the third student is running: the file waits for it
+    lab.agent_states["student3-g1"] = "replaced"
+    lab.flow.step()  # no clock moved: long before the deadline
+    assert read_sealed(lab.sub.state_dir, fid).unsealed_at is not None and find_record(lab.notebook, Finding, fid)[0].responses.keys() == {"student2-g1"}  # fmt: skip
+    assert [e["summary"] for e in read_jsonl(lab.events.path) if e["event"] == "key_finding.finalized"] == [f"the responses to key finding {fid} are unsealed: 1 use; 1 of 2 did not answer"]  # still counted as expected  # fmt: skip
+
+
 def test_the_last_expected_response_unseals_the_file_at_once_and_each_student_responds_once(
     tmp_path,
 ):

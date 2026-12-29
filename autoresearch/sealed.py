@@ -6,6 +6,7 @@ meetings call it for their sealed positions. An entry is readable by nobody (no 
 durably, so a restart of ``serve`` keeps the entries sealed and keeps the deadline.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import Field
@@ -67,16 +68,25 @@ def seal_entry(state_dir: Path, target: str, agent: str, entry: Entry) -> Sealed
     )
 
 
-def unseal(state_dir: Path, target: str, now: str) -> Sealed | None:
+def unseal(state_dir: Path, target: str, now: str, agent_state: Callable[[str], str] = lambda agent: "running") -> Sealed | None:  # fmt: skip
     """Unseal ``target`` if every expected agent has an entry or ``now`` is at or after the deadline; return its file as it is then (``None`` if it has none).
 
-    ``now`` and the deadline are times of spec Sec. 0, which compare as text.
+    ``now`` and the deadline are times of spec Sec. 0, which compare as text. An expected agent whose ``agent_state`` (the resume record's
+    state, as in :class:`~autoresearch.submission.Submission`; by default nobody was replaced) is ``replaced`` is not waited for: it owes nothing
+    and has at most its wind-down turn left. It stays in ``expected``, so the record still counts it as one that did not answer; an answer it
+    gives in that last turn is taken as any late one is (D-263).
     """
     sealed = read_sealed(state_dir, target)
     if (
         sealed is not None
         and sealed.unsealed_at is None
-        and (now >= sealed.deadline or set(sealed.expected) <= sealed.entries.keys())
+        and (
+            now >= sealed.deadline
+            or all(
+                a in sealed.entries or agent_state(a) == "replaced"
+                for a in sealed.expected
+            )
+        )
     ):
         sealed = write_sealed(state_dir, sealed.model_copy(update={"unsealed_at": now}))
     return sealed

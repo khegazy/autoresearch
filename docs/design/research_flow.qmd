@@ -588,7 +588,7 @@ From `lab.phase: 2` a result that other students should not miss can be pushed t
    labelled as data from the named student, with no authority over the reader, and it is not told to its own author.
 3. **Responses stay sealed.** Each student that was a student at the release owes `respond_key_finding` (`use`, `test`, `stop`, `no_effect`,
    `disagree`, with a reason). The answers are kept in `state/sealed/<F-id>.json` (`autoresearch/sealed.py`, written once so that
-   Phase 3 meetings can use it) and nobody reads them until all are in or the deadline (`communication.key_finding_response_hours`, 24) passes. The lab then copies them into the finding and says
+   Phase 3 meetings can use it) and nobody reads them until all are in or the deadline (`communication.key_finding_response_hours`, 24) passes. A student replaced in the meantime is not waited for (D-263). The lab then copies them into the finding and says
    how many answered. A restart reads the file again and loses nothing.
 4. **Gate 5.** `submit_trial` is refused (`gate_key_finding`) while a pushed key finding awaits the student's response. An open question to the author lifts
    the gate for that finding until the author answers. Gate 6 stays the settled-batch rule (Q-TRUST-3 (a)).
@@ -620,7 +620,7 @@ A meeting is a planning discussion in which nobody sees another's view before gi
 1. **Positions.** Each invitee, the convener and the postdoc call `submit_position` once. The text is kept in `state/sealed/<M-id>.json` and nowhere
    else, so no tool, hook, page or thread shows it. The lab's `lab_state` tells the others only who has submitted. An invitee that owes a position cannot stop
    (the Stop gate), until the deadline.
-2. **Unsealing.** When every position is in, or `communication.position_deadline_hours` has passed, the lab posts the positions into the meeting's thread and
+2. **Unsealing.** When every position is in (a replaced invitee is not waited for; D-263), or `communication.position_deadline_hours` has passed, the lab posts the positions into the meeting's thread and
    copies them into the meeting record. The deadline never moves for a long-running job; a missing position is recorded as "no position".
 3. **Critique.** The lab starts one skeptic, `skeptic-<M-id>-r<round>`, as a checker assignment of kind `meeting`; it calls `submit_critique` once. If it reaches
    a limit the lab writes "not finished" and the meeting goes on.
