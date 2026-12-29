@@ -225,6 +225,11 @@ class Record(Strict):
         return self
 
 
+# The sentence a ``professor_present`` item quotes, kept by the lab (spec Sec. 3.2, C-12 (d)); the console and the digest show
+# it. One definition, used by the kinds the postdoc may make from the professor's words (problem, idea note, alert, direction, idea card).
+QUOTE = own("L", None)
+
+
 class ExpectedEffect(Strict):
     """An idea card's expected effect."""
 
@@ -248,6 +253,7 @@ class IdeaCard(Record):
     status: Literal["proposed", "chosen", "parked", "dropped"] = own("P", "proposed")
     problem: ident("P") | None = own("P", None)
     lab_api_idea_id: str | None = own("L", None)
+    professor_words: str | None = QUOTE
 
 
 class Comment(Strict):
@@ -257,11 +263,6 @@ class Comment(Strict):
     at: Time
     text: Prose = Field(min_length=1, max_length=300)
     link: str | None = None
-
-
-# The sentence a ``professor_present`` item quotes, kept by the lab (spec Sec. 3.2, C-12 (d)); the console and the digest show
-# it. One definition, used by the kinds the postdoc may make from the professor's words (problem, idea note, alert).
-QUOTE = own("L", None)
 
 
 class IdeaNote(Record):
@@ -820,6 +821,7 @@ class Direction(Record):
     title: Prose = own("A", min_length=1, max_length=120, pattern=ONE_LINE)
     goal: Prose = own("A", min_length=1, max_length=1000)
     lab_api_idea_id: str | None = own("L", None)
+    professor_words: str | None = QUOTE
 
 
 KINDS: dict[str, type[Record]] = {c.KIND: c for c in Record.__subclasses__()}

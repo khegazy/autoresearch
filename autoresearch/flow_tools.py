@@ -454,6 +454,20 @@ class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
     professor_words: str | None = WORDS
 
 
+class WriteDirection(tool_input(Direction, "A")):  # type: ignore[misc]
+    """The A fields of a direction and its body (the background)."""
+
+    body: str = Field("", max_length=BODY_MAX_CHARS)
+    professor_words: str | None = WORDS
+
+
+class WriteIdeaCard(tool_input(IdeaCard, "A")):  # type: ignore[misc]
+    """The A fields of an idea card and its body (the discussion)."""
+
+    body: str = Field("", max_length=BODY_MAX_CHARS)
+    professor_words: str | None = WORDS
+
+
 class AmendItem(Strict):
     """Edit a problem, a direction or an idea card (D-223)."""
 
@@ -785,6 +799,8 @@ class FlowTools:
             Tool("extend_pool", p, 1, ExtendPool, self.extend_pool),
             Tool("write_problem_statement", p, 1, WriteProblemStatement, self.write_problem_statement),
             Tool("write_digest_commentary", p, 1, WriteDigestCommentary, self.write_digest_commentary),
+            Tool("write_direction", p, 3, WriteDirection, self.write_direction_tool),
+            Tool("write_idea_card", p, 3, WriteIdeaCard, self.write_idea_card),
             Tool("amend_item", p, 3, AmendItem, self.amend_item),
             Tool("post_intent", s, 2, PostIntent, self.post_intent),
             Tool("answer_preflight", s, 2, AnswerPreflight, self.answer_preflight),
@@ -1312,20 +1328,83 @@ class FlowTools:
             ][:MATCH_LIMIT]
         }
 
-    def write_direction(self, originator: str, title: str, goal: str) -> str:
-        """Write a new ``direction`` for ``originator`` (``professor`` or ``stand_in``) and return its ``DIR-`` id; the console's form calls it.
+    def write_direction(
+        self, originator: str, title: str, goal: str, body: str = "", professor_words: str | None = None
+    ) -> str:  # fmt: skip
+        """Write a new ``direction`` for ``originator`` and return its ``DIR-`` id: the one writer, called by the console's form and by :meth:`write_direction_tool`.
 
-        Each change is a new record; the newest is the current direction. It takes effect at once and is not
-        approved (the Phase 3 ``direction_change`` approval is not built).
+        The originator is ``professor``, ``stand_in`` or ``professor_present`` (``professor_words`` is the quote the lab accepted), and from phase 3
+        ``postdoc``. Each change is a new record; the newest is the current direction. The record takes effect at once, so a caller
+        that is not the professor must first have checked what :meth:`write_direction_tool` checks: a change of the professor's direction is asked
+        for, never written.
         """
-        if originator not in ("professor", "stand_in"):
+        if originator not in PROFESSORS | ({"postdoc"} if self.sub.lab.lab.phase >= 3 else set()):  # fmt: skip
             raise Refusal(
                 "invalid",
                 f"a direction is written by the professor or the stand-in, not {originator!r}",
             )
-        record = self.make(Direction, id=next_id(self.sub.notebook, Direction), originator=originator, created_at=utc_now(), title=title, goal=goal)  # fmt: skip
-        write_record(self.sub.notebook, record)
+        record = self.make(Direction, id=next_id(self.sub.notebook, Direction), originator=originator, created_at=utc_now(), title=title, goal=goal, professor_words=professor_words)  # fmt: skip
+        write_record(self.sub.notebook, record, show(body, "notebook", heading="Background") if body else "")  # fmt: skip
         return record.id
+
+    def write_direction_tool(self, agent: Agent, a: WriteDirection) -> dict[str, Any]:
+        """Write a new direction for the postdoc, as :meth:`write_problem_statement` writes a problem; ``professor_words`` as in :meth:`originator`.
+
+        The newest direction is the current one, so a new direction from the postdoc's own words would replace the professor's without his leave
+        (spec Sec. 3.2, Sec. 10 item 1). While the current direction counts as the professor's (:meth:`professor_items`), the tool files a
+        ``direction_change`` request on it for the new ``title`` and ``goal`` instead, and the lab writes them into that direction if he approves.
+        A direction from the professor's own words (accepted ``professor_words``) or with no professor's direction to replace is written at once.
+
+        Returns
+        -------
+        dict
+            ``{direction: DIR-id or None, request: AR-id or None}`` and the ``professor_words`` verdict.
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for a body in a request, or a title and goal the current direction already has; ``pending`` while a ``direction_change`` request
+            on the current direction is open.
+        """
+        who, quote, said = self.originator(agent, a.professor_words)
+        current = self.view.direction()
+        if who in PROFESSORS or current is None or current.id not in self.professor_items():  # fmt: skip
+            return {"direction": self.write_direction(who, a.title, a.goal, a.body, quote), "request": None, **said}  # fmt: skip
+        if a.body:
+            raise Refusal("invalid", f"{current.id} is the professor's: a change to it asks for a title and a goal only; leave body empty")  # fmt: skip
+        if (a.title, a.goal) == (current.title, current.goal):
+            raise Refusal("invalid", f"{current.id} already has that title and goal")
+        if opened := [r.id for r in self.sub.open_changes() if r.subject.target == current.id]:  # fmt: skip
+            raise Refusal("pending", f"{opened[0]} already asks the professor to change {current.id}; wait for his decision")  # fmt: skip
+        subject = Subject(type="direction_change", target=current.id, base=record_sha256(current, self.sub.find(Direction, current.id)[1]), change={"title": a.title, "goal": a.goal})  # fmt: skip
+        request = self.ask_approval(agent, subject, "the postdoc proposes a new direction")["approval"]  # fmt: skip
+        return {"direction": None, "request": request, **said}
+
+    def write_idea_card(self, agent: Agent, a: WriteIdeaCard) -> dict[str, Any]:
+        """Write a new idea card, as :meth:`write_problem_statement` writes a problem; ``professor_words`` as in :meth:`originator`.
+
+        A ``direction`` must exist, and ``nearest_prior_work`` must hold verified library keys (``unverified_reference``). Linking a card of
+        the postdoc to a direction that counts as the professor's is a locked edit (:meth:`amend_item`): the card is written unlinked and
+        :meth:`amend_item` files the ``direction_change`` request for the link, so the link never goes around the approval. A card from the
+        professor's own words is linked at once.
+
+        Returns
+        -------
+        dict
+            ``{card: I-id, request: AR-id or None}`` and the ``professor_words`` verdict.
+        """
+        sub = self.sub
+        who, quote, said = self.originator(agent, a.professor_words)
+        if a.direction is not None:
+            sub.find(Direction, a.direction)
+        if sub.library is not None:
+            sub.library.require(a.nearest_prior_work, "the idea card")
+        ask = who not in PROFESSORS and a.direction in self.professor_items()
+        fields = {n: getattr(a, n) for n in WriteIdeaCard.model_fields if n not in ("body", "professor_words")}  # fmt: skip
+        number = next_id(sub.notebook, IdeaCard)
+        write_record(sub.notebook, self.make(IdeaCard, id=number, originator=who, created_at=utc_now(), professor_words=quote, **{**fields, "direction": None if ask else a.direction}), show(a.body, "notebook", heading="Discussion") if a.body else "")  # fmt: skip
+        request = self.amend_item(agent, AmendItem(item=number, fields={"direction": a.direction}, reason=f"the postdoc links the new idea card {number} to your direction"))["request"] if ask else None  # fmt: skip
+        return {"card": number, "request": request, **said}
 
     def mine[R: Approach | Request | Report](
         self, agent: Agent, kind: type[R], ident_: str

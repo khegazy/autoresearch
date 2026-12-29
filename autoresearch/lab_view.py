@@ -611,11 +611,7 @@ class LabView:
                 "replaced": state == "replaced",  # its share may only be lowered (D-099)
                 "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
             } for s in students]  # fmt: skip
-            direction = max(
-                list_records(sub.notebook, Direction),
-                key=lambda d: int(d.id.split("-")[1]),
-                default=None,
-            )  # by number: DIR-100 sorts before DIR-99 as text
+            direction = self.direction()
             hidden = (
                 sub.hidden_requests()
             )  # the postdoc is not told of a hidden request
@@ -648,6 +644,14 @@ class LabView:
                 else None
             )
         return out
+
+    def direction(self) -> Direction | None:
+        """Return the current direction, the newest one by number (``DIR-100`` sorts before ``DIR-99`` as text), or ``None``."""
+        return max(
+            list_records(self.sub.notebook, Direction),
+            key=lambda d: int(d.id.split("-")[1]),
+            default=None,
+        )
 
     def ideas(self, problems: set[str] | None = None) -> list[dict[str, Any]]:
         """Return the open idea notes (of ``problems`` only, if given), as text an agent may read (R-SHOW).

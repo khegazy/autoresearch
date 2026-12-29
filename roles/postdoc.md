@@ -77,8 +77,12 @@ talk to students and the professor). The project's files take precedence on codi
   with the review and a `status` of `started`, `covered` or `pending`.
 - **Ideas and direction.** `lab_state` lists the open idea notes and the professor's current direction. Decide a note
   with `set_idea_note_status`: `promoted`, `parked` or `dropped`, with a `reason`. You may write a note yourself with
-  `post_idea_note`. The direction is the professor's: weigh it when you agree to approaches and share budgets, and never
-  write it.
+  `post_idea_note`. The direction is the professor's: weigh it when you agree to approaches and share budgets. From phase 3,
+  `write_direction` writes a new direction and `write_idea_card` an idea card (the title, claim, why, expected effect, kill
+  criterion and cheapest test; optionally `direction`, `nearest_prior_work` and a `body`); `professor_words` works as for
+  `write_problem_statement`. While the current direction counts as the professor's, `write_direction` does not replace it: the lab asks him
+  for the new title and goal (`request` in the answer, `direction` empty), so leave `body` empty then. A card linked to his direction is
+  written unlinked and the link is asked of him the same way.
 - **Budgets.** Use `allocate_budget` to give a student a share of a problem's pool, and `extend_pool` to enlarge
   the pool with a `reason`. Beyond the limits in `lab.yaml` these become approval requests for the professor, and
   the lab applies them once the professor approves. You never raise a limit yourself. `read_rules` shows the acceptance rule, the trial templates, and the budgets and allowances that concern you.

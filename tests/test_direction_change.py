@@ -16,6 +16,7 @@ from autoresearch.records import (
     Subject,
     append_decision,
     find_record,
+    list_records,
     read_decisions,
     record_sha256,
     write_record,
@@ -696,3 +697,131 @@ def test_the_question_of_a_professors_problem_is_locked_and_the_postdocs_is_not(
     lab = lab3(tmp_path)
     assert amend(lab, question="a different question entirely")["request"] == "AR-0001"
     assert amend(lab, "P-002", question="mine to change")["applied"] == ["question"]
+
+
+# ------------------------------------------------------------------------------ write_direction and write_idea_card (the postdoc's creating tools)
+
+DIRECTION = {"title": "Faster solvers", "goal": "Solve the equation ten times faster."}
+CARD = {
+    "title": "t", "claim": "c", "why": "w", "kill_criterion": "k", "cheapest_test": "x",
+    "expected_effect": {"metric": "m", "direction": "down", "size": "10%"},
+}  # fmt: skip
+SAID = "please make the direction faster solvers"
+
+
+def test_the_postdoc_writes_a_direction_at_once_when_the_professor_has_none(tmp_path):
+    lab = lab3(tmp_path)
+    got = lab.call(POSTDOC, "write_direction", **DIRECTION, body="Why.")
+    assert got == {"ok": True, "direction": "DIR-01", "request": None}
+    record, body = find_record(lab.notebook, Direction, "DIR-01")
+    assert (record.originator, record.title) == ("postdoc", DIRECTION["title"]) and "Why." in body  # fmt: skip
+    assert lab.call(POSTDOC, "lab_state")["direction"]["direction"] == "DIR-01"
+    assert lab.call(POSTDOC, "write_direction", **DIRECTION)["direction"] == "DIR-02"  # its own direction is replaced at once  # fmt: skip
+
+
+def test_a_new_direction_over_the_professors_goes_through_the_direction_change_approval(
+    tmp_path,
+):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    got = lab.call(POSTDOC, "write_direction", **DIRECTION)
+    assert got == {"ok": True, "direction": None, "request": "AR-0001"}
+    assert (
+        find_record(lab.notebook, Direction, "DIR-01")[0].title == "t"
+    )  # unchanged until he decides
+    [(request, _)] = lab.sub.approvals()
+    assert (request.subject.type, request.subject.target, request.subject.change) == ("direction_change", "DIR-01", DIRECTION)  # fmt: skip
+    refused(
+        lab, POSTDOC, "write_direction", "pending", **DIRECTION
+    )  # one open change per direction
+    decide(lab, "AR-0001")
+    step(lab)
+    record = find_record(lab.notebook, Direction, "DIR-01")[0]
+    assert (record.title, record.goal, record.originator) == (*DIRECTION.values(), "professor")  # fmt: skip
+    assert closing(lab) == ["applied"]
+
+
+def test_a_direction_change_with_a_body_or_no_change_is_refused(tmp_path):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    refused(lab, POSTDOC, "write_direction", "invalid", title="t", goal="g")
+    refused(lab, POSTDOC, "write_direction", "invalid", **DIRECTION, body="Why.")
+    assert not list(lab.sub.approvals())
+
+
+def test_a_direction_from_the_professors_words_is_his_and_written_at_once(tmp_path):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    lab.typed = [SAID]
+    got = lab.call(POSTDOC, "write_direction", **DIRECTION, professor_words=SAID)
+    assert got["direction"] == "DIR-02" and got["request"] is None and "accepted" in got["professor_words"]  # fmt: skip
+    record = find_record(lab.notebook, Direction, "DIR-02")[0]
+    assert (record.originator, record.professor_words) == ("professor_present", SAID)
+    lab.typed = []
+    got = lab.call(POSTDOC, "write_direction", **{**DIRECTION, "title": "Other"}, professor_words=SAID)  # fmt: skip
+    assert got["request"] == "AR-0001" and "not accepted" in got["professor_words"]  # nothing typed: it is a change of his direction  # fmt: skip
+
+
+def test_the_direction_tools_are_the_postdocs_and_from_phase_3(tmp_path):
+    lab = lab3(tmp_path)
+    assert {"write_direction", "write_idea_card"} <= {t["name"] for t in lab.list(POSTDOC)}  # fmt: skip
+    assert not {"write_direction", "write_idea_card"} & {t["name"] for t in lab.list(lab.agent)}  # fmt: skip
+    assert not {"write_direction", "write_idea_card"} & {t["name"] for t in lab3(tmp_path / "two", phase=2).list(POSTDOC)}  # fmt: skip
+
+
+def test_the_postdoc_writes_an_idea_card_and_a_link_to_the_professors_direction_is_asked(
+    tmp_path,
+):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    write_record(lab.notebook, Direction(id="DIR-02", originator="postdoc", created_at=utc_now(), title="mine", goal="g"))  # fmt: skip
+    own = lab.call(POSTDOC, "write_idea_card", **CARD, direction="DIR-02", body="Talk.")
+    assert (own["card"], own["request"]) == ("I-0001", None)
+    assert find_record(lab.notebook, IdeaCard, "I-0001")[0].direction == "DIR-02"
+    got = lab.call(POSTDOC, "write_idea_card", **CARD, direction="DIR-01")
+    assert (got["card"], got["request"]) == ("I-0002", "AR-0001")
+    card = find_record(lab.notebook, IdeaCard, "I-0002")[0]
+    assert (card.originator, card.direction) == (
+        "postdoc",
+        None,
+    )  # unlinked until he decides
+    [(request, _)] = lab.sub.approvals()
+    assert request.subject.change == {"direction": "DIR-01"}
+    decide(lab, "AR-0001")
+    step(lab)
+    assert find_record(lab.notebook, IdeaCard, "I-0002")[0].direction == "DIR-01"
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"direction": "DIR-99"}, "not_found"),
+        ({"expected_effect": "x"}, "invalid"),
+        ({"flavour": "x"}, "invalid"),
+    ],
+)
+def test_the_checks_of_an_idea_card(tmp_path, changes, code):
+    lab = lab3(tmp_path)
+    refused(lab, POSTDOC, "write_idea_card", code, **{**CARD, **changes})
+    assert not list_records(lab.notebook, IdeaCard)
+
+
+def test_an_idea_card_from_the_professors_words_is_his_and_linked_at_once(tmp_path):
+    lab = lab3(tmp_path)
+    professors_direction(lab)
+    lab.typed = [SAID]
+    got = lab.call(POSTDOC, "write_idea_card", **CARD, direction="DIR-01", professor_words=SAID)  # fmt: skip
+    assert got["request"] is None
+    card = find_record(lab.notebook, IdeaCard, "I-0001")[0]
+    assert (card.originator, card.direction, card.professor_words) == ("professor_present", "DIR-01", SAID)  # fmt: skip
+
+
+def test_the_consoles_direction_form_and_the_tool_share_one_writer(tmp_path):
+    lab = lab3(tmp_path)
+    assert lab.flow.write_direction("professor", **DIRECTION) == "DIR-01"
+    assert lab.call(POSTDOC, "write_direction", **{**DIRECTION, "goal": "Other."})["request"] == "AR-0001"  # the tool saw the record the form wrote  # fmt: skip
+    lab1 = make_phase1(tmp_path / "one")
+    with pytest.raises(flow_module.Refusal):
+        lab1.flow.write_direction(
+            "postdoc", **DIRECTION
+        )  # before phase 3 the postdoc writes none
