@@ -1666,8 +1666,15 @@ class Sessions:
         self.create(new_id)
         return new_id
 
-    def start_in_order(self, agent_ids: Iterable[str]) -> dict[str, Exception]:
+    def start_in_order(
+        self,
+        agent_ids: Iterable[str],
+        records: Mapping[str, ResumeRecord] | None = None,
+    ) -> dict[str, Exception]:
         """Start agents in admission order, waiting while free memory is short.
+
+        With ``records`` (what the caller read when it chose the agents), an agent whose state or ``stop_reason`` has changed
+        since is skipped, checked under its lock: a ``stop`` or ``pause`` that came meanwhile is not undone.
 
         Each agent waits until :meth:`start` admits it, so a later agent never starts before
         an earlier one: the postdoc first, then the order of :func:`admission_order` (spec
@@ -1683,7 +1690,10 @@ class Sessions:
         for agent_id in admission_order(agent_ids):
             while True:
                 try:
-                    self.start(agent_id)
+                    with self._lock(agent_id):
+                        now = self.read_record(agent_id)
+                        if records is None or (now.state, now.stop_reason) == (records[agent_id].state, records[agent_id].stop_reason):  # fmt: skip
+                            self.start(agent_id)
                     break
                 except AdmissionDelayed as delay:
                     logger.warning("%s waits: %s", agent_id, delay)
@@ -1721,7 +1731,9 @@ class Sessions:
         (``stopped`` with ``stop_reason`` ``created``), or meant to run but its container did
         not start (``start_failed``; a transient failure must not keep it down for good). Every other agent's container and
         tmux session, if one survived a crash of the lab manager, is ended. The agents
-        start in admission order (:meth:`start_in_order`).
+        start in admission order (:meth:`start_in_order`), each only if its record is still as read here: the owner's lab-wide
+        ``stop`` may come while the agents are starting (the control socket is up), and a stopped agent is not started again.
+        While ``state/pause.json`` exists no never-started agent starts (the lab-wide ``resume`` starts a student that never started; a replace successor needs ``replace`` again, :meth:`Control.resume`).
 
         ``records`` were read before the control socket came up, so the owner may have
         resumed an agent since. A leftover is ended under the agent's lock, after its record
@@ -1730,11 +1742,15 @@ class Sessions:
         finishes it (:meth:`autoresearch.control.Control.finish_wind_downs`).
         """
         pending = self.pending_wind_downs()
+        paused = (
+            self.state / "pause.json"
+        ).exists()  # a lab-wide pause or stop: a never-started agent waits for ``resume``
 
         def should_run(agent_id: str, record: ResumeRecord) -> bool:
             return record.state == "running" or (
                 record.state == "stopped"
                 and record.stop_reason in ("created", "start_failed")
+                and not paused
                 and role_of(agent_id)
                 not in CHECKER_ROLES  # a waiting checker starts through the queue
             )
@@ -1746,7 +1762,7 @@ class Sessions:
             with self._lock(agent_id):
                 if not should_run(agent_id, self.read_record(agent_id)):
                     self.end(agent_id)
-        return self.start_in_order(wanted)
+        return self.start_in_order(wanted, records)
 
     def checker_slots(
         self, records: Mapping[str, ResumeRecord], *, retry_failed: bool = False

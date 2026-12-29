@@ -696,6 +696,58 @@ def test_a_proxy_that_cannot_add_the_socket_leaves_a_successor_that_the_cold_sta
     )
 
 
+@pytest.mark.parametrize("command", ["pause", "stop"])
+def test_a_replace_during_a_lab_wide_pause_or_stop_queues_the_successor_until_the_lab_resumes(lab, two, command):  # fmt: skip
+    getattr(two.control, command)()
+    assert two.control.replace(S1).endswith(
+        "waits until the lab is resumed or you are back"
+    )
+    assert [a for _, a in two.control.queue] == ["student1-g2"] and not lab.containers()
+    two.control.drain()  # the cycle's drain, with the pause still in force
+    assert states(two)["student1-g2"] == ("stopped", "created") and not lab.containers()
+    two.control.resume()
+    assert states(two)["student1-g2"][0] == "running" and "test-lab--student1-g2" in lab.containers()  # fmt: skip
+
+
+def test_a_replace_that_finishes_while_the_lab_wide_stop_winds_the_student_down_leaves_no_agent_running(lab, two, monkeypatch):  # fmt: skip
+    """The sighting of 29 Dec 2026: the replace was waiting for the student's lock, held by the stop's wind-down."""
+    replacer = threading.Thread(target=two.control.replace, args=(S1,))
+
+    def wind_down(
+        agent_id, seconds
+    ):  # the student answers; its replace goes on as soon as the stop lets go of it
+        if agent_id == S1:
+            replacer.start()
+        return True
+
+    monkeypatch.setattr(two.control, "wind_down", wind_down)
+    two.control.stop()
+    replacer.join(60)
+    assert not replacer.is_alive() and not lab.containers() and not lab.tmux_sessions()
+    assert states(two)["student1-g2"] == ("stopped", "created") and read_pause(two.sessions.state) is not None  # fmt: skip
+    two.control.resume()
+    assert states(two)["student1-g2"][0] == "running"
+
+
+def test_the_cold_start_does_not_start_an_agent_that_a_lab_wide_stop_stopped_after_it_read_the_records(lab, two):  # fmt: skip
+    """The second sighting: the stop came while ``resume_all`` was starting the agents it had read as running."""
+    records = two.sessions.load()[0]
+    two.control.stop()
+    assert two.sessions.resume_all(records) == {} and not lab.containers()
+    assert {s for s, _ in states(two).values()} == {"stopped"}
+
+
+def test_the_cold_start_leaves_a_never_started_agent_alone_while_the_lab_is_paused(
+    lab, two
+):
+    two.sessions.create(S2)
+    two.control.pause()
+    assert (
+        two.sessions.resume_all(two.sessions.load()[0]) == {} and not lab.containers()
+    )
+    assert states(two)[S2] == ("stopped", "created")
+
+
 # ---------------------------------------------------------------- the files an agent writes
 
 

@@ -864,13 +864,24 @@ class Control:
     def away_blocks(self, agent: str) -> bool:
         """Whether away mode keeps ``agent`` from starting now (Phase 3): a student that waits for the professor (:attr:`awaiting`), or one that would make more than ``away.max_students`` students run.
 
-        The one test of every way a student starts: :meth:`drain` (so the owner's lab-wide ``resume``, the usage rule's resume
-        and ``away off`` all pass it), :meth:`replace` (and so :meth:`retire`) and the owner's ``resume <student>``.
+        Asked by :meth:`start_blocked` (:meth:`drain`, so the owner's lab-wide ``resume``, the usage rule's resume
+        and ``away off`` all pass it, and :meth:`replace`, and so :meth:`retire`) and by the owner's ``resume <student>``.
         """
         if not (self.is_away() and role_of(agent) == "student"):
             return False
         running = [a for a, r in self.sessions.load()[0].items() if r.state == "running" and role_of(a) == "student"]  # fmt: skip
         return agent in self.awaiting() or len(running) >= self.away.max_students
+
+    def start_blocked(self, agent: str) -> bool:
+        """Whether ``agent`` may not start now: a lab-wide pause or stop is in force (``state/pause.json``), or away mode keeps it back (:meth:`away_blocks`).
+
+        The one test of every start that is not the owner's ``resume <agent>``: :meth:`drain` (the queue) and :meth:`replace` (and so
+        :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``_owner_resumed`` until it
+        started. A file that cannot be read counts as a pause, so nothing starts by mistake.
+        """
+        return (
+            (self.state / "pause.json").exists() and agent not in self._owner_resumed
+        ) or self.away_blocks(agent)
 
     def set_away(self, state: object) -> str:
         """Turn away mode ``on`` or ``off`` (the owner's ``away``, Phase 3; spec Section 10, item 4); return what changed.
@@ -1232,16 +1243,14 @@ class Control:
                 emit(self.events, "agent.died", new, text, data={"agent": new})
                 raise RuntimeError(text) from error
             try:
-                if self.away_blocks(
+                if self.start_blocked(
                     new
-                ):  # a student of the kept ones may continue; the others wait for ``away off``
+                ):  # a lab-wide pause or stop, or away mode (the kept students may continue): ``resume`` or ``away off`` starts it
                     with self._lock:
                         self.queue.append(
                             (self.clock(), new)
                         )  # ``retire`` skips a successor that is queued
-                    return (
-                        f"{agent} was replaced by {new}; {new} waits while you are away"
-                    )
+                    return f"{agent} was replaced by {new}; {new} waits until the lab is resumed or you are back"
                 if (
                     self.sessions.read_record(new).stop_reason == "created"
                 ):  # not started by a nested retry
@@ -1323,9 +1332,9 @@ class Control:
                         )
                     if called_off or record.state not in ("paused", "stopped"):
                         continue
-                    if self.away_blocks(
+                    if self.start_blocked(
                         agent
-                    ):  # kept back until ``away off`` (``set_away`` queues it again then)
+                    ):  # kept back until the lab-wide ``resume`` or ``away off`` (``set_away`` queues it again then)
                         with self._lock:
                             self.queue.append((when, agent))
                         continue
