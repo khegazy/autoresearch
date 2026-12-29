@@ -57,6 +57,7 @@ from autoresearch.records import (
     IdeaNote,
     Intent,
     Memo,
+    Move,
     Problem,
     Question,
     Record,
@@ -336,6 +337,11 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
             "allowances_restored": [d.target for d in period_decisions if d.kind == "allowance_restore"],
             "round_limit_reached": sorted(r.id for r in requests if r.unresolved and any(e.subject == r.id and e.event == "request.replied" and in_period(e.at) for e in events)),  # the postdoc's last answer stood: one line for the professor
         }  # fmt: skip
+    if (
+        s.phase >= 3
+    ):  # moves of a student to another problem answered in the period: ids, the student, the problem and the answer; never the reasons (R5-29: a decline stands and is listed here)
+        moves = {r.id: r for r in records if isinstance(r, Move)}
+        facts["moves"] = {d.target: f"{moves[d.target].student} to {moves[d.target].to_problem}: {moves[d.target].status}" for d in period_decisions if d.kind == "problem_move" and d.target in moves}  # fmt: skip
     digest = Digest(
         id=f"D-{s.day}", originator="lab_manager", created_at=s.until,
         period={"start": s.since, "end": s.until}, facts=facts, memo=memo and memo.id,
@@ -415,6 +421,8 @@ def _text(digest: Digest) -> str:
                   f"- Made over the allowance, not yet answered: {', '.join(q['over_allowance']) or 'none'}.",
                   f"- Allowances restored in the period: {', '.join(q['allowances_restored']) or 'none'}.",
                   f"- Ended at the round limit with the postdoc's last answer standing: {', '.join(q['round_limit_reached']) or 'none'}."]  # fmt: skip
+    if "moves" in f:
+        lines += ["", "## Moves between problems", "", f"- Answered in the period (a declined move stands, the student's choice): {', '.join(f'{i} ({what})' for i, what in f['moves'].items()) or 'none'}."]  # fmt: skip
     if f.get("memo"):
         lines += ["", f"## Refinement memo {digest.memo}", "",
                   f"- Node-hours spent by each refinement: {', '.join(f'{a} {n}' for a, n in f['memo']['refinements_spent'].items()) or 'none'}.",

@@ -76,6 +76,7 @@ from autoresearch.records import (
     Investigation,
     Meeting,
     Memo,
+    Move,
     Objection,
     PreflightAnswer,
     Problem,
@@ -221,6 +222,18 @@ class SkipRefinement(Strict):
 
     candidate: str = Field(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")
     reason: str
+
+
+class ProposeMove(tool_input(Move, "A")):  # type: ignore[misc]
+    """The postdoc's proposal that a student move to another problem: the student, the problem and the reason."""
+
+
+class AnswerMove(Strict):
+    """Your answer to the postdoc's proposal that you move to another problem: ``accept`` or ``decline`` (a decline stands), with a reason."""
+
+    move: ident("MV")
+    decision: Literal["accept", "decline"]
+    reason: Annotated[Prose, Field(min_length=1, max_length=600)]
 
 
 class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
@@ -786,6 +799,8 @@ class FlowTools:
             Tool("write_problem_statement", p, 1, WriteProblemStatement, self.write_problem_statement),
             Tool("write_digest_commentary", p, 1, WriteDigestCommentary, self.write_digest_commentary),
             Tool("amend_item", p, 3, AmendItem, self.amend_item),
+            Tool("propose_move", p, 3, ProposeMove, self.propose_move),
+            Tool("answer_move", s, 3, AnswerMove, self.answer_move),
             Tool("post_intent", s, 2, PostIntent, self.post_intent),
             Tool("answer_preflight", s, 2, AnswerPreflight, self.answer_preflight),
             Tool("preflight", s | p, 2, Preflight, self.preflight),
@@ -1151,7 +1166,7 @@ class FlowTools:
         sub, me = self.sub, agent.lab_id
         sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
-        if problem.id not in {p.id for p in self.view.problems_of(me)}:
+        if problem.id not in self.view.working_on(me):
             raise Refusal("invalid", f"{problem.id} is not a problem you work on")
         for link in a.links:
             if not re.fullmatch(r"(?:N|I)-[0-9]{4,}", link):
@@ -1393,7 +1408,14 @@ class FlowTools:
 
     def rewrite(
         self,
-        record: Approach | Request | Question | Report | IdeaNote | Intent | Finding,
+        record: Approach
+        | Request
+        | Question
+        | Report
+        | IdeaNote
+        | Intent
+        | Finding
+        | Move,
     ) -> None:
         """Write a record again with its changed fields, keeping its body (the lab's own fields are the lab's to change)."""
         _, body = self.sub.find(type(record), record.id)
@@ -3237,6 +3259,110 @@ class FlowTools:
             ),
         )
 
+    def approach_in_progress(self, student: str) -> str | None:
+        """Return the id of an approach of ``student`` that is neither abandoned nor ended (:func:`approach_ended`: closed, Bad or rejected), else ``None``; a moving student has none."""
+        marks = read_decisions(self.sub.decisions.path)
+        ended = {r.approach for r in list_records(self.sub.notebook, Report) if (m := current_mark(marks, r.id)) and approach_ended(r, m)}  # fmt: skip
+        return next((a.id for a in list_records(self.sub.notebook, Approach) if a.student == student and a.status != "abandoned" and a.id not in ended), None)  # fmt: skip
+
+    def propose_move(self, agent: Agent, a: ProposeMove) -> dict[str, Any]:
+        """Propose that a student move to another problem (spec Sec. 5.2, R5-29, D-048): a ``move`` record, and the student is told.
+
+        Refused with ``invalid`` unless the student is a running student of the lab (not replaced), has no approach in progress
+        (:meth:`approach_in_progress`), ``to_problem`` is open (the professor has not closed it) and is not a problem the student works on now
+        (:meth:`~autoresearch.lab_view.LabView.working_on`), and the student has no other open proposal; ``not_found`` for an unknown problem.
+        """
+        sub = self.sub
+        problem, _ = sub.find(Problem, a.to_problem)
+        if role_of(a.student) != "student" or sub.agent_state(a.student) == "replaced":
+            raise Refusal(
+                "invalid", f"{a.student} is not a student that is working in this lab"
+            )
+        if (busy := self.approach_in_progress(a.student)) is not None:
+            raise Refusal(
+                "invalid",
+                f"{a.student} has {busy} in progress: a move is possible between approaches only",
+            )
+        if problem.id in sub.closed_problems() or problem.id in self.view.working_on(
+            a.student
+        ):
+            raise Refusal(
+                "invalid",
+                f"{problem.id} is closed or is the problem {a.student} works on already",
+            )
+        if open_ := [
+            m.id
+            for m in list_records(sub.notebook, Move)
+            if m.student == a.student and m.status == "open"
+        ]:
+            raise Refusal(
+                "invalid",
+                f"{a.student} has the open proposal {open_[0]}: wait for its answer",
+            )
+        record = self.make(
+            Move,
+            id=next_id(sub.notebook, Move),
+            originator="postdoc",
+            created_at=utc_now(),
+            **a.model_dump(),
+        )
+        write_record(sub.notebook, record)
+        emit(sub.events, "move.proposed", record.id, f"the postdoc proposes that {a.student} move to {problem.id}: answer with answer_move", data={"agent": a.student, "text": a.reason})  # fmt: skip
+        return {"move": record.id}
+
+    def answer_move(self, agent: Agent, a: AnswerMove) -> dict[str, Any]:
+        """Accept or decline the postdoc's proposal that you move (spec Sec. 5.2, R5-29, D-048); the lab writes a ``problem_move`` decision either way.
+
+        A decline stands: the student's choice wins, as for an approach, and the digest lists it. An accept is refused (``invalid``) if an approach is in
+        progress by now. It lowers the student's share of each problem it leaves to what it spent
+        (:meth:`lowered`: the unspent part is back in that pool), writes the problems it leaves in the record (:meth:`~autoresearch.lab_view.LabView.working_on`
+        drops them, so its next intent is on the new problem), and tells the postdoc, which allocates on the new problem with ``allocate_budget``.
+        A peer's proposal, or none, is the same ``not_found``; an answered one is ``invalid``.
+        """
+        sub = self.sub
+        move, _ = sub.find(Move, a.move)
+        if move.student != agent.lab_id:
+            raise Refusal("not_found", f"no move {a.move}")
+        if move.status != "open":
+            raise Refusal("invalid", f"{move.id} is answered already ({move.status})")
+        accepted, freed, left = a.decision == "accept", "", []
+        if accepted:
+            if (busy := self.approach_in_progress(move.student)) is not None:
+                raise Refusal(
+                    "invalid",
+                    f"you have {busy} in progress: finish it first, or decline",
+                )
+            left = sorted(self.view.working_on(move.student) - {move.to_problem})
+            for problem in left:
+                share = sub.allocations(problem).get(move.student)
+                change, milli_freed, trials_freed = (
+                    self.lowered(move.student, problem, share) if share else ({}, 0, 0)
+                )
+                if milli_freed or trials_freed:
+                    append_decision(
+                        sub.decisions,
+                        kind="budget_allocation",
+                        by="lab_manager",
+                        target=move.student,
+                        value=change,
+                    )
+                    freed += f"; {milli_freed / 1000:.3f} node-hours and {trials_freed} trials of {problem} are back in its pool"
+        self.rewrite(
+            move.model_copy(
+                update={"status": "accepted" if accepted else "declined", "left": left}
+            )
+        )
+        append_decision(
+            sub.decisions,
+            kind="problem_move",
+            by="lab_manager",
+            target=move.id,
+            value=a.decision,
+            reason=a.reason,
+        )
+        emit(sub.events, "move.answered", move.id, f"{move.student} {'accepted' if accepted else 'declined'} the move to {move.to_problem}{freed}" + ("; allocate its share there with allocate_budget" if accepted else ""), data={"agent": "postdoc", "text": a.reason})  # fmt: skip
+        return {"move": move.id, "decision": a.decision}
+
     def professor_items(self) -> set[str]:
         """Return the ids of the problems, directions and idea cards that count as the professor's (spec Sec. 3.2): his originator and not disowned."""
         sub = self.sub
@@ -3714,6 +3840,22 @@ class FlowTools:
                 )
                 emit(sub.events, "request.replied", record.id, f"the extension of {record.id} was not granted: the postdoc's last answer stands", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
 
+    def lowered(
+        self, student: str, problem: str, share: dict[str, Any]
+    ) -> tuple[dict[str, Any], int, int]:
+        """Return ``share`` (the student's ``budget_allocation`` value on ``problem``) lowered to what the student spent, and the milli-node-hours and trials that frees for the pool.
+
+        Each part is lowered on its own and never raised. :meth:`lower_replaced_shares` and :meth:`answer_move` both give the unspent share back this way;
+        the lab's run records decide (:meth:`~autoresearch.submission.Submission.spent`), so no agent computes or adds hours.
+        """
+        used, count = self.sub.spent(student=student, problem=problem)
+        change = {"problem": problem, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
+        return (
+            change,
+            share["node_hours_milli"] - change["node_hours_milli"],
+            share["trials"] - change["trials"],
+        )
+
     def lower_replaced_shares(self) -> None:
         """Lower each replaced student's share of a problem to what it spent, once its session has ended and none of its trials is in flight (Q-BUDGET-4 (b)).
 
@@ -3739,9 +3881,9 @@ class FlowTools:
                 key = (student, path.parent.name, share["node_hours_milli"], share["trials"])  # fmt: skip
                 if key in self._settled or student in busy or not (share["node_hours_milli"] or share["trials"]) or sub.agent_state(student) != "replaced" or (sub.state_dir / "agents" / student / "wind_down").exists():  # fmt: skip
                     continue
-                used, count = sub.spent(student=student, problem=path.parent.name)
-                change = {"problem": path.parent.name, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
-                freed, freed_trials = share["node_hours_milli"] - change["node_hours_milli"], share["trials"] - change["trials"]  # fmt: skip
+                change, freed, freed_trials = self.lowered(
+                    student, path.parent.name, share
+                )
                 if not (freed or freed_trials):
                     if all(sub.charge_is_final(t) for t, r in sub.runs.items() if (r.student, r.problem) == (student, change["problem"])):  # fmt: skip
                         self._settled.add(key)

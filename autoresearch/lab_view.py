@@ -54,6 +54,7 @@ from autoresearch.records import (
     IdeaNote,
     Intent,
     Meeting,
+    Move,
     Problem,
     Question,
     Report,
@@ -112,6 +113,8 @@ ADDRESSED = frozenset(
         "budget.allocated",
         "direction.waiting",
         "direction.decided",
+        "move.proposed",
+        "move.answered",
         "verdict.released",
         "checker.limit_reached",
         "audit.refused",
@@ -874,6 +877,10 @@ class LabView:
             "ideas": self.ideas({p.id for p in problems}),
         }  # fmt: skip
         if (
+            sub.lab.lab.phase >= 3
+        ):  # the postdoc's open proposals that this student move (``propose_move``); answer with ``answer_move``
+            out["moves"] = [{"move": m.id, "to_problem": m.to_problem, "reason": show(m.reason, "text")} for m in list_records(sub.notebook, Move) if m.student == student and m.status == "open"]  # fmt: skip
+        if (
             sub.lab.lab.phase >= 2
         ):  # key findings (spec Sec. 5.4): the claims that ask for a response are released ones; a held claim is in no view, its author's included
             findings = list_records(sub.notebook, Finding)
@@ -901,6 +908,17 @@ class LabView:
         sub = self.sub
         own = {a.problem for a in list_records(sub.notebook, Approach) if a.student == student}  # fmt: skip
         return [p for p in list_records(sub.notebook, Problem) if p.id in own or has_work(sub.allocations(p.id).get(student, {}))]  # fmt: skip
+
+    def working_on(self, student: str) -> set[str]:
+        """Return the ids of the problems ``student`` works on now: :meth:`problems_of` less those it left by an accepted move (``answer_move``) and has not come back to.
+
+        The moves are read in id order, which is their order in time, so a student that moved away and later back works on the problem again.
+        """
+        gone: set[str] = set()
+        for move in list_records(self.sub.notebook, Move):
+            if move.student == student and move.status == "accepted":
+                gone = (gone | set(move.left)) - {move.to_problem}
+        return {p.id for p in self.problems_of(student)} - gone
 
     def problem_view(self, problem: Problem, student: str | None) -> dict[str, Any]:
         """Return one problem as a student sees it: question, success test, pool and allocation left, the gate that would refuse the next trial, the current best (rounded).
