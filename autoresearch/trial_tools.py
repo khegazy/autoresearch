@@ -467,6 +467,11 @@ class TrialTools:
             raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} has been nominated twice, the most a commit may be")  # fmt: skip
         if any(not (c.id in released and c.verdict == "not_judged") for c in same):
             raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} is already a candidate")  # fmt: skip
+        # On a problem that is not the approach's own, one nomination only (R5-24; a problem's ``full_evals`` and pool belong to its own students): a
+        # candidate released as ``not_judged`` does not count, but two of them end it. What the student sees of its own candidates is all this reads.
+        theirs = [c for c in existing if c.approach == approach.id]
+        if problem.id != approach.problem and (len(theirs) >= 2 or any(not (c.id in released and c.verdict == "not_judged") for c in theirs)):  # fmt: skip
+            raise Refusal("invalid", f"{approach.id} has been nominated on {problem.id} already: an approach gets one nomination on a problem that is not its own (a second only if the first was released as not_judged)")  # fmt: skip
         if (
             lab.lab.phase >= 2
         ):  # the commit must be covered by a passed review (C-31; spec Sec. 5.5.3): else the lab starts one and refuses, naming it, with nothing reserved

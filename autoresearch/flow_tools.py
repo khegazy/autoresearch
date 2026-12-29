@@ -4078,13 +4078,16 @@ class FlowTools:
         Each released candidate of kind ``candidate`` that is ``accepted`` on a problem other than its approach's own gets one ``budget_allocation`` decision
         by ``lab_manager`` (the ``refund`` of its value, its ``reason`` saying why), once for each (approach, other problem): what has been refunded is
         read from the decision log, so a restart or a repeated pass credits nothing more. The charge is what the lab's counter
-        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own trials on its own problem submitted by the candidate's
+        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own agent trials on its own problem, whoever made them, submitted by the candidate's
         nomination, worked out at the first pass after the release at which every one of those trials has a final charge
         (:meth:`~autoresearch.submission.Submission.charge_is_final`; until then nothing is written);
-        each part is cut down to a whole milli-node-hour and a whole trial, so the lab never credits more than the share. The problem's pool grows by the
+        each part is cut down to a whole milli-node-hour and a whole trial, and the refunds of one approach together never exceed what it was
+        charged, each part (node-hours, trials) capped on its own; a refund cut to zero is still written, once, so the pass does not repeat. The problem's pool grows by the
         credit (:meth:`~autoresearch.submission.Submission.pool`); the student's share grows by it too unless the student is replaced (its share
         may only be lowered, D-099) or has no share to work with (the postdoc took it back), and then only the pool does and the postdoc is told. Read
         only after the ``acceptance`` entry, so nothing is said before the verdict is released. A share of 0 writes nothing.
+        The share is written as its value then plus the refund, so a budget allocation approved earlier and applied later (``apply_approved`` writes an
+        absolute value) overwrites the refund in the share, as it does in the pool extension case; the pool keeps it.
         """
         sub = self.sub
         if sub.lab.lab.phase < 3 or not (
@@ -4092,21 +4095,33 @@ class FlowTools:
         ):
             return
         by_id = {c.id: c for c in self.trials.candidates()}
-        paid = {(by_id[d.value["refund"]["candidate"]].approach, by_id[d.value["refund"]["candidate"]].problem) for d in read_decisions(sub.decisions.path) if d.kind == "budget_allocation" and d.value.get("refund")}  # fmt: skip
+        paid, back = (
+            set(),
+            defaultdict(lambda: [0, 0]),
+        )  # the (approach, problem) pairs refunded, and what each approach has had back in all
+        for d in read_decisions(sub.decisions.path):
+            if d.kind == "budget_allocation" and (r := d.value.get("refund")):
+                earlier = by_id[r["candidate"]]
+                paid.add((earlier.approach, earlier.problem))
+                back[earlier.approach][0] += r["node_hours_milli"]
+                back[earlier.approach][1] += r["trials"]
         for c in (x for x in self.trials.released_candidates() if x.kind == "candidate" and x.verdict == "accepted"):  # fmt: skip
             approach = sub.find(Approach, c.approach)[0]
             if c.problem == approach.problem or (c.approach, c.problem) in paid:
                 continue
-            # What the candidate rests on: the approach's trials submitted by its nomination, so a trial made while the verdict was awaited adds
-            # nothing; and only once the charge of each is final, so the credit is worked out once and never from a charge that may still change.
+            # What the candidate rests on: the approach's trials submitted by its nomination, whoever made them (a takeover keeps them), so a trial made
+            # while the verdict was awaited adds nothing; and only once the charge of each is final, so the credit is worked out once and never from a
+            # charge that may still change. The one set of trials gives both the gate and the amount (``spent`` without ``student``: a lab fault counts too).
             base = [t for t in sub.approach_trials(approach.id, frozenset({"agent"})) if sub.runs[t].submitted_at <= c.nominated_at]  # fmt: skip
             if not all(sub.charge_is_final(t) for t in base):
                 continue
-            used, count = sub.spent(kinds={"agent"}, student=approach.student, problem=approach.problem, approach=approach.id, until=c.nominated_at)  # fmt: skip
-            refund = {
+            used, count = sub.spent(kinds={"agent"}, problem=approach.problem, approach=approach.id, until=c.nominated_at)  # fmt: skip
+            refund = {  # a share of the charge, and with the refunds of its other problems never more than the charge
                 "candidate": c.id,
-                "node_hours_milli": int(share * used),
-                "trials": int(share * count),
+                "node_hours_milli": max(
+                    0, min(int(share * used), used - back[c.approach][0])
+                ),
+                "trials": max(0, min(int(share * count), count - back[c.approach][1])),
             }
             old = sub.allocations(approach.problem).get(approach.student, {"node_hours_milli": 0, "trials": 0})  # fmt: skip
             usable = sub.agent_state(approach.student) != "replaced" and has_work(old)
@@ -4117,6 +4132,8 @@ class FlowTools:
                 emit(sub.events, "budget.allocated", approach.problem, f"{c.id} of {approach.id} was accepted on {c.problem}: the lab credited {refund['node_hours_milli'] / 1000:.3f} node-hours and {refund['trials']} trials back to the pool of {approach.problem}" + (f" and to {approach.student}'s share" if usable else f"; {approach.student} cannot use them, so the postdoc may give them to a student"), data={"agent": [approach.student, "postdoc"] if usable else "postdoc"})  # fmt: skip
             append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=approach.student, value=value, reason=f"cross-problem refund: {c.id} of {approach.id} was accepted on {c.problem}")  # fmt: skip
             paid.add((c.approach, c.problem))
+            back[c.approach][0] += refund["node_hours_milli"]
+            back[c.approach][1] += refund["trials"]
 
     def step(self) -> None:
         """One pass of what moves by itself: objection windows, approved budgets, replaced or moved students' unused shares, from phase 3 the cross-problem refunds (:meth:`credit_refunds`), from phase 2 the findings (:meth:`step_findings`), and from phase 3 the removal of a closed problem from every ``waits_on``; call under the lab's lock."""
