@@ -1571,7 +1571,7 @@ class FlowTools:
         sub = self.sub
         sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
-        if problem.id in self.view.left_problems(agent.lab_id):
+        if problem.id in self.sub.left_problems(agent.lab_id):
             raise Refusal(
                 "invalid",
                 f"{problem.id} is not a problem you work on: you moved away from it",
@@ -3218,7 +3218,7 @@ class FlowTools:
         # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
         # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
         old = shares.get(student, {"node_hours_milli": 0, "trials": 0})
-        left = problem.id in self.view.left_problems(
+        left = problem.id in self.sub.left_problems(
             student
         )  # a student that moved away from the problem (``answer_move``)
         if (state == "replaced" or left) and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
@@ -3319,7 +3319,7 @@ class FlowTools:
         """Accept or decline the postdoc's proposal that you move (spec Sec. 5.2, R5-29, D-048); the lab writes a ``problem_move`` decision either way.
 
         A decline stands: the student's choice wins, as for an approach, and the digest lists it. An accept is refused (``invalid``) if an approach is in
-        progress by now. It writes the problems the student leaves in the record (:meth:`~autoresearch.lab_view.LabView.left_problems`: a new intent,
+        progress by now. It writes the problems the student leaves in the record (:meth:`~autoresearch.submission.Submission.left_problems`: a new intent,
         an approach note or a request there is refused, so its next intent is on the new problem) and tells the postdoc, which allocates on the new problem
         with ``allocate_budget``. The unspent share of each problem left is returned to its pool by :meth:`lower_replaced_shares`, once no trial of the student is in flight and
         every charge is final (D-256), the same step that settles a replaced student's share.
@@ -3844,7 +3844,7 @@ class FlowTools:
         and what the student spent may then fall (a measured charge, or a lab fault that is not charged to the student), so the share is
         lowered again.
         The same step lowers the share of a student that left the problem by an accepted move
-        (:meth:`~autoresearch.lab_view.LabView.left_problems`, :meth:`answer_move`), so a trial still in flight or a charge not yet final is
+        (:meth:`~autoresearch.submission.Submission.left_problems`, :meth:`answer_move`), so a trial still in flight or a charge not yet final is
         settled as for a replaced student, and the news to the postdoc says "moved away from <problem>".
         The student's record says ``replaced`` as soon as its wind-down begins, so the step also waits for the wind-down's marker
         (``state/agents/<id>/wind_down``, :meth:`~autoresearch.sessions.Sessions.wind_down_file`) to go: the student may still finish a step.
@@ -3858,7 +3858,7 @@ class FlowTools:
                 key = (student, path.parent.name, share["node_hours_milli"], share["trials"])  # fmt: skip
                 if key in self._settled or student in busy or not (share["node_hours_milli"] or share["trials"]):  # fmt: skip
                     continue
-                why = "was replaced" if sub.agent_state(student) == "replaced" else f"moved away from {path.parent.name}" if path.parent.name in self.view.left_problems(student) else None  # fmt: skip
+                why = "was replaced" if sub.agent_state(student) == "replaced" else f"moved away from {path.parent.name}" if path.parent.name in self.sub.left_problems(student) else None  # fmt: skip
                 if (
                     why is None
                     or (sub.state_dir / "agents" / student / "wind_down").exists()

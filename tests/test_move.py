@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from autoresearch.digest import write_digest
 from autoresearch.durable import read_jsonl
+from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
     Approach,
     Digest,
@@ -212,6 +214,24 @@ def test_an_accept_leaves_the_old_problem_and_the_lab_returns_the_unspent_share_
     assert lab.call(POSTDOC, "allocate_budget", problem="P-002", student=STUDENT, node_hours=2, trials=10)["ok"]  # fmt: skip
     assert lab.call(lab.agent, "post_intent", **{**intent, "problem": "P-002"})["ok"]
     assert lab.sub.allocations("P-002")[STUDENT]["trials"] == 10 and share(lab)["trials"] == count  # one pool does not feed the other  # fmt: skip
+
+
+def test_no_trial_runs_on_a_left_problem_so_the_share_settles_once_the_flight_ends(tmp_path):  # fmt: skip
+    lab = moving(tmp_path)
+    in_flight(lab)
+    propose(lab)
+    answer(lab)
+    call = SubmitTrial(template="poisson", seeds=[1], approach="A-001")
+    with pytest.raises(Refusal, match="moved away from P-001"):
+        lab.sub.submit_trial(lab.agent, call)  # refused while the first trial is still in flight, and the share is still whole  # fmt: skip
+    assert share(lab)["trials"] == 50 and len(lab.sub.runs) == 1
+    end_job(lab, "e1")
+    for _ in range(5):
+        lab.sub.step()
+    with pytest.raises(Refusal, match="moved away"):
+        lab.sub.submit_trial(lab.agent, call)
+    lab.flow.step()
+    assert share(lab)["trials"] == 1  # settled: nothing new kept the student busy
 
 
 def test_a_student_that_moved_away_is_refused_new_work_on_the_problem_it_left(tmp_path):
