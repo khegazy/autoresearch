@@ -3,14 +3,25 @@
 Runs against the fakes of ``tests/fakes`` with a clock the test advances, as ``tests/test_control.py`` does.
 """
 
+import datetime as dt
+import re
+from zoneinfo import ZoneInfo
+
 import pytest
 from autoresearch.control import AwayConfig, Control, UsageConfig, read_away
+from autoresearch.digest import write_digest
 from autoresearch.durable import JsonlLog
 from autoresearch.lab_view import LabView
-from autoresearch.records import Digest, Meeting, append_decision, write_record
+from autoresearch.records import (
+    Digest,
+    Meeting,
+    append_decision,
+    list_records,
+    write_record,
+)
 from autoresearch.trial import write_durable
 
-from helpers import make_control, make_phase1
+from helpers import make_agent, make_control, make_phase1
 from test_control import POSTDOC, states
 
 S1, S2, S3 = "student1-g1", "student2-g1", "student3-g1"
@@ -232,3 +243,76 @@ def test_the_console_switch_and_the_digests_of_the_period(tmp_path):
     assert (
         "Unknown" in rig.get("/agents").text and rig.get("/digest").status_code == 200
     )
+
+
+# ------------------------------------------------------------ the one summary of the away period (spec Sec. 10, item 4)
+
+LATE = {
+    "lab": {"instance": "test-lab", "site": "test", "phase": 3}
+}  # ``make_phase1``'s settings at phase 3
+
+
+def local(hours: float = 0) -> dt.datetime:
+    """The lab clock in the digest's zone, ``hours`` from now."""
+    return dt.datetime.now(ZoneInfo("America/Los_Angeles")) + dt.timedelta(hours=hours)
+
+
+def test_away_off_writes_one_summary_of_the_period_and_no_day_takes_it_for_its_predecessor(
+    three, tmp_path
+):
+    book = make_phase1(tmp_path / "book", lab_changes=LATE)
+    three.control.away_summary = lambda since: write_digest(
+        book.sub, lambda: [], local(), since
+    )  # as ``serve`` wires it
+    three.control.command("away", {"state": "on"})
+    answer = three.control.command(
+        "away", {"state": "off"}
+    )  # an away period of seconds: shorter than any digest interval
+    [summary] = list_records(book.notebook, Digest)
+    assert summary.away and re.fullmatch(r"D-\d{4}-\d\d-\d\d-away-\d{4}", summary.id)  # fmt: skip
+    assert summary.period.start == read_away(three.sessions.state).since and summary.period.end >= read_away(three.sessions.state).until  # fmt: skip
+    assert f"the summary of your away period is digest {summary.id}" in answer["reason"]
+    assert [e["data"] for e in three.events("away.off")] == [{"summary": summary.id}]
+    assert (
+        "This is the one summary of your away period"
+        in book.sub.find(Digest, summary.id)[1]
+    )
+    daily = book.sub.find(Digest, write_digest(book.sub, lambda: [], local(2)))[0]
+    assert (
+        not daily.away and daily.period.start < summary.period.start
+    )  # a day's digest runs from the last day's, not from the return
+    assert len(list_records(book.notebook, Digest)) == 2
+
+
+def test_a_summary_that_fails_does_not_keep_the_owner_away(three, caplog):
+    def broken(since):
+        raise OSError("disk full")
+
+    three.control.away_summary = broken
+    three.control.command("away", {"state": "on"})
+    answer = three.control.command("away", {"state": "off"})
+    assert (
+        answer["ok"]
+        and "summary" not in answer["reason"]
+        and not three.control.is_away()
+    )
+    assert [e.get("data") for e in three.events("away.off")] == [{}] and "could not be written" in caplog.text  # fmt: skip
+
+
+def test_the_summary_is_listed_first_and_marked_and_the_postdoc_comments_on_the_day_not_on_it(
+    tmp_path,
+):
+    from test_console import Rig
+
+    rig = Rig(tmp_path / "late", lab=make_phase1(tmp_path / "late", lab_changes=LATE))
+    rig.login()
+    daily = write_digest(rig.lab.sub, lambda: [], local())
+    summary = write_digest(rig.lab.sub, lambda: [], local(1), (local(-5)).astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))  # fmt: skip
+    write_digest(rig.lab.sub, lambda: [], local(25))  # a later day
+    page = rig.get("/digest").text
+    assert page.index("the summary of your away period") < page.index(f"<h2>D-{local(25):%Y-%m-%d}") < page.index(f"<h2>{daily}</h2>")  # fmt: skip
+    assert rig.act("/digest_read", digest=summary).status_code == 200 and rig.decisions("digest_read")[0].target == summary  # fmt: skip
+    postdoc = rig.lab.call(make_agent("postdoc", "postdoc"), "lab_state")
+    assert (
+        postdoc["latest_digest"] == f"D-{local(25):%Y-%m-%d}"
+    )  # never the summary, which holds no day

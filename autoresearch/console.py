@@ -115,6 +115,7 @@ from autoresearch.proxy import serve_unix
 from autoresearch.records import (
     EVALUATION_CHANGES,
     KINDS,
+    OPEN_IDEA,
     WIDTH,
     Alert,
     Approach,
@@ -210,7 +211,7 @@ FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments", "/stop_approach": "/",
     "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message", "/meeting": "/meetings",
-    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/waiting": "/", "/idea": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
+    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/waiting": "/", "/idea": "/", "/priority": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
 }  # fmt: skip
 NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/findings": "Findings", "/library": "Library", "/plan": "Plan", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
 # The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
@@ -227,7 +228,7 @@ STANDIN_DECISIONS = frozenset({
     "allowance_restore", "alert_cleared", "waiting",
 })  # fmt: skip
 STAGES = {
-    "open": ("open", "proposed"),
+    "open": OPEN_IDEA,
     "promoted": ("promoted", "chosen"),
     "parked": ("parked",),
     "dropped": ("dropped",),
@@ -459,7 +460,10 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def chart_svg(
-    lines: list[list[list[float]]], title_html: str, time_x: bool = False
+    lines: list[list[list[float]]],
+    title_html: str,
+    time_x: bool = False,
+    standalone: bool = False,
 ) -> str:
     """Return an inline SVG chart of ``lines`` (each a list of ``[x, y]``), one ``<polyline>`` per line, or ``""`` if no point is finite.
 
@@ -467,7 +471,8 @@ def chart_svg(
     ``s<index mod 8>`` (styled by :data:`CSS`), and ``title_html`` must already be escaped (:meth:`Console.t`); no
     agent string reaches an attribute. The y axis is base-10 logarithmic when every value is above 0, else linear;
     x is linear (a time in seconds since the epoch when ``time_x``). Each axis has 5 tick labels. A line keeps its
-    last 400 finite points (the ``series`` read already thins a curve to the extremes of 100 buckets).
+    last 400 finite points (the ``series`` read already thins a curve to the extremes of 100 buckets). With ``standalone`` the chart
+    is a file of its own (a meeting's figure, :meth:`~autoresearch.meetings.Meetings.draw_figures`): it names the SVG namespace and carries :data:`CSS`.
     """
     lines = [
         [p for p in line if math.isfinite(p[0]) and math.isfinite(p[1])][-400:]
@@ -483,7 +488,8 @@ def chart_svg(
     x1, y1 = (x1 if x1 > x0 else x0 + 1), (y1 if y1 > y0 else y0 + 1)
     sx = lambda x: SVG_PAD + (x - x0) / (x1 - x0) * (SVG_W - 2 * SVG_PAD)  # noqa: E731
     sy = lambda y: SVG_H - SVG_PAD - (to_y(y) - y0) / (y1 - y0) * (SVG_H - 2 * SVG_PAD)  # noqa: E731
-    out = [f'<svg class="chart" viewBox="0 0 {SVG_W} {SVG_H}" role="img"><title>{title_html}</title>', f'<text x="{SVG_PAD}" y="14">{title_html}{" (log scale)" if log else ""}</text>']  # fmt: skip
+    own = ' xmlns="http://www.w3.org/2000/svg"' if standalone else ""
+    out = [f'<svg class="chart"{own} viewBox="0 0 {SVG_W} {SVG_H}" role="img">{f"<style>{CSS}</style>" if standalone else ""}<title>{title_html}</title>', f'<text x="{SVG_PAD}" y="14">{title_html}{" (log scale)" if log else ""}</text>']  # fmt: skip
     out.append(f'<line class="axis" x1="{SVG_PAD}" y1="{SVG_H - SVG_PAD}" x2="{SVG_W - SVG_PAD}" y2="{SVG_H - SVG_PAD}"/><line class="axis" x1="{SVG_PAD}" y1="{SVG_PAD}" x2="{SVG_PAD}" y2="{SVG_H - SVG_PAD}"/>')  # fmt: skip
     for k in range(5):
         y, x = y0 + k * (y1 - y0) / 4, x0 + k * (x1 - x0) / 4
@@ -1050,23 +1056,24 @@ class Console:
         elif page == "/digest":
             q = query.get("q", "")
             out.append(f'<form method="get" action="/digest"><input name="q" maxlength="100" value="{t(q)}"><button>search</button></form>')  # fmt: skip
-            digests = list_records(sub.notebook, Digest)[
-                ::-1
-            ]  # every digest, newest first
+            digests = sorted(
+                list_records(sub.notebook, Digest)[::-1], key=lambda d: not d.away
+            )  # every digest, newest first, the summaries of away periods before them
             for d in digests:
                 commentary = sub.notebook / "digests" / f"{d.id}.commentary.md"
                 body = sub.find(Digest, d.id)[1] + (
                     "\n\n" + commentary.read_text() if commentary.exists() else ""
                 )
                 if self.matches(q, d.id, body):
-                    out.append(f"<h2>{t(d.id)}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
+                    out.append(f"<h2>{t(d.id)}{' (the summary of your away period)' if d.away else ''}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
             if not digests:
                 out.append("<p>No digest has been written yet.</p>")
             if sub.lab.lab.phase >= 3 and (away := self.away_period()[0]):
                 period = [
                     d.id
                     for d in digests
-                    if away.since <= d.created_at
+                    if not d.away
+                    and away.since <= d.created_at
                     and (away.until is None or d.created_at <= away.until)
                 ]
                 out.append(f"<h2>Digests of your away period ({t(away.since)} to {t(away.until or 'now')})</h2><p>{', '.join(t(i) for i in period) or 'none'}</p>")  # fmt: skip
@@ -1617,11 +1624,32 @@ class Console:
             *rec(IdeaNote),
             *rec(IdeaCard),
         ]  # the board: one column per stage, notes and cards alike (D-229)
+        order, phase = (
+            view.priorities(),
+            sub.lab.lab.phase,
+        )  # the professor's order (phase 3): each column lists the ideas in it first, the others after, in the board's own order
         columns = {
-            stage: [c for c in cards if c.status in statuses]
+            stage: sorted((c for c in cards if c.status in statuses), key=lambda c: order.index(c.id) if c.id in order else len(order))
             for stage, statuses in STAGES.items()
-        }
-        out.append("<h2>Idea board</h2><table><tr>" + "".join(f"<th>{stage} ({len(held)})</th>" for stage, held in columns.items()) + "</tr><tr>" + "".join("<td><ul>" + "".join(f'<li>{self.link(c.id)}: <span class="agent">{t(c.idea if isinstance(c, IdeaNote) else c.title)}</span> <span class="by">written by {t(c.originator)}, not checked by the lab</span></li>' for c in held) + "</ul></td>" for held in columns.values()) + "</tr></table>")  # fmt: skip
+        }  # fmt: skip
+        ids = [c.id for c in columns["open"]]
+
+        def moves(c: IdeaNote | IdeaCard) -> str:
+            """Return the "move up" and "move down" forms of an open idea (phase 3), each posting the new full order of the open column (``/priority``)."""
+            i = ids.index(c.id) if c.id in ids else None
+            if phase < 3 or i is None:
+                return ""
+            forms = []
+            for name, j in (("move up", i - 1), ("move down", i + 1)):
+                if 0 <= j < len(ids):
+                    new = ids.copy()
+                    new[i], new[j] = new[j], new[i]
+                    forms.append(
+                        form("/priority", {"order": ",".join(new)}, "", (name,))
+                    )
+            return "".join(forms)
+
+        out.append("<h2>Idea board</h2><table><tr>" + "".join(f"<th>{stage} ({len(held)})</th>" for stage, held in columns.items()) + "</tr><tr>" + "".join("<td><ul>" + "".join(f'<li>{self.link(c.id)}: <span class="agent">{t(c.idea if isinstance(c, IdeaNote) else c.title)}</span> <span class="by">written by {t(c.originator)}, not checked by the lab</span>{moves(c)}</li>' for c in held) + "</ul></td>" for held in columns.values()) + "</tr></table>")  # fmt: skip
         out.append(
             f"<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}"
         )
@@ -2342,6 +2370,17 @@ class Console:
             ]
             made = self.flow.set_waiting(SimpleNamespace(lab_id=who), SetWaiting(problem=need("problem"), waits_on=[{"problem": p.strip(), "issue": i.strip()} for p, _, i in rows]))  # fmt: skip
             return f"{made['problem']} waits on {', '.join(made['waits_on']) or 'no problem'}"
+        if (
+            path == "/priority"
+        ):  # phase 3: one decision, whose newest is the order (``LabView.priorities``); advice for the postdoc, never a gate
+            if sub.lab.lab.phase < 3:
+                raise Refused(404, "no such page")
+            order, ideas = need("order").split(","), {r.id for cls in (IdeaNote, IdeaCard) for r in list_records(sub.notebook, cls)}  # fmt: skip
+            if unknown := [i for i in order if i not in ideas]:
+                raise Refused(400, f"{unknown[0]} is not an idea")
+            append_decision(sub.decisions, kind="priority", by=who, target="ideas", value={"order": order})  # fmt: skip
+            emit(sub.events, "priorities.changed", "ideas", "the professor put the open ideas in a new order: see professor_priorities in lab_state", data={"agent": "postdoc"})  # fmt: skip
+            return "the order of the ideas is saved"
         if (
             path == "/idea"
         ):  # the one writer is FlowTools.post_idea_note, which checks the caps and the ids

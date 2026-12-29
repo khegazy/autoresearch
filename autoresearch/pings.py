@@ -155,6 +155,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "problem.waiting": ("journal", False, "research"),  # a problem's ``waits_on`` was set, changed or cleared (``FlowTools.set_waiting``, or the lab's own clearing when a listed problem closes, R5-23): news for the students on it, and for the postdoc when it did not make the change (``data.agent``; ``lab_view.ADDRESSED``)
     "waiting.review": ("journal", False, "research"),  # a problem a problem waits on posted a key finding or put code on the pending branch, or a student of the waiting one answered ``use`` or ``test`` to its finding (``Submission.ask_waiting_review``): news for the postdoc, who decides whether the entry still blocks (``data.agent``; ``lab_view.ADDRESSED``)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
+    "priorities.changed": ("journal", False, "research"),  # the professor (or the stand-in) put the open ideas in a new order on the console's Home page: news for the postdoc (``data.agent``; ``lab_view.ADDRESSED``), which reads it as ``professor_priorities`` in ``lab_state`` (phase 3)
     "away.on": ("journal", False, "research"),  # the owner turned away mode on (``Control.set_away``, Phase 3): journal only; urgent pings go on as routed
     "away.off": ("journal", False, "research"),  # the owner turned away mode off; the students resume (``Control.away_cycle``)
 }  # fmt: skip

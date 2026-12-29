@@ -183,6 +183,19 @@ class Refund(Budget):
     candidate: Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")]
 
 
+class PriorityOrder(Strict):
+    """The ``value`` of a ``priority`` decision (target ``ideas``): the professor's order of the open ideas, most important first; the newest decision is the order (``LabView.priorities``)."""
+
+    order: list[Annotated[str, StringConstraints(pattern=r"^[IN]-[0-9]{4,}$")]] = Field(max_length=200)  # fmt: skip
+
+    @field_validator("order")
+    @classmethod
+    def _distinct(cls, order: list[str]) -> list[str]:
+        if len(set(order)) != len(order):
+            raise ValueError("an idea is listed once")
+        return order
+
+
 class BudgetAllocation(Budget):
     """The ``value`` of a ``budget_allocation`` decision (target: the student): its share of one problem's pool; ``approval`` as in :class:`PoolExtension`.
 
@@ -265,6 +278,12 @@ class IdeaCard(Record):
     problem: ident("P") | None = own("P", None)
     lab_api_idea_id: str | None = own("L", None)
     professor_words: str | None = QUOTE
+
+
+OPEN_IDEA = (
+    "open",
+    "proposed",
+)  # the ``idea_note.status`` and ``idea_card.status`` of an open idea: the idea board's first column, and what the professor's priorities order (``LabView.priorities``)
 
 
 class Comment(Strict):
@@ -781,13 +800,21 @@ class Request(Record):
 
 
 class Digest(Record):
-    """Daily digest (Plan L1093-1095). Id and path carry the date."""
+    """Daily digest (Plan L1093-1095). Id and path carry the date.
+
+    The summary of an away period (``Control.set_away``; spec Sec. 10, item 4) is a digest too, with the id ``D-<date>-away-<HHMM>`` of its return, local time.
+    """
 
     KIND, PREFIX, PATH = "digest", "D", "digests/{id}.md"
-    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-away-[0-9]{4})?"
     period: Period = own("L")
     facts: dict[str, Any] = own("L")
     memo: ident("MEMO") | None = own("L", None)
+
+    @property
+    def away(self) -> bool:
+        """Whether this is the summary of an away period, not a day's digest."""
+        return "-away-" in self.id
 
 
 class Handoff(Record):
@@ -1388,10 +1415,12 @@ _VALUE_MODELS = {
     "budget_allocation": BudgetAllocation,
     "pool_extension": PoolExtension,
     "waiting": Waiting,
+    "priority": PriorityOrder,
 }
 HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
     "digest_read": HUMAN,
+    "priority": HUMAN,
     "originator_disowned": HUMAN,
     "alert_cleared": HUMAN | {"postdoc"},
     "acceptance": {"lab_manager"},
@@ -1431,7 +1460,7 @@ class Decision(Strict):
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
         "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
-        "refinement_skip", "approach_stop", "problem_move", "waiting",
+        "refinement_skip", "approach_stop", "problem_move", "waiting", "priority",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
