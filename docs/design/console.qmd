@@ -232,6 +232,11 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
   reads each agent's `~/.lab/usage.json`, which the agent's status line writes from `rate_limits`, and the row shows the share of the 5-hour and the 7-day limit used and the time of the reading.
   These are account-level figures (all agents share one account, so rows differ only by when they were written), not tokens per session; the lab keeps no per-session token count. The numbers are agent-written and
   labelled so (R-SHOW); a missing or invalid file shows "none". The page is read in `Console.wanted` and `Console.read`, outside the lab's lock. The stand-in's page has no usage column (`docs/roles/standin.qmd`).
+- **Student count and priorities (not built).** The Agents page shows the number of student slots (from the session records) and says how to change it:
+  `students.count` is in `lab.yaml` (spec Sec. 2.3, C-59) and `reload` refuses it (`lab_manager.reload_config` lets only `agents`, `lab_manager`, `usage` and the test settings change), so a change needs a restart of `serve`.
+  A console form would need a new path that creates a session, registers it with the_lab.api, grows the proxy and starts it while the lab runs, and a rule for what lowering the count means beyond the away-mode pause
+  (which lasts while the owner is away); that is a design decision, not a reuse of `Control.away_blocks`. "Reorder priorities" on the dashboard is not built: no record has a priority or an order field, and the spec
+  does not say what is ranked (an order of directions, problems or ideas) or what reads it (consistency pass C-67, item 9); the message to the postdoc is the working path.
 - **Comments in `lab.yaml`** stay when the settings form changes it: it reads and writes the file round trip
   (`ruamel.yaml`), so only the changed values differ, apart from extra spaces that aligned values after a key
   (D-081; until then `yaml.safe_dump` lost every comment, which the first live run showed). A key the form adds to

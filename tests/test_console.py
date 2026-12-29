@@ -676,6 +676,26 @@ def test_the_owners_agents_page_shows_each_agents_last_usage_reading_and_the_sta
     )
 
 
+def test_the_agents_page_shows_the_student_count_and_how_to_change_it_but_has_no_form_for_it(
+    tmp_path,
+):
+    for who in ("professor", "stand_in"):
+        rig = Rig(tmp_path / who, who)
+        assert rig.login().status_code == 303
+        records = rig.control.sessions.load()[0]
+        records |= {
+            n: SimpleNamespace(state="running", stop_reason=None)
+            for n in ("student1-g2", "student2-g1")
+        }  # a successor keeps its slot
+        page = rig.get("/agents").text
+        assert "2 student slots" in page and "students.count" in page and "autoresearch start" in page and "reload</code> refuses it" in page  # fmt: skip
+        assert (
+            'action="/students_count"' not in page
+            and rig.act("/students_count", count="3").status_code == 404
+        )
+        assert rig.control.commands == []  # nothing reached the lab manager
+
+
 def test_the_agents_page_says_so_when_the_usage_files_cannot_be_read(rig, monkeypatch):
     def stuck(homes):
         raise TimeoutError("an earlier reader of the usage files is still stuck")

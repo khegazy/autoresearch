@@ -1031,6 +1031,10 @@ class Console:
                 )
                 out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(r.state)} {t(r.stop_reason or '')}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
             out.append("</table>")
+            slots = len(
+                {a.split("-")[0] for a in records if role_of(a) == "student"}
+            )  # ``student<n>-g<k>``: a replaced student's successor keeps its slot
+            out.append(f"<h2>Number of students</h2><p>The lab has {slots} student slots (<code>students.count</code> in <code>lab.yaml</code>, 1 to 8). The console does not change it, and <code>reload</code> refuses it: edit <code>lab.yaml</code>, commit it in the private repository, stop <code>serve</code> and run <code>autoresearch start &lt;private repo&gt;</code>. A start creates the sessions of added slots; a slot taken out of the file is not removed, so pause or stop its student above.</p>")  # fmt: skip
             if sub.lab.lab.phase >= 3:
                 away, unreadable = self.away_period()
                 here = unreadable or (away is not None and away.until is None)
