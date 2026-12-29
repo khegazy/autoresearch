@@ -1090,6 +1090,18 @@ def test_an_open_request_on_a_handed_approach_goes_stale_at_once_and_is_filed_ag
     assert big.sub.state(trial["id"]) == "approved"
 
 
+def test_a_decision_on_a_handed_request_is_addressed_to_the_successor_even_before_the_next_step(
+    big,
+):
+    """D-259, low finding: the console's ``approval.decided`` went to the replaced student that filed the request."""
+    old, new = "student1-g1", make_agent("student1-g2")
+    large(big)
+    [(request, _)] = approvals(big)
+    assert big.sub.addressee(request) == old
+    big.flow.close_replaced(old, new.lab_id)
+    assert big.sub.addressee(request) == new.lab_id  # no step has refiled it yet
+
+
 def test_a_request_on_an_approach_that_was_not_handed_is_left_alone_by_a_replace(big):
     [trial] = large(big)
     big.flow.close_replaced(

@@ -2301,6 +2301,15 @@ class Submission:
         ]
         return [(request, decided.get(request.id)) for request in found]
 
+    def addressee(self, request: ApprovalRequest) -> str:
+        """Return the student that a decision on ``request`` is addressed to: for a large-compute request the student its approach has now (the request follows its approach, D-259), else who filed it."""
+        if (
+            request.subject.type == "large_compute"
+            and request.subject.target.startswith("A-")
+        ):
+            return self.find(Approach, request.subject.target)[0].student
+        return request.requested_by
+
     def hidden_requests(self) -> set[str]:
         """Return the ids of the approval requests whose subject is hidden (:attr:`Subject.hidden`): the one list that every view of approvals, events and decisions to the postdoc, a student or the stand-in leaves out. The owner's console and the request's own investigator are shown them."""
         return {r.id for r, _ in self.approvals() if r.subject.hidden}
