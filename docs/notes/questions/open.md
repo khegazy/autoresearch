@@ -85,3 +85,19 @@ never collide.
 - **Recommendation:** (b); it is one entry in the list of protected fields. Not done unasked, because it changes a rule you set (R-APPROVE).
 - **Lead's ruling while unanswered (29 Dec):** (a), unchanged behaviour.
 - **Your answer:**
+
+## Q-PG-6. When every trial of a queued job is cancelled, should the lab cancel the job itself?
+
+- **Asked by:** the lead, from the follow-ups of live testing (D-270, item 3; D-256), 29 Dec 2026.
+- **Why it is asked.** If a student cancels every trial of a job that Slurm has accepted but not started, the job's whole
+  reservation stays counted until the job has run, which can be hours in the queue (D-256). The lab does not use the Slurm job id
+  for this today, although the job interface already returns it.
+- **Options.** The costs below are the builder's reading of the job interface, not measured.
+  - (a) The lab cancels the queued job through the job interface, so the reservation is released at once. Cost: if the job starts
+    between the lab's check and the cancel, the cancel drops that job's accounting, so a hard budget could under-count by seconds
+    of node time; a failed cancel can only be reported.
+  - (b) The lab prices such a job at what an empty job can cost, still not final. Cost: a chosen constant inside a hard budget.
+  - (c) Leave it as D-256 has it: the reservation stays counted until the job has run.
+- **Recommendation:** (a), after graduation, with the under-count bounded by a test against the real scheduler.
+- **Lead's ruling while unanswered (29 Dec):** (c). It over-counts for a time and never under-counts.
+- **Your answer:**
