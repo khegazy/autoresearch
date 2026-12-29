@@ -390,9 +390,13 @@ def test_in_flight_counts_a_students_trial_and_a_candidate_under_evaluation_and_
     assert (
         lab.view.in_flight() is True
     )  # the lab's own baseline measurement is work the agents see, with no student on it (D-258)
-    for step in ("approved", "queued", "running", "finished", "scored"):
+    for step in ("approved", "queued", "running"):
         lab.sub.move([measured], step)
-    assert lab.view.in_flight() is False
+    assert lab.view.in_flight() is True
+    lab.sub.move([measured], "finished")
+    assert (
+        lab.view.in_flight() is False
+    )  # its job has ended: the lab's own run waiting for the scorer, which a hidden run may hold, moves no ping
     [trial] = submit(lab)
     assert lab.view.in_flight() is True
     lab.sub.cancel_trial(lab.agent, CancelTrial(trial=trial))

@@ -231,8 +231,8 @@ Every `watchdog_minutes` the loop inside `serve` does four checks. The loop (usa
   stop, and a nudge is not a stop for it (`stop_reason` `nudge`), so an agent that is nudged again and again is still reported.
 - **Idle** (`Control.idle`, every cycle; the owner's rule, Q-FLOW-3, D-101). A student's activity is its newest turn in its
   transcript (`Sessions.last_turn`, the same reading as the nudge's), its last start or its last nudge (D-115). A running student with none for `student_idle_hours` (2)
-  raises `agent.idle`, which wakes the postdoc to check on it. With nothing in flight (a student's trial queued or running, or a
-  candidate under evaluation; hidden runs are not counted) and no running student's turn for `lab_idle_minutes` (30), the lab
+  raises `agent.idle`, which wakes the postdoc to check on it. With nothing in flight (a student's or a checker's trial queued, running or waiting for
+  the scorer, a baseline or noise run of the lab's own whose job has not ended, or a candidate under evaluation; hidden runs are not counted, D-258) and no running student's turn for `lab_idle_minutes` (30), the lab
   raises `lab.idle`. Both are urgent and go to the professor and, in a stand-in lab, to the owner as well. A student waiting on a long trial stays active: its role checks the trial every 20 minutes.
   **Repeats (D-160).** A ping that goes out once can be missed: on 24 Dec 2026 a rehearsal lab sat idle for 9 hours after one. While a spell lasts, each ping is sent again every
   `idle_repeat_minutes` (60), and a repeat names the total idle time and what happens next (the lab's pause time, or that it does not pause). Activity ends the

@@ -4823,7 +4823,19 @@ quiet moment instead.
   stand-in, so it may tell nothing of the hidden evaluation), but the lab's own baseline and noise runs are visible `T-` trials with no
   student either.
 - **Decision.** `in_flight` counts the runs of `scoring.VISIBLE_KINDS`, the kinds whose records the agents are shown. A student's and a
-  checker's trials count as before; `baseline`, `noise` and `boundary_test` runs now count too. Hidden kinds still do not.
+  checker's trials count as before (queued, running or waiting for the scorer). The lab's own `baseline`, `noise` and `boundary_test` runs
+  now count too, but only until their job ends. Hidden kinds still do not.
 - **Why it matters beyond the ping.** The same answer resets the clock of the stall rule (`Control._stall_check`), which pauses a
   stand-in lab after `stall_pause_hours`. A long baseline measurement with no student turn could have counted toward that pause.
-- **Test.** `tests/test_lab_view.py`: a baseline run in flight keeps the lab busy and a hidden one does not.
+- **Test.** `tests/test_lab_view.py`: a baseline run keeps the lab busy until its job ends and a hidden one does not.
+- **Adversarial review (Opus).** No high finding. The reviewer listed every run kind: no hidden kind carries a student, so no run is
+  counted less than before, and the only reader of `in_flight` is `Control.idle`.
+  - **Timing of hidden work, fixed.** As first built, a run of the lab's own also counted while it waited for the scorer. At a problem's
+    opening the noise runs and the hidden planted runs are made together and there is one scorer, so the time of `lab.idle` in a quiet
+    lab would have moved with the length of a planted run's scoring. An agent can already read a noise run's state with `get_trial`, so
+    no new fact was exposed, but the ping would have sent it unasked. The lab's own runs now count only until their job ends, the rule
+    `problem.ready` uses for the same reason.
+  - **Low, fixed.** A docstring of `Control` and a sentence of `docs/design/control.qmd` still gave the old rule.
+  - **Low, not done.** A run of the lab's own that waits on a hold (an alert, a queue hold) keeps the lab from being called idle, and
+    nobody can cancel it; a student's trial under the same hold did the same. The test covers a baseline run and not a noise or
+    boundary-test run.
