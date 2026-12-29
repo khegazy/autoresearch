@@ -619,7 +619,7 @@ class Control:
         Called with the old and the new student id when a student is replaced: closes the requests the old one left open and tells the
         postdoc (:meth:`~autoresearch.flow_tools.FlowTools.close_replaced`, under the lab's lock). Returns the notice, or ``""``.
     in_flight : Callable[[], bool]
-        Whether a student's trial or a candidate is in flight (:meth:`~autoresearch.lab_view.LabView.in_flight`), :meth:`idle`.
+        Whether a trial the agents can see or a candidate is in flight (:meth:`~autoresearch.lab_view.LabView.in_flight`), :meth:`idle`.
     held : Callable[[str], str]
         The id of a request in which the postdoc holds a student, or ``""`` (:meth:`~autoresearch.lab_view.LabView.held`), :meth:`idle`.
     over_limit : Callable[[str], str | None]
@@ -1712,8 +1712,8 @@ class Control:
            time, so the professor is asked to settle it (the owner's rule, 20 Dec 2026; D-109). A student that rests (its
            Stop hook let it stop) while its candidate is under hidden evaluation (``evaluating``) is not reported: the verdict's
            release wakes it (D-113).
-        2. **The lab**, with nothing in flight (``in_flight``: a student's trial queued, running or waiting for the scorer, or a candidate under
-           evaluation, as the agents see them; hidden runs carry no student, so the ping tells nothing of them) and no
+        2. **The lab**, with nothing in flight (``in_flight``: a trial the agents can see queued, running or waiting for the scorer, the lab's own
+           baseline and noise runs included until their job ends, or a candidate under evaluation, as the agents see them; hidden kinds do not count, so the ping tells nothing of them) and no
            running student active (a turn, a start or a nudge, as above) for ``lab_idle_minutes``, raises ``lab.idle`` (urgent).
 
         Both go to the professor, and in a stand-in lab to the owner as well (``pings.ALSO_TO_OWNER``). Nothing is checked
