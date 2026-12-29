@@ -1203,6 +1203,10 @@ class Submission:
                         data["cause"],
                     )
                 )
+            elif (
+                kind == "waiting.review" and "why" in data
+            ):  # told once (:meth:`ask_waiting_review`)
+                self.warned.add(("waiting", subject, f"{data['on']} {data['why']}"))
             elif kind == "checkpoint.posted":
                 self.posted[subject] = entry["seq"]
             elif kind == "trial.submit_intent":
@@ -1492,11 +1496,14 @@ class Submission:
     ) -> None:
         """Ask the postdoc to review the entry of each problem (of ``only``, if given) that waits on ``source``: ``source`` ``why`` (R5-23; the event ``waiting.review``, journal only).
 
-        Told once for each problem, ``source`` and ``why``, from the journal (so also after a restart, or when the occasion comes back, for example a pull request that
-        left the pending branch and returned): ``why`` names the finding, answer or pull request, and is kept in ``data.why``.
+        Told once for each problem, ``source`` and ``why`` (``why`` names the finding, answer or pull request, and is kept in ``data.why``). What was told is
+        in :attr:`warned`, rebuilt from the journal at the start (:meth:`load`), so a restart repeats nothing and a pass reads no journal; the occasion that comes
+        back (a pull request that left the pending branch and returned) is not told again.
         """
         for p in list_records(self.notebook, Problem):
-            if (only is None or p.id in only) and any(w.problem == source for w in p.waits_on) and not any(e["event"] == "waiting.review" and e["subject"] == p.id and e["data"].get("on") == source and e["data"].get("why") == why for e in read_jsonl(self.events.path)):  # fmt: skip
+            key = ("waiting", p.id, f"{source} {why}")
+            if (only is None or p.id in only) and any(w.problem == source for w in p.waits_on) and key not in self.warned:  # fmt: skip
+                self.warned.add(key)
                 emit(self.events, "waiting.review", p.id, f"{p.id} waits on {source}, which {why}: review the entry, and clear it with set_waiting if it no longer blocks", data={"agent": "postdoc", "on": source, "why": why})  # fmt: skip
 
     def allocations(self, problem: str) -> dict[str, dict[str, Any]]:

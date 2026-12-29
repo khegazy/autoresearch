@@ -3692,7 +3692,8 @@ class FlowTools:
         The ``waiting`` decision is written first (its time starts or ends the stop of the problem's day clock, gate 7:
         :meth:`~autoresearch.submission.Submission.problem_age`), then the problem record's ``waits_on``, then ``problem.waiting`` tells the students on the problem,
         and the postdoc too when it did not make the change. The decision log is what the clock reads, so a crash between the two writes leaves the clock right and
-        :meth:`step` brings the record to the decision. A call repeated after a crash writes what is missing and no second decision; one that changes nothing
+        :meth:`step` brings the record to the decision and tells what the dead call had not told. A crash after the record and before the news loses only the news (the
+        record and the clock are right, and nothing marks the news as missing). A call repeated after a crash writes what is missing and no second decision; one that changes nothing
         writes and tells nothing. A completion summary of a problem waited on (a closing report the professor approved) closes that problem, so it needs no prompt of its own:
         :meth:`step` removes the entry and tells the postdoc and the students.
 
@@ -3740,9 +3741,13 @@ class FlowTools:
         if fresh:
             append_decision(sub.decisions, kind="waiting", by=me, target=problem.id, value={"waits_on": value}, reason="a problem it waited on closed" if me == "lab_manager" else None, at=utc_now(sub.clock().timestamp()))  # fmt: skip
         self.rewrite(self.make(Problem, **{**problem.model_dump(), "waits_on": a.waits_on}))  # fmt: skip
-        told = sorted({*self.view.students_on(problem.id), "postdoc"} - {me})
-        emit(sub.events, "problem.waiting", problem.id, f"{problem.id} " + (f"waits on {', '.join(listed)}: its day clock stops, work on other open work of the problem meanwhile" if listed else "waits on no problem: its day clock runs again"), data={"agent": told})  # fmt: skip
+        self.tell_waiting(problem.id, listed, me)
         return {"problem": problem.id, "waits_on": listed}
+
+    def tell_waiting(self, problem: str, listed: list[str], me: str) -> None:
+        """Emit ``problem.waiting`` for ``problem`` (now waiting on ``listed``): news for its students, and for the postdoc when ``me``, who made the change, is not the postdoc."""
+        told = sorted({*self.view.students_on(problem), "postdoc"} - {me})
+        emit(self.sub.events, "problem.waiting", problem, f"{problem} " + (f"waits on {', '.join(listed)}: its day clock stops, work on other open work of the problem meanwhile" if listed else "waits on no problem: its day clock runs again"), data={"agent": told})  # fmt: skip
 
     def amend_item(self, agent: Agent, a: AmendItem) -> dict[str, Any]:
         """Edit a problem, a direction or an idea card: the one edit path of the three kinds (D-223).
@@ -4152,6 +4157,9 @@ class FlowTools:
                 ):  # a crash between the decision and the record: the decision is what the clock reads (R5-23)
                     p = self.make(Problem, **{**p.model_dump(), "waits_on": now.get(p.id, [])})  # fmt: skip
                     self.rewrite(p)
+                    self.tell_waiting(
+                        p.id, [w.problem for w in p.waits_on], "lab_manager"
+                    )  # the news of the call that died before it was told
                 if any(
                     w.problem in closed for w in p.waits_on
                 ):  # a problem that closed no longer blocks
