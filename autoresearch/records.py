@@ -877,8 +877,9 @@ class Move(Record):
 
     ``status`` follows the student's answer (``FlowTools.answer_move``). An accept sets the rest: ``left``, the problems the student leaves;
     ``keeps_session``, whether one of them waited on ``to_problem`` at that moment (the owner's one exception to a fresh agent at every
-    approach end, Q-PLAN-10 (c)); and ``handoff_due``, true until the student has written the handoff note for a problem it left
-    (``FlowTools.write_handoff``), false at once if it has no approach there to write one for.
+    approach end, Q-PLAN-10 (c)); and ``notes_due``, its approaches on the problems left for which a handoff note is still owed, one note
+    for each problem (``FlowTools.write_handoff`` moves them to ``noted``, the approaches a note was written for after this move; an approach
+    noted once is never owed again, so a student that moves back and away writes no second note for old work).
     """
 
     KIND, PREFIX, PATH = "move", "MV", "moves/{id}.md"
@@ -888,7 +889,8 @@ class Move(Record):
     status: Literal["open", "accepted", "declined"] = own("L", "open")
     left: list[ident("P")] = own("L", [])
     keeps_session: bool = own("L", False)
-    handoff_due: bool = own("L", False)
+    notes_due: list[ident("A")] = own("L", [])
+    noted: list[ident("A")] = own("L", [])
 
 
 KINDS: dict[str, type[Record]] = {c.KIND: c for c in Record.__subclasses__()}

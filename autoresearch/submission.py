@@ -1599,16 +1599,26 @@ class Submission:
     def owed_notes(self, student: str) -> list[Move]:
         """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, oldest first: the one rule of "a moved student owes its note".
 
-        While one is owed the Stop gate blocks the student, a new intent is refused, and ``write_handoff`` for an approach on a problem of ``left`` settles it.
+        While one is owed the Stop gate blocks the student, its next step is refused (:meth:`refuse_if_leaving`), the postdoc can propose no
+        further move, and ``write_handoff`` for an approach of ``notes_due`` settles the note of that approach's problem.
         """
-        return [m for m in list_records(self.notebook, Move) if m.student == student and m.status == "accepted" and m.handoff_due]  # fmt: skip
+        return [m for m in list_records(self.notebook, Move) if m.student == student and m.status == "accepted" and m.notes_due]  # fmt: skip
+
+    def noted(self, student: str) -> set[str]:
+        """Return the approaches of ``student`` whose handoff note was written after a move (``move.noted``): never owed again, and no reason to rest."""
+        return {
+            a
+            for m in list_records(self.notebook, Move)
+            if m.student == student
+            for a in m.noted
+        }
 
     def leaving(self, student: str) -> bool:
         """Say whether ``student`` is leaving: it wrote a handoff note that brings a fresh agent (the marker of ``write_handoff``, D-084) or its record is ``replaced`` (D-219)."""
         return (self.state_dir / "agents" / student / "handoff").exists() or self.agent_state(student) == "replaced"  # fmt: skip
 
     def refuse_if_leaving(self, agent: Agent) -> None:
-        """Refuse (``invalid``) a new intent, approach note, amendment or trial from a student that is leaving; its successor takes the next step.
+        """Refuse (``invalid``) a new intent, approach note, amendment or trial from a student that is leaving (its successor takes the next step), or that owes a handoff note after a move (:meth:`owed_notes`).
 
         A student is leaving once it wrote its handoff note (the marker of ``write_handoff``, D-084) or once its record is
         ``replaced``, which the replace sets before the student's wind-down turn (D-219): an intent posted then is hidden
@@ -1618,6 +1628,10 @@ class Submission:
         """
         if self.leaving(agent.lab_id):
             raise Refusal("invalid", "you are being replaced: a fresh student takes the next step (a new intent, approach note, amendment or trial). If your approach has ended and you have not written your handoff note, write it; if the lab asked you to wind down, call wound_down; then stop")  # fmt: skip
+        if (
+            owed := self.owed_notes(agent.lab_id)
+        ):  # a moved student writes the note for the problem it left before anything else (R5-30)
+            raise Refusal("invalid", f"write the handoff note for {', '.join(owed[0].notes_due)} first, with write_handoff: you moved away from {', '.join(owed[0].left)}, and the students there need what you learned")  # fmt: skip
 
     def check_call(
         self, agent: Agent, arguments: SubmitTrial

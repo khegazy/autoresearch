@@ -494,10 +494,13 @@ class LabView:
         if (
             not sub.leaving(me) and (owed := sub.owed_notes(me))
         ):  # a moved student writes the note for the problem it left before it rests (R5-30)
-            return self.gate(me, False, f"Write the handoff note for {', '.join(owed[0].left)}, the problem you moved away from: call write_handoff.")  # fmt: skip
-        left = (
-            set() if sub.leaving(me) else sub.left_problems(me)
-        )  # an approach that ended on a problem the student left is no reason to rest: it works on, on the new one
+            return self.gate(me, False, f"Write the handoff note for {', '.join(owed[0].notes_due)} ({', '.join(owed[0].left)}, the problem you moved away from): call write_handoff.")  # fmt: skip
+        # An approach that ended on a problem the student left, or whose note it wrote after a move, is no reason to rest: it works on.
+        left, noted = (
+            (set(), set())
+            if sub.leaving(me)
+            else (sub.left_problems(me), sub.noted(me))
+        )
         reports = [r for r in list_records(sub.notebook, Report) if r.originator == me]
         decisions = read_decisions(sub.decisions.path)
 
@@ -506,7 +509,11 @@ class LabView:
             return (
                 mark is None
                 or mark.value == "accepted_by_postdoc"
-                or (approach_ended(report, mark) and report.problem not in left)
+                or (
+                    approach_ended(report, mark)
+                    and report.problem not in left
+                    and report.approach not in noted
+                )
             )
 
         holds = (
@@ -848,7 +855,7 @@ class LabView:
         ):  # before the rules of live work: a request or trial of the student is not this approach's task
             task = "nothing; the approach was abandoned"
         elif ended:
-            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if approach.problem not in sub.left_problems(me) or any(approach.problem in m.left for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
+            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if approach.problem not in sub.left_problems(me) or any(approach.id in m.notes_due for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
         elif approach.status == "proposed":
             task = f"waiting for the postdoc to agree to {approach.id}" + (
                 f" (request {note.id})" if note else ""

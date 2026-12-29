@@ -1196,8 +1196,6 @@ class FlowTools:
         problem, _ = sub.find(Problem, a.problem)
         if problem.id not in self.view.working_on(me):
             raise Refusal("invalid", f"{problem.id} is not a problem you work on")
-        if owed := sub.owed_notes(me):
-            raise Refusal("invalid", f"write the handoff note for {', '.join(owed[0].left)} first, with write_handoff: you moved away from it, and the students there need what you learned")  # fmt: skip
         for link in a.links:
             if not re.fullmatch(r"(?:N|I)-[0-9]{4,}", link):
                 raise Refusal("invalid", f"links takes only idea note (N-) and idea card (I-) ids, not {link[:40]!r}; the problem goes in problem")  # fmt: skip
@@ -1803,12 +1801,15 @@ class FlowTools:
         }
         if waiting := [m.id for m in list_records(sub.notebook, Move) if m.student == agent.lab_id and m.status == "open"]:  # fmt: skip
             raise Refusal("invalid", f"answer the postdoc's proposal {waiting[0]} first, with answer_move: if you accept a move to a problem that {approach.problem} waits on, you keep this session after the note")  # fmt: skip
-        gone = approach.problem in sub.left_problems(agent.lab_id)
-        moved = next((m for m in sub.owed_notes(agent.lab_id) if approach.problem in m.left), None)  # fmt: skip
+        moved = next((m for m in sub.owed_notes(agent.lab_id) if approach.id in m.notes_due), None)  # fmt: skip
         if (
-            gone and moved is None
-        ):  # one note for a problem left: a later one would overwrite what its students have written since
-            raise Refusal("invalid", f"you moved away from {approach.problem} and its handoff note is written; write the note for the approach you end now")  # fmt: skip
+            moved is None
+            and (
+                approach.problem in sub.left_problems(agent.lab_id)
+                or approach.id in sub.noted(agent.lab_id)
+            )
+        ):  # one note after a move: a later one would overwrite what the problem's students have written since
+            raise Refusal("invalid", f"the handoff note for {approach.id} is written (you moved away from {approach.problem} after it); write the note for the approach you end now")  # fmt: skip
         limit = sub.lab.communication.handoff_max_chars
         if (
             size := sum(len(item) for items in fields.values() for item in items)
@@ -1816,10 +1817,14 @@ class FlowTools:
             raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
-        # The one exception to a fresh agent at every approach end (owner, Q-PLAN-10 (c); R5-30): no marker, so no replacement.
-        if gone and moved.keeps_session:
-            self.rewrite(moved.model_copy(update={"handoff_due": False}))
-            return {"handoff": record.id, "path": record_path(record), "session": f"you keep this session: {approach.problem} waited on {moved.to_problem} when you moved there"}  # fmt: skip
+        # One note settles the owed approaches on its problem. No marker while another problem's note is owed, and none at all for the one
+        # exception to a fresh agent at every approach end (owner, Q-PLAN-10 (c); R5-30): no marker, so no replacement.
+        if moved is not None:
+            done = [x for x in moved.notes_due if sub.find(Approach, x)[0].problem == approach.problem]  # fmt: skip
+            settled = moved.model_copy(update={"notes_due": [x for x in moved.notes_due if x not in done], "noted": [*moved.noted, *done]})  # fmt: skip
+            if settled.notes_due or moved.keeps_session:
+                self.rewrite(settled)
+                return {"handoff": record.id, "path": record_path(record), **({"next": f"write the handoff note for {', '.join(settled.notes_due)} too"} if settled.notes_due else {"session": f"you keep this session: {approach.problem} waited on {moved.to_problem} when you moved there"})}  # fmt: skip
         # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
         marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1827,7 +1832,7 @@ class FlowTools:
         if (
             moved is not None
         ):  # after the marker: a crash in between leaves a student that is replaced, never one that keeps its session unasked
-            self.rewrite(moved.model_copy(update={"handoff_due": False}))
+            self.rewrite(settled)
         return {"handoff": record.id, "path": record_path(record)}
 
     def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
@@ -3438,6 +3443,8 @@ class FlowTools:
             raise Refusal("invalid", f"{a.student} is not a student that is working in this lab")  # fmt: skip
         if sub.leaving(a.student):
             raise Refusal("invalid", f"{a.student} wrote its handoff note and is being replaced: give its successor a share of {problem.id} with allocate_budget instead")  # fmt: skip
+        if owed := sub.owed_notes(a.student):
+            raise Refusal("invalid", f"{a.student} is writing the handoff note it owes after {owed[0].id}: propose the next move after it")  # fmt: skip
         if (busy := self.approach_in_progress(a.student)) is not None and not any(r.approach == busy for r in reports_awaiting_professor(list_records(sub.notebook, Report), read_decisions(sub.decisions.path))):  # fmt: skip
             raise Refusal("invalid", f"{a.student} has {busy} in progress: a move is possible between approaches only. Propose it once a report of {busy} waits for the professor's mark, or after the approach has ended")  # fmt: skip
         if problem.id in sub.closed_problems() or problem.id in self.view.working_on(
@@ -3497,10 +3504,12 @@ class FlowTools:
             if accepted
             else []
         )
-        # What the accept settles for the handoff note (:meth:`write_handoff`): a note is due if the student has an approach on a problem it
-        # leaves, and its session is kept if one of those problems waits on the new one now (owner, Q-PLAN-10 (c)): read here, once, so a wait
-        # set or cleared after the student agreed changes nothing.
-        due = any(x.student == move.student and x.problem in left and x.status != "abandoned" for x in list_records(sub.notebook, Approach))  # fmt: skip
+        # What the accept settles for the handoff note (:meth:`write_handoff`): a note is due for each approach of the student on a problem it
+        # leaves, unless one was written after an earlier move (a student that moved back and away again writes no second note for old work),
+        # and its session is kept if one of those problems waits on the new one now (owner, Q-PLAN-10 (c)): read here, once, so a wait set or
+        # cleared after the student agreed changes nothing.
+        noted = sub.noted(move.student)
+        due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and x.status != "abandoned" and x.id not in noted]  # fmt: skip
         keeps = any(move.to_problem in {w.problem for w in sub.find(Problem, p)[0].waits_on} for p in left)  # fmt: skip
         # The decision, then the news, then the record: a crash leaves the proposal open and the repeated answer writes what is missing (the
         # news may then come twice, with the same answer). An answer that differs from the decision is refused, so no two answers are ever told.
@@ -3510,8 +3519,8 @@ class FlowTools:
         if prior is None:
             append_decision(sub.decisions, kind="problem_move", by="lab_manager", target=move.id, value=a.decision, reason=reason)  # fmt: skip
         emit(sub.events, "move.answered", move.id, f"{move.student} {'accepted' if accepted else 'declined'} the move to {move.to_problem}" + ("; its unspent share of the old problem returns to the pool when its trials end. " + ("It keeps its session: allocate its share there" if keeps or not due else "A fresh student follows its handoff note: allocate that one's share there") if accepted else ""), data={"agent": "postdoc", "text": reason})  # fmt: skip
-        self.rewrite(move.model_copy(update={"status": "accepted" if accepted else "declined", "left": left, "keeps_session": keeps, "handoff_due": due}))  # fmt: skip
-        return {"move": move.id, "decision": a.decision, **({"next": f"write the handoff note for {', '.join(left)} now, with write_handoff; " + ("you keep this session afterwards" if keeps else "a fresh student takes your place afterwards")} if due else {})}  # fmt: skip
+        self.rewrite(move.model_copy(update={"status": "accepted" if accepted else "declined", "left": left, "keeps_session": keeps, "notes_due": due}))  # fmt: skip
+        return {"move": move.id, "decision": a.decision, **({"next": f"write the handoff note for {', '.join(due)} now, with write_handoff (one note for each problem you leave); " + ("you keep this session afterwards" if keeps else "a fresh student takes your place afterwards")} if due else {})}  # fmt: skip
 
     def professor_items(self) -> set[str]:
         """Return the ids of the problems, directions and idea cards that count as the professor's (spec Sec. 3.2): his originator and not disowned."""
