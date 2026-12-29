@@ -1354,6 +1354,7 @@ class FlowTools:
         (spec Sec. 3.2, Sec. 10 item 1). While the current direction counts as the professor's (:meth:`professor_items`), the tool files a
         ``direction_change`` request on it for the new ``title`` and ``goal`` instead, and the lab writes them into that direction if he approves.
         A direction from the professor's own words (accepted ``professor_words``) or with no professor's direction to replace is written at once.
+        Note the difference from :meth:`amend_item`: a new ``title`` is asked here, but ``amend_item`` changes the title of the professor's direction at once (``title`` is not in :data:`LOCKED`).
 
         Returns
         -------
@@ -1383,10 +1384,11 @@ class FlowTools:
     def write_idea_card(self, agent: Agent, a: WriteIdeaCard) -> dict[str, Any]:
         """Write a new idea card, as :meth:`write_problem_statement` writes a problem; ``professor_words`` as in :meth:`originator`.
 
-        A ``direction`` must exist, and ``nearest_prior_work`` must hold verified library keys (``unverified_reference``). Linking a card of
+        A ``direction``, if given, must exist, and ``nearest_prior_work`` must hold verified library keys (``unverified_reference``). Linking a card of
         the postdoc to a direction that counts as the professor's is a locked edit (:meth:`amend_item`): the card is written unlinked and
         :meth:`amend_item` files the ``direction_change`` request for the link, so the link never goes around the approval. A card from the
-        professor's own words is linked at once.
+        professor's own words is linked at once. The one limit that could refuse the request (:meth:`check_open_asks`) is checked before the card
+        is written, so a refusal writes nothing; a crash between the card and the request leaves an unlinked card, which is safe (no link without approval).
 
         Returns
         -------
@@ -1400,6 +1402,8 @@ class FlowTools:
         if sub.library is not None:
             sub.library.require(a.nearest_prior_work, "the idea card")
         ask = who not in PROFESSORS and a.direction in self.professor_items()
+        if ask:
+            self.check_open_asks(agent)
         fields = {n: getattr(a, n) for n in WriteIdeaCard.model_fields if n not in ("body", "professor_words")}  # fmt: skip
         number = next_id(sub.notebook, IdeaCard)
         write_record(sub.notebook, self.make(IdeaCard, id=number, originator=who, created_at=utc_now(), professor_words=quote, **{**fields, "direction": None if ask else a.direction}), show(a.body, "notebook", heading="Discussion") if a.body else "")  # fmt: skip
@@ -3428,6 +3432,11 @@ class FlowTools:
             a.reason,
         )
 
+    def check_open_asks(self, agent: Agent) -> None:
+        """Refuse with ``too_many_open`` when the caller's open questions and approval requests are at ``communication.max_open_requests``: the one limit of :meth:`ask_approval`, which :meth:`write_idea_card` also checks before it writes anything."""
+        if self.open_asks(agent.lab_id) >= self.sub.lab.communication.max_open_requests:
+            raise Refusal("too_many_open", "too many of your questions and approval requests are open; wait for an answer")  # fmt: skip
+
     def ask_approval(
         self, agent: Agent, subject: Subject, note: str = ""
     ) -> dict[str, Any]:
@@ -3447,11 +3456,7 @@ class FlowTools:
                 "duplicate_open",
                 f"you already have an open {subject.type} request for {subject.target}",
             )
-        if self.open_asks(agent.lab_id) >= sub.lab.communication.max_open_requests:
-            raise Refusal(
-                "too_many_open",
-                "too many of your questions and approval requests are open; wait for an answer",
-            )
+        self.check_open_asks(agent)
         number = sub.file_approval(agent.lab_id, subject, note)
         if subject.type == "direction_change":
             self.tell_students(number, subject.target, "direction.waiting", f"{number}: a change to {subject.target} waits for the professor; the trials of the approaches it touches are held until he decides")  # fmt: skip

@@ -502,8 +502,11 @@ class ResumeRecord(BaseModel):
         return value
 
 
+ATTACHED_TIMEOUT_S = 2  # the longest ``professor_attached`` waits for tmux: it runs under the lab's lock on every student request and ``lab_state``
+
+
 def run_tmux(
-    sockets: Path, *args: str, check: bool = True
+    sockets: Path, *args: str, check: bool = True, timeout: float = 60
 ) -> subprocess.CompletedProcess[str]:
     """Run ``tmux -S <sockets>/tmux.sock`` with ``args`` (spec Section 1.1); output is captured.
 
@@ -515,7 +518,7 @@ def run_tmux(
         raise FileNotFoundError("tmux not found on PATH")
     return subprocess.run(  # noqa: S603
         [tmux, "-S", str(sockets / "tmux.sock"), *args],
-        capture_output=True, text=True, check=check, timeout=60,
+        capture_output=True, text=True, check=check, timeout=timeout,
     )  # fmt: skip
 
 
@@ -952,19 +955,21 @@ class Sessions:
                     else "you had finished your step."
                 )
             )
-        lines += self.catch_up_events(agent_id, record.last_event_seq)
+        lines += list(self.catch_up_events(agent_id, record.last_event_seq))[
+            -20:
+        ]  # the newest 20
         lines.append("Call mcp__lab__lab_state to see where things stand.")
         return "\n".join(lines).encode()[:8192].decode(errors="ignore")
 
-    def postdoc_clients(self) -> list[int]:
+    def postdoc_clients(self, timeout: float = 60) -> list[int]:
         """Return the time of the last keyboard input (epoch seconds) of each tmux client attached to the postdoc's session: the one place that knows who is attached (spec Sec. 3.2; ``autoresearch attach <private repo> postdoc``)."""
-        out = run_tmux(self.sockets, "list-clients", "-t", f"={self.session_name('postdoc')}", "-F", "#{client_activity}", check=False)  # fmt: skip
+        out = run_tmux(self.sockets, "list-clients", "-t", f"={self.session_name('postdoc')}", "-F", "#{client_activity}", check=False, timeout=timeout)  # fmt: skip
         return [int(t) for t in out.stdout.split() if t.isdigit()]
 
     def professor_attached(self) -> bool:
-        """Return whether a terminal is attached to the postdoc's session, that is, the professor is in session with it (Plan L146); any failure reads as not attached (logged)."""
+        """Return whether a terminal is attached to the postdoc's session, that is, the professor is in session with it (Plan L146); any failure, a tmux that does not answer in :data:`ATTACHED_TIMEOUT_S` seconds included, reads as not attached (logged). Called under the lab's lock, so it must not wait long."""
         try:
-            return bool(self.postdoc_clients())
+            return bool(self.postdoc_clients(ATTACHED_TIMEOUT_S))
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             logger.warning(
                 "professor_attached read nothing (%s: %s)", type(error).__name__, error

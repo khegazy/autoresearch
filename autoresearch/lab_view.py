@@ -311,8 +311,8 @@ class LabView:
         return count, found, scanned
 
     def catch_up(self, agent_id: str, after: int) -> list[str]:
-        """Return the lines of a resumed session's catch-up message (``Sessions.catch_up_events``); the cursor stays where it is."""
-        return [line for _, _, line in self.items(agent_id, after)[1][-20:]]
+        """Return every line of a resumed session's catch-up message (``Sessions.catch_up_events``; ``Sessions.catch_up_text`` keeps the last 20, ``Control.wake`` reads them all); the cursor stays where it is."""
+        return [line for _, _, line in self.items(agent_id, after)[1]]
 
     def deliverable(
         self, agent_id: str

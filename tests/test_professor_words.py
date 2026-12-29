@@ -158,6 +158,24 @@ def test_the_professor_is_attached_while_any_terminal_is_attached_to_the_postdoc
     assert postdoc.professor_attached() is False
 
 
+def test_the_attached_check_waits_two_seconds_at_most_and_a_hung_tmux_reads_as_not_attached(
+    lab, postdoc, monkeypatch
+):
+    """Review finding: it runs under the lab's lock on every student request, so a hung tmux must not hold the lock for the 60 s default."""
+    import subprocess
+
+    import autoresearch.sessions as sessions_module
+
+    seen = []
+
+    def hung(sockets, *args, check=True, timeout=60):
+        seen.append(timeout)
+        raise subprocess.TimeoutExpired("tmux", timeout)
+
+    monkeypatch.setattr(sessions_module, "run_tmux", hung)
+    assert postdoc.professor_attached() is False and seen == [2]
+
+
 def test_a_damaged_or_oversized_transcript_reads_as_nothing_and_never_raises(
     lab, postdoc
 ):
