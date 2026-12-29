@@ -275,6 +275,9 @@ class Budgets(Keys):
     professor_share_cut: float = Field(
         0.25, ge=0, le=1
     )  # from phase 3: a larger cut of the professor's share is a direction change (spec Sec. 2.3, 5.2)
+    cross_problem_refund_share: float = Field(
+        0.25, ge=0, le=1
+    )  # from phase 3: the share of an approach's charge credited back when its candidate is accepted on another problem (spec Sec. 2.3, R5-24; ``FlowTools.credit_refunds``)
 
 
 class LabIds(Keys):
@@ -1453,16 +1456,17 @@ class Submission:
         return total, count
 
     def pool(self, problem: Problem) -> PoolSize:
-        """Return a problem's pool: the latest ``pool_extension`` decision, else the problem's own, else the default."""
-        extended = [
-            PoolExtension.model_validate(d.value)
-            for d in read_decisions(self.decisions.path)
-            if d.kind == "pool_extension" and d.target == problem.id
-        ]
-        chosen = extended[-1] if extended else problem.pool
-        if chosen is None:
-            return self.lab.budget.problem.default
-        return PoolSize.model_construct(node_hours=chosen.node_hours_milli, trials=chosen.trials, days=chosen.days)  # fmt: skip
+        """Return a problem's pool: the latest ``pool_extension`` decision, else the problem's own, else the default, plus every cross-problem refund after it.
+
+        A refund (``FlowTools.credit_refunds``, R5-24) is the ``refund`` of a ``budget_allocation`` decision of the problem. One made before the latest
+        extension is not added: an extension never lowers the pool, so the one that followed already holds it.
+        """
+        decisions = read_decisions(self.decisions.path)
+        last = max((i for i, d in enumerate(decisions) if d.kind == "pool_extension" and d.target == problem.id), default=-1)  # fmt: skip
+        chosen = PoolExtension.model_validate(decisions[last].value) if last >= 0 else problem.pool  # fmt: skip
+        base = self.lab.budget.problem.default if chosen is None else PoolSize.model_construct(node_hours=chosen.node_hours_milli, trials=chosen.trials, days=chosen.days)  # fmt: skip
+        refunds = [d.value["refund"] for d in decisions[last + 1 :] if d.kind == "budget_allocation" and d.value["problem"] == problem.id and d.value.get("refund")]  # fmt: skip
+        return PoolSize.model_construct(node_hours=base.node_hours + sum(r["node_hours_milli"] for r in refunds), trials=base.trials + sum(r["trials"] for r in refunds), days=base.days)  # fmt: skip
 
     def allocations(self, problem: str) -> dict[str, dict[str, Any]]:
         """Return each student's current allocation on a problem, ``{student: {node_hours_milli, trials, ...}}``: the latest ``budget_allocation`` decision of each."""

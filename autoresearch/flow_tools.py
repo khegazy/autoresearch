@@ -3749,10 +3749,50 @@ class FlowTools:
                 emit(sub.events, "budget.allocated", change["problem"], f"{student} was replaced: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:.3f} node-hours and {change['trials']} trials it spent, and {freed / 1000:.3f} node-hours and {freed_trials} trials can be given to its successor", data={"agent": "postdoc"})  # fmt: skip
                 append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=student, value=change)  # fmt: skip
 
+    def credit_refunds(self) -> None:
+        """From phase 3, credit ``budget.cross_problem_refund_share`` of an approach's charge back when its candidate is accepted on another problem (R5-24, D-041).
+
+        Each released candidate of kind ``candidate`` that is ``accepted`` on a problem other than its approach's own gets one ``budget_allocation`` decision
+        by ``lab_manager`` (the ``refund`` of its value, its ``reason`` saying why), once for each (approach, other problem): what has been refunded is
+        read from the decision log, so a restart or a repeated pass credits nothing more. The charge is what the lab's counter
+        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own trials on its own problem at the first pass after the release;
+        each part is cut down to a whole milli-node-hour and a whole trial, so the lab never credits more than the share. The problem's pool grows by the
+        credit (:meth:`~autoresearch.submission.Submission.pool`); the student's share grows by it too unless the student is replaced (its share
+        may only be lowered, D-099) or has no share to work with (the postdoc took it back), and then only the pool does and the postdoc is told. Read
+        only after the ``acceptance`` entry, so nothing is said before the verdict is released. A share of 0 writes nothing.
+        """
+        sub = self.sub
+        if sub.lab.lab.phase < 3 or not (
+            share := Fraction(str(sub.lab.budget.cross_problem_refund_share))
+        ):
+            return
+        by_id = {c.id: c for c in self.trials.candidates()}
+        paid = {(by_id[d.value["refund"]["candidate"]].approach, by_id[d.value["refund"]["candidate"]].problem) for d in read_decisions(sub.decisions.path) if d.kind == "budget_allocation" and d.value.get("refund")}  # fmt: skip
+        for c in (x for x in self.trials.released_candidates() if x.kind == "candidate" and x.verdict == "accepted"):  # fmt: skip
+            approach = sub.find(Approach, c.approach)[0]
+            if c.problem == approach.problem or (c.approach, c.problem) in paid:
+                continue
+            used, count = sub.spent(kinds={"agent"}, student=approach.student, problem=approach.problem, approach=approach.id)  # fmt: skip
+            refund = {
+                "candidate": c.id,
+                "node_hours_milli": int(share * used),
+                "trials": int(share * count),
+            }
+            old = sub.allocations(approach.problem).get(approach.student, {"node_hours_milli": 0, "trials": 0})  # fmt: skip
+            usable = sub.agent_state(approach.student) != "replaced" and has_work(old)
+            value = {"problem": approach.problem, **{k: old[k] + (refund[k] if usable else 0) for k in ("node_hours_milli", "trials")}, "refund": refund}  # fmt: skip
+            if (
+                refund["node_hours_milli"] or refund["trials"]
+            ):  # the news first: a crash before the decision repeats it at the next pass
+                emit(sub.events, "budget.allocated", approach.problem, f"{c.id} of {approach.id} was accepted on {c.problem}: the lab credited {refund['node_hours_milli'] / 1000:.3f} node-hours and {refund['trials']} trials back to the pool of {approach.problem}" + (f" and to {approach.student}'s share" if usable else f"; {approach.student} cannot use them, so the postdoc may give them to a student"), data={"agent": [approach.student, "postdoc"] if usable else "postdoc"})  # fmt: skip
+            append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=approach.student, value=value, reason=f"cross-problem refund: {c.id} of {approach.id} was accepted on {c.problem}")  # fmt: skip
+            paid.add((c.approach, c.problem))
+
     def step(self) -> None:
-        """One pass of what moves by itself: objection windows, approved budgets, replaced students' unused shares and, from phase 2, the findings (:meth:`step_findings`); call under the lab's lock."""
+        """One pass of what moves by itself: objection windows, approved budgets, replaced students' unused shares, from phase 3 the cross-problem refunds (:meth:`credit_refunds`) and, from phase 2, the findings (:meth:`step_findings`); call under the lab's lock."""
         self.expire_windows()
         self.apply_approved()
         self.lower_replaced_shares()
+        self.credit_refunds()
         if self.sub.lab.lab.phase >= 2:
             self.step_findings()
