@@ -1072,11 +1072,11 @@ class Control:
         state: str,
         wind_down: Callable[[str, float], bool] | None,
     ) -> None:
-        """``Sessions.stop`` of ``agent``, unless the stop is done: the record already says ``state`` and ``reason`` (:meth:`stop_if_paused` ended an agent that ``drain`` started from the state it was read in, as this same command would have), or it was ``running`` when the records were read and has been ended since."""
+        """``Sessions.stop`` of ``agent``, unless the stop is done: the record already says ``state`` and ``reason`` and its session is gone (:meth:`stop_if_paused` ended an agent that ``drain`` started from the state it was read in, as this same command would have), or it was ``running`` when the records were read and has been ended since."""
         with self.sessions._lock(agent):
             now = self.sessions.read_record(agent)
-            if (now.state, now.stop_reason) == (state, reason) or (was == "running" and now.state != "running"):  # fmt: skip
-                return
+            if ((now.state, now.stop_reason) == (state, reason) and not self.sessions.is_running(agent)) or (was == "running" and now.state != "running"):  # fmt: skip
+                return  # (a record that says so while its session still runs is not done: ``Sessions.stop`` refuses it, and the stop is reported as failed)
             self.sessions.stop(agent, reason=reason, state=state, wind_down=wind_down)
 
     @staticmethod

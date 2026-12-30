@@ -910,6 +910,18 @@ def test_a_usage_pause_does_not_replace_an_owners_stop_that_came_while_the_usage
     assert not rig.events("lab.paused")[1:]  # only the owner's stop announced a pause
 
 
+def test_a_stop_is_not_done_while_the_session_of_the_agent_still_runs(lab, two):
+    """Third review, low e: ``Sessions.stop`` writes the record before it ends the session; a record that says so with a session still running is no stop."""
+    two.sessions.stop(S1, reason="owner_stop", state="stopped")
+    two.sessions.start(
+        S1, keep_record=True
+    )  # the record says stopped; the session runs
+    with pytest.raises(ValueError, match="stopped"):
+        two.control._stop_one(S1, "paused", reason="owner_stop", state="stopped", wind_down=None)  # fmt: skip
+    two.sessions.end(S1)
+    two.control._stop_one(S1, "paused", reason="owner_stop", state="stopped", wind_down=None)  # done: nothing to do  # fmt: skip
+
+
 def restarted(rig):
     """A new ``Control`` over the same state folder, as ``serve`` after a restart or a crash: nothing of the old one's memory is kept."""
     from autoresearch.control import Control, UsageConfig
