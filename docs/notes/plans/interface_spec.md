@@ -2750,7 +2750,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `security.refused`, `security.console_login`, `lab_manager.takeover` | owner | yes | security | Plan L1081; Sections 6, 7, 9 |
 | `lab_manager.restarted` | owner | yes | operations | Plan L1082; Section 9. "Could not be restarted" needs an outside watchdog, which Perlmutter does not allow today (Plan L724), so it is not sent |
 | `scorer.failed` | owner | yes | operations (or `hidden`, by the rule above); grouped per student | Section 4; review R3-7 |
-| `lab.io_stalled` | owner | yes | operations | Section 9, R-READ |
+| `lab.io_stalled` | owner | yes | operations | Section 9, R-READ. Also raised once, with `data.source: pause`, while the record of a lab-wide pause or stop (`state/pause.json`) cannot be read: no agent starts, the agents that run are still watched, and the usage rule and the stall pause wait until the owner's lab-wide `resume` or `stop` replaces the file (D-270) |
 | `wandb.failed` | owner | no | operations | The upload to W&B failed four times in a row (a pass and its retries after 1, 4 and 16 minutes); the next fixed time tries again without a second ping; D-072. `wandb.uploaded` (the trials of one pass) is a journal-only event: no ping, shown on the owner's timeline only |
 | `audit.start_failed` | owner (also in a stand-in lab) | yes | operations | A skeptic could not be made for a target for a reason that is not a refusal (the server's registration cap, a failed clone; `Checkers.start_audits`); once for each target, the audit waits and is tried again at every step; D-192 |
 | `claude_token.expiring` | owner | yes | usage | Plan L1083; C-43 |

@@ -5251,3 +5251,119 @@ quiet moment instead.
   reader of digests skips a summary by the one test `Digest.away`. **Low, not done:** two away periods that start in the same second
   share an id, so the second summary replaces the first; this needs a scripted on, off, on, off within one second.
 - **Reverse if:** the owner wants PNG (then add a plotting library to the lab's environment), or a binding order (Q-PG-2 (b)).
+
+**D-270. The follow-ups from live testing: one gate for every start, and ten small fixes (lead, 29 Dec 2026; seen in the live test lab).**
+- **The stop race (items 1 and 2).** On 29 Dec a lab-wide stop twice left a freshly started student running with no lab. The first
+  time a replacement was waiting for the student's lock while the stop ended the old session; it then started the successor after
+  the stop, and the stop did not know of it. The second time `serve` was restarting: the cold start had read the records as
+  "running" and went on starting agents after the owner's stop arrived.
+- **What is built.** A lab-wide pause or stop writes `pause.json` first and clears the owner's per-agent exemptions in the same locked
+  step. Every start then passes a check: `Control.start_blocked` (a lab-wide pause or away mode) for the queue and for a
+  replacement, and `Sessions.paused` with the record read again under the agent's lock for the cold start and the checkers. A
+  replacement made during a pause queues its successor. `Control.stop_if_paused` ends an agent that still runs through a pause,
+  right after a start and at every watchdog cycle, and reads the record under the agent's lock so that it never overwrites a pause
+  of that one agent (for example a security pause). A lab-wide resume starts the successors a pause left unstarted.
+- **The other items.**
+  - *Item 4.* `Submission.in_job` leaves out a trial that was cancelled in an earlier attempt of the job (D-256's low finding).
+  - *Item 5.* A test sets a module value with pytest's `monkeypatch` instead of by hand.
+  - *Item 7.* The digest writes "1 finding", not "1 findings".
+  - *Item 8.* Ids in file names are sorted by number (`records.numeric_order`), so `AR-10000` follows `AR-9999`.
+  - *Item 9.* The digest counts a tool that answers "not yet" to a polling agent once for each agent and hour, not once per call
+    (D-260's low finding).
+  - *Item 10.* One key finding whose settling fails is logged and no longer stops the settling of the others (D-263).
+  - *Item 11.* A replaced student's late answer to a key finding, or its position in a meeting, is refused (D-263).
+  - *Item 12.* The decision on an approval request that was handed to a successor is addressed to the successor (D-259).
+  - *Item 6, not found.* The console makes no deep copy on each page load; the only copy is the guard of a shared cache.
+  - *Item 3, the owner's question (Q-PG-6).* Whether the lab should cancel a queued job whose trials are all cancelled. Not built.
+- **Automated security review.** Eight findings over three commits, all on the stop race, all real and fixed: the cold start read the
+  pause once; the checker queue was not gated; a window between check and start in `replace` and `drain`; the owner's exemption was
+  never cleared, then cleared too late; a record that said "running" was started through a pause at a cold start; and the watchdog
+  acted on a record it had read earlier.
+- **Adversarial review (Opus; two proof tests), of the first nine commits.** No high finding.
+  - **Medium, fixed.** A successor queued during a pause was dropped by a later stop or restart, and the lab-wide resume never started it.
+  - **Low, fixed.** More places sorted ids as text.
+  - **Low, kept.** `refuse_if_replaced` (item 11) tests the same state as half of `Submission.leaving`. They are two rules with two
+    messages: a student that only wrote its handoff note may still answer what it owes, but may start nothing new.
+- **Second adversarial review (Opus; three proof tests), of the stop-race fixes.** No high finding.
+  - **Medium, fixed.** How a pause ends agents, and which agents the owner had resumed by name, lived only in the lab manager's
+    memory. After a restart the watchdog stopped agents under the wrong reason and undid the owner's resume, and the lab never
+    started that agent again. `pause.json` now holds the reason and the resumed agents (`PauseRecord.ends_as`), so a restart keeps
+    both. `read_pause` is the one reader of "is the lab paused?" (it moved to `records.py`; `Sessions.paused` is gone).
+  - **Medium, fixed.** The lab-wide resume could start a successor a second time while the cycle was starting it; `replace` now
+    checks and starts the successor under the successor's lock.
+  - **Low, fixed.** A stop reported a failure when the agent had already been ended; a successor started from the queue got no pointer
+    to its predecessor's handoff note (`Sessions.start` now finds the marker); `numeric_order` raised on a digit that is not 0 to 9.
+  - **Behaviour that changed.** An unreadable `pause.json` used to count as "paused" because it only had to exist. It now raises an
+    error that names the file, and nothing starts until the owner's lab-wide resume removes it.
+- **Third adversarial review (Opus; two proof tests), of the second review's fixes.** No high finding.
+  - **Medium, fixed.** The cold start ignored the agents the owner had resumed by name, so after a restart such an agent was
+    reported as died and started again by the watchdog. "May this agent start during a pause" is now one rule,
+    `records.pause_holds`, for the lab manager's commands and the cold start.
+  - **Medium, fixed (older than this package).** A usage pause that the lab decided while the owner's lab-wide stop arrived replaced
+    the owner's record, and ended the owner's stop when the usage fell. The lab's own pauses now change nothing while a pause is
+    in force.
+  - **Medium, fixed.** The first message that points a successor at its predecessor's handoff note was built in two places;
+    `Sessions.start` is now the only one, and `Control.replace` takes no note.
+  - **Low, fixed.** A successor whose first start failed got no pointer at the retry; an unreadable `pause.json` produced one
+    death report for each agent at each cycle (it is now one report that names the cure, and nothing starts); a stop is not
+    reported as done while the agent's session still runs.
+  - **Low, cannot be fixed in code.** A `pause.json` written before this change does not say whether it was a pause or a stop; it
+    is read as a pause. A lab-wide resume starts the agents either way.
+- **Fourth adversarial review (Opus; five proof tests), of the third review's fixes.** One high finding, in the newest fix itself.
+  - **High, fixed.** With an unreadable `pause.json` the watchdog took "could not end this agent" for "not paused" and started an
+    agent whose session had died, against the rule that nothing starts. The watchdog now asks the one rule
+    (`Control.held_by_pause`) before it revives.
+  - **Low, fixed.** The usage rule, the checkers' start, the replacement at an approach end and the idle report failed with a
+    traceback at every pass while the file was unreadable; they now wait. The owner is told once (`lab.io_stalled`, source
+    `pause`), and the lab-wide `resume` or `stop` replaces the file. Until then the usage rule pauses nobody.
+  - It found the rest sound: an owner's pause always wins over the lab's own; no caller still passes a note; only the next
+    student on the same slot is pointed at a handoff note.
+- **Automated security check of the fourth review's fix.** One finding, verified and fixed. A `pause.json` that the file system
+  could not read at all (any error other than "no such file") was not counted as unreadable, so one such error skipped the whole
+  pass of the lab manager. `records.read_pause` now reports every such error the same way as a file that is not a record, and
+  the pass guards its own check.
+- **Fifth adversarial review (Opus; two proof tests), of those two fixes.** No high finding.
+  - **Medium, fixed.** While the file was unreadable the watchdog skipped everything for every agent, also for agents that were
+    alive, so refused lab tool calls and the no-progress check went unreported. It now skips only the restart.
+  - **Low, fixed.** The owner's message now also says that the usage rule and the stall pause are off until `resume`; a test
+    reaches the guard around the pass's own check.
+  - **Low, not done.** A pause of one agent during a passing file-system error can leave that agent in the record's list of agents
+    resumed by name. It only matters if the owner later queues that agent during the same lab-wide pause.
+  - It found the rest sound: with a readable file, an agent resumed by name and an agent paused alone are still restarted and
+    watched; no caller deletes or overwrites a file that is only unreadable; a lab-wide `resume` whose removal of the file fails
+    tells the owner and can be retried.
+- **Known limit.** At a cold start an agent can run for at most one watchdog cycle after a stop that arrived in the same second.
+- **Reverse if:** nothing here changes a rule of the owner's; item 9's hourly count can go back to a raw count in one line.
+
+**D-271. The machinery proofs are rerun with a runner, and the proofs table says what each run shows (lead, 29 Dec 2026; graduation check G1).**
+- **Why.** Graduation check G1 asks that the proofs S1 to S19 hold on the current code. The first rerun of the site tests on 29 Dec
+  failed in five files, none because of the lab's code.
+- **What the failures were.**
+  - *The test harness killed podman's image mount.* Each test worker adopts orphaned processes and ends the leftovers when it
+    finishes. A container start leaves the helper that serves the image's layer (`squashfuse_ll`); the worker ended it, the
+    mount stayed behind dead, and the later containers of that image on the node failed to start. The leak check now spares that
+    one program, by its own name.
+  - *Two site tests were older than D-185* and never committed the references of their case set, so every hidden scoring in them
+    failed. *One was older than D-250* and did not put its base branch in the mirror.
+  - *No environment had what the tests need.* The runner now keeps its own, built from the lock file with torch.
+- **What is built.** `scripts/site_proofs.sh` runs the site test files one at a time, each with the environment it needs, and
+  writes a summary with counts and test ids only (never a failure's reason, which can quote a test's private input). It holds a
+  lock file for the whole run and refuses while the test lab's `state/serve.lock` exists or a lab manager of the user runs on
+  the node. Two new checks: S4 with a real session (the Stop hook is asked three times and the agent's turn is held until the
+  lab allows it), and an attach in a terminal for S10. `docs/graduation/proofs.md` gives, for each proof, the run that showed it
+  and which parts were not shown.
+- **Result of the rerun (main at `89969d0` plus this package).** Sixteen site files passed; the W&B file is skipped because no key
+  is set. By proof: S6, S7, S14 and S17 passed. S4, S11, S12, S13, S16 and S19 passed with a caveat named in the table. S1, S8,
+  S9, S10, S15 and S18 are shown partly. S2 (an hour of a real session) was not rerun, S3 is withdrawn, and S5 is a week of use,
+  not a test. The site files are run once more on the merged code before graduation.
+- **Adversarial review (Opus).** No high finding. It answered, change by change, the owner's earlier question "is this weakening
+  the test?": the fixture repairs and the new assertions weaken nothing, and the S4 change made that test stricter.
+  - **Medium, fixed.** The runner looked for a running lab only on its own node and nothing stopped two runs at once (the lock file
+    and the lock-file check above).
+  - **Medium, fixed.** The exemption matched the helper's name anywhere in a command line, so a leaked process with that word as
+    an argument escaped the leak check.
+  - **Low, fixed.** Two rows of the table claimed more than the page's own definitions allow (S8, S12), S10 said more than the
+    attach check shows, and one paragraph was out of date. The runner now kills a test that ignores its time limit.
+- **Not known.** Why one `git` process is left as a zombie under a long site test (the builder's guess, not confirmed: the job
+  interface's own repository runs automatic maintenance). It disappears when the test ends and does not occur under `serve`.
+- **Reverse if:** nothing here changes the lab's code.
