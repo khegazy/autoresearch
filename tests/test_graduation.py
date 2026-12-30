@@ -281,22 +281,52 @@ def test_the_g5_row_lists_per_finding_who_answered_and_who_else_used_it_and_coun
         write_sealed(lab.private / "state", Sealed(target=fid, round=1, expected=asked, deadline=base["created_at"], entries={a: Entry(text="r", at=base["created_at"], value="use") for a in answered}, unsealed_at=base["created_at"] if unsealed else None))  # fmt: skip
     plan = {"problem": "P-001", "claim": "c", "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "pinn", "component_changed": "loss", "data_used": "none", "template": "poisson", "trial_steps": 100, "status": "agreed"}  # fmt: skip
     for ident, student, builds_on in (
-        ("A-002", s2, ["F-0001"]),
-        ("A-003", s1, ["F-0001"]),
-    ):  # the poster's own use of F-0001 does not count
+        ("A-002", s2, ["F-0001", "N-0004"]),
+        ("A-003", s1, ["F-0001", "N-0004"]),
+        ("A-004", s2, ["N-0003"]),
+    ):  # another student's approach uses F-0001 and takes N-0004; the posters' own approaches (A-003 on F-0001 and N-0004, A-004 on N-0003) do not count
         write_record(lab.notebook, Approach(id=ident, originator=student, student=student, branch=f"idea/{ident}", builds_on=builds_on, **plan, **base))  # fmt: skip
-    for number, poster in (("1", s1), ("2", s1), ("3", s2)):
+    for number, poster in (("1", s1), ("2", s1), ("3", s2), ("4", s1)):
         write_record(lab.notebook, IdeaNote(id=f"N-000{number}", originator=poster, idea="i", belongs_to="P-001", **base))  # fmt: skip
     for number, (author, link) in enumerate(
         ((s2, "N-0001"), (s1, "N-0002")), start=1
-    ):  # N-0001 is taken by another student, N-0002 by its own poster, N-0003 by nobody
+    ):  # N-0001 is taken by another student's intent, N-0002 by its own poster's, N-0003 by its poster's approach, N-0004 by another student's approach
         write_record(lab.notebook, Intent(id=f"IN-000{number}", originator=author, author=author, problem="P-001", text="t", method_family="m", component_changed="c", data_used="none", links=[link], **base))  # fmt: skip
     text = graduation_report(
         lab.notebook, lab.private / "state", None, "test-lab"
     ).read_text()
-    assert "- F-0001 from student1-g1 (tentative): 2 of 2 students asked answered; used by 1 other students (student2-g1)." in text  # fmt: skip
-    assert "- F-0002 from student2-g1 (tentative): 1 of 2 students asked answered; used by 0 other students." in text  # fmt: skip
-    assert "3 idea notes, 1 taken up by a student other than the poster" in text and "Owner to judge from the facts below" in text  # fmt: skip
+    assert "- F-0001 from student1-g1 (tentative): 2 of 2 students asked answered; used by 1 agents other than the poster (student2-g1)." in text  # fmt: skip
+    assert "- F-0002 from student2-g1 (tentative): 1 of 2 students asked answered; used by 0 agents other than the poster." in text  # fmt: skip
+    assert "4 idea notes, 2 taken up by a student other than the poster" in text and "Owner to judge from the facts below" in text  # fmt: skip
+
+
+def test_the_g5_list_leaves_out_ordinary_findings_and_says_what_it_cannot_count(
+    tmp_path,
+):
+    lab = make_p2(tmp_path, methods={}, noise_seeds=4)
+    state, at = lab.private / "state", "2026-12-14T10:00:00Z"
+    answer = Response(response="no_effect", reason="r", at=at)
+    key = {"problems": ["P-001"], "claim": "c", "category": "method_works", "evidence_trial_ids": ["T-000001"], "created_at": at, "claim_released": True}  # fmt: skip
+    for fid, poster, route, status, responses in (
+        ("F-0001", "student1-g1", "none", "tentative", {}),  # ordinary: no sealed file and never asked
+        ("F-0002", "student1-g1", "author", "retracted", {"student3-g1": answer, "student4-g1": answer}),  # opened again for the one whose answer relied on it
+        ("F-0003", "student1-g1", "author", "tentative", {}),  # sealed file unreadable
+        ("F-0004", "student1-g1", "author", "tentative", {}),  # no sealed file
+        ("F-0005", "lab_manager", "automatic", "tentative", {}),
+    ):  # fmt: skip
+        write_record(lab.notebook, Finding(id=fid, originator=poster, key=route != "none", route=route, status=status, responses=responses, **key), "claim")  # fmt: skip
+    write_sealed(
+        state, Sealed(target="F-0002", round=2, expected=["student2-g1"], deadline=at)
+    )
+    write_sealed(
+        state, Sealed(target="F-0005", round=1, expected=["student1-g1"], deadline=at)
+    )
+    (state / "sealed" / "F-0003.json").write_text('{"target": "F-0003"}')
+    text = graduation_report(lab.notebook, state, None, "test-lab").read_text()
+    assert "F-0001" not in text
+    assert "- F-0002 from student1-g1 (retracted): 0 of 1 students asked answered (round 2, opened again by a retraction" in text  # fmt: skip
+    assert "- F-0003 from student1-g1 (tentative): sealed file unreadable;" in text and "- F-0004 from student1-g1 (tentative): no sealed file;" in text  # fmt: skip
+    assert "- F-0005 from lab_manager (tentative): 0 of 1 students asked answered; not read for the lab's own finding." in text  # fmt: skip
 
 
 def test_a_report_that_would_name_a_hidden_id_is_not_written(tmp_path, monkeypatch):

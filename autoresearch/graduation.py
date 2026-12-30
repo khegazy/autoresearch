@@ -35,16 +35,15 @@ from autoresearch.acceptance import boundary_rate, candidate_level, seed_spread
 from autoresearch.durable import read_jsonl
 from autoresearch.pings import HIDDEN_ID, Event
 from autoresearch.records import (
-    Approach,
     ApprovalRequest,
     Audit,
     Finding,
     IdeaNote,
-    Intent,
     Meeting,
     Problem,
     Report,
     Review,
+    cited_by,
     list_records,
     numeric_order,
     read_decisions,
@@ -299,6 +298,10 @@ def graduation_report(
     the rounded released ones (the ``acceptance`` decision's ``rounded_full_score``) or visible working scores. The stand-in's text is shown
     quoted (:func:`autoresearch.show.show`). The finished text must not match :data:`autoresearch.pings.HIDDEN_ID`.
 
+    G5 facts (ids and counts only): per pushed key finding, the students asked that answered (the sealed file's ``expected``; after a retraction only the
+    round opened again, whose list the records keep alone) and the agents other than the poster whose approach note names it
+    (:func:`autoresearch.records.cited_by`); a successor in the poster's slot counts as another agent, and the lab's own finding has no "used" count.
+
     Parameters
     ----------
     notebook, state : pathlib.Path
@@ -327,23 +330,36 @@ def graduation_report(
         list_records(notebook, Audit),
         list_records(notebook, Review),
     )
-    # who cites what: the finding and idea note ids in an approach's ``builds_on``, the idea note ids in an intent's ``links``
-    cites = [(a.student, a.builds_on) for a in list_records(notebook, Approach)] + [(i.author, i.links) for i in list_records(notebook, Intent)]  # fmt: skip
+    cites = cited_by(
+        notebook
+    )  # who cites each idea note and finding, by an approach's ``builds_on`` or an intent's ``links``
     notes = list_records(notebook, IdeaNote)
     taken = {
-        n.id: {who for who, ids in cites if n.id in ids and who != n.originator}
+        n.id: {who for who, _ in cites.get(n.id, []) if who != n.originator}
         for n in notes
     }
     facts = []
-    for f in (f for f in list_records(notebook, Finding) if f.claim_released):
-        sealed = read_sealed(
-            state, f.id
-        )  # who was asked, and the answers not yet copied to the record
-        answered = set(f.responses) | set(sealed.entries if sealed else ())
-        used = sorted(
-            {who for who, ids in cites if f.id in ids and who != f.originator}
-        )
-        facts.append(f"- {f.id} from {f.originator} ({f.status}): {len(answered)} of {len(sealed.expected) if sealed else 0} students asked answered; used by {len(used)} other students" + (f" ({', '.join(used)})." if used else "."))  # fmt: skip
+    for f in (
+        f
+        for f in list_records(notebook, Finding)
+        if f.claim_released and f.route != "none"
+    ):  # a pushed key finding: the test of ``Submission.owed_responses``
+        try:
+            sealed = read_sealed(
+                state, f.id
+            )  # who was asked (its ``expected``), and the answers not yet copied to the record
+        except (ValueError, OSError):
+            sealed = False  # one bad file must not stop the report
+        if not sealed:
+            asked = "sealed file unreadable" if sealed is False else "no sealed file"
+        else:
+            answered = (
+                (set(f.responses) | set(sealed.entries)) & set(sealed.expected)
+            )  # after a retraction ``expected`` holds only the students whose answer relied on the finding
+            asked = f"{len(answered)} of {len(sealed.expected)} students asked answered" + (f" (round {sealed.round}, opened again by a retraction; the first round's list is not kept)" if sealed.round > 1 else "")  # fmt: skip
+        users = sorted({who for who, _ in cites.get(f.id, []) if who != f.originator})
+        used = "not read for the lab's own finding" if f.originator == "lab_manager" else f"used by {len(users)} agents other than the poster" + (f" ({', '.join(users)})" if users else "")  # fmt: skip
+        facts.append(f"- {f.id} from {f.originator} ({f.status}): {asked}; {used}.")
     bounds = [
         json.loads(p.read_text())
         for p in sorted((state / "graduation").glob("boundary_*.json"))
@@ -375,7 +391,7 @@ def graduation_report(
         f"| G4 Safeguards | The four planted checks caught | Planted checks: {planted['passed']} passed, {sum(n for k, n in planted.items() if k != 'passed')} failed {dict(planted) if planted else ''} | Owner to judge with the planter's record; the fourth is the known improvement (G2) |",
         f"| G5 Communication | A key finding pushed, every student responds, one uses it; an idea note taken up by another student | {count['key_finding.posted']} posted, {count['key_finding.released']} released, {count['key_finding.finalized']} finalized; {len(notes)} idea notes, {sum(bool(by) for by in taken.values())} taken up by a student other than the poster (details below) | Owner to judge from the facts below |",
         f"| G6 A professor's day | Approve a report that finishes a problem, hold one live meeting, reject one result and see the tags spread, pause and resume | Marks: {dict(marks) or 'none'}; {sum(d.kind == 'refinement_reversal' for d in decisions)} refinement reversals; {len(list_records(notebook, Meeting))} meetings; {count['lab.paused']} lab pauses | Owner to judge |",
-        "", "G5 facts, read from the records. A student \"answered\" with any response (use, test, stop, no_effect or disagree); \"used\" means that another student's approach note names the finding in `builds_on` (the records hold no other kind of use).", "",
+        "", "G5 facts, read from the records. A student \"answered\" with any response (use, test, stop, no_effect or disagree); \"used\" means that an approach note of an agent other than the poster names the finding in `builds_on` (the records hold no other kind of use; a successor in the poster's slot counts as another agent).", "",
         *facts, *(["No key finding was released."] if not facts else []),
         "", "## 2. Measurements (Plan L1364-1383)", "",
         *(boundary_text(b) + "\n" for b in bounds),
