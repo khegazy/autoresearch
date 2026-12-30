@@ -2211,7 +2211,11 @@ class Control:
         )
         # An unreadable pause.json (told once by ``held_by_pause``): the rules that read the record wait for the owner's ``resume`` or ``stop``,
         # which replace it, and do not fail at every pass. The watchdog, the queue (which holds every start) and the heartbeat go on.
-        waits = {"usage_cycle", "start_checkers", "retire", "idle"} if self.held_by_pause("") and self._pause_unreadable else set()  # fmt: skip
+        try:
+            waits = {"usage_cycle", "start_checkers", "retire", "idle"} if self.held_by_pause("") and self._pause_unreadable else set()  # fmt: skip
+        except Exception:  # the report itself failed (the journal): the parts below still run, each with its own guard
+            logger.exception("control: reading the pause record failed")
+            waits = set()
         for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):
             if part.__name__ in waits:
                 continue

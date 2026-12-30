@@ -877,11 +877,15 @@ def test_a_pause_file_that_cannot_be_read_holds_every_start_with_one_report_and_
     assert not two.control.held_by_pause(S1) and not two.control._pause_unreadable
 
 
-def test_an_agent_whose_session_died_is_not_started_again_while_the_pause_file_cannot_be_read(lab, two, caplog):  # fmt: skip
+@pytest.mark.parametrize("how", ["not a record", "an error of the file system"])
+def test_an_agent_whose_session_died_is_not_started_again_while_the_pause_file_cannot_be_read(lab, two, caplog, how):  # fmt: skip
     """Fourth review, high: the watchdog took "could not end it" for "not paused" and revived the agent; and the rules that read the record failed at every pass."""
     two.sessions.end(S1)  # its session died; the record still says running
     assert states(two)[S1][0] == "running" and not two.sessions.is_running(S1)
-    (two.sessions.state / "pause.json").write_text("{")
+    if how == "not a record":
+        (two.sessions.state / "pause.json").write_text("{")
+    else:  # any OSError but "no such file" reads as unreadable too (here: it is a folder)
+        (two.sessions.state / "pause.json").mkdir()
     two.control.watchdog_cycle()
     assert not two.sessions.is_running(S1) and not two.events("agent.died")
     assert two.sessions.is_running(POSTDOC)  # an agent that runs keeps running
