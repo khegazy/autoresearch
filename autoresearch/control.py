@@ -60,7 +60,6 @@ from starlette.routing import Route
 from autoresearch import rread
 from autoresearch.agent import (
     FIRST_PROMPT,
-    HANDOFF_PROMPT,
     STANDIN_PROMPT,
     check_private,
     lab_name,
@@ -75,6 +74,7 @@ from autoresearch.records import (
     PauseRecord,
     RunRecord,
     Time,
+    pause_holds,
     read_pause,
     read_record,
 )
@@ -82,7 +82,6 @@ from autoresearch.sessions import (
     CHECKER_ROLES,
     CHECKER_WAITING,
     FUTURE_SKEW_S,
-    NOTEBOOK_MOUNT,
     STALL_PAUSE_HOURS,
     AdmissionDelayed,
     Sessions,
@@ -748,6 +747,7 @@ class Control:
             set()
         )  # agents the backstop paused; still marked, told again once restarted
         self._starting: set[str] = set()  # agents :meth:`drain` is starting now
+        self._pause_unreadable = False  # ``lab.io_stalled`` (source ``pause``) was raised and ``state/pause.json`` has not been read since
         # Agent -> ``stopped_at`` of the HELD pause the owner's ``resume <agent>`` ended; a later pause is not ended by it. (What lets
         # an agent run through a lab-wide pause is in the pause record, ``PauseRecord.resumed``: a restart of ``serve`` keeps it.)
         self._owner_resumed: dict[str, str | None] = {}
@@ -863,21 +863,28 @@ class Control:
         """Whether ``agent`` may not start now: a lab-wide pause or stop is in force (``state/pause.json``), or away mode keeps it back (:meth:`away_blocks`).
 
         The one test of every start that is not the owner's ``resume <agent>``: :meth:`drain` (the queue) and :meth:`replace` (and so
-        :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``_owner_resumed`` (it stays there, so the watchdog leaves it running) until the next lab-wide pause or stop
-        (:meth:`_stop_agents`). A file that cannot be read counts as a pause, so nothing starts by mistake.
+        :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``PauseRecord.resumed``
+        (it stays there, so the watchdog leaves it running) until the next pause of that agent or lab-wide pause or stop (:meth:`_stop_agents`).
+        A file that cannot be read counts as a pause (:meth:`held_by_pause`), so nothing starts by mistake.
         """
         return self.held_by_pause(agent) or self.away_blocks(agent)
 
     def held_by_pause(self, agent: str) -> bool:
-        """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began (``PauseRecord.resumed``).
+        """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began (:func:`~autoresearch.records.pause_holds`).
 
-        Raises
-        ------
-        ValueError
-            If ``state/pause.json`` cannot be read: nothing starts (the owner's lab-wide ``resume`` removes the file).
+        A ``state/pause.json`` that cannot be read holds every start, and the owner is told once, not once for each agent and cycle: ``lab.io_stalled`` (source
+        ``pause``) names the file and the cure (the lab-wide ``resume`` removes it), and is raised again only after a read has worked. Agents that run keep
+        running (:meth:`stop_if_paused` cannot tell how to end them), and the cold start (:meth:`Sessions.start_in_order`) logs one line and starts nothing.
         """
-        pause = read_pause(self.state)
-        return pause is not None and agent not in pause.resumed
+        try:
+            held = pause_holds(self.state, agent)
+        except ValueError as error:
+            if not self._pause_unreadable:
+                self._pause_unreadable = True
+                emit(self.events, "lab.io_stalled", "pause", f"state/pause.json cannot be read, so no agent starts until you run `resume`, which removes it: {error}", data={"source": "pause"})  # fmt: skip
+            return True
+        self._pause_unreadable = False
+        return held
 
     def _set_resumed(self, agent: str, resumed: bool) -> None:
         """Add ``agent`` to ``PauseRecord.resumed`` (the owner's ``resume <agent>``) or take it out (a later pause or stop of it); nothing if the lab is not paused as a whole."""
@@ -909,7 +916,10 @@ class Control:
             with self._lock:  # the lab-wide ``resume`` removes the file under it
                 if not self.held_by_pause(agent):
                     return False
-                state, reason = read_pause(self.state).ends_as
+                try:
+                    state, reason = read_pause(self.state).ends_as
+                except ValueError:  # unreadable, and reported by ``held_by_pause``: how to end the agent is unknown, so it runs on; nothing starts
+                    return False
             self.sessions.stop(agent, reason=reason, state=state)
         logger.warning("%s started as the lab was paused; ended again", agent)
         return True
@@ -1030,6 +1040,10 @@ class Control:
             agent is None
         ):  # first, so that a crash in the middle still leaves the lab paused, and before the records are read: an agent whose start began earlier is then in them, or ends itself (:meth:`stop_if_paused`)
             with self._lock:
+                if (
+                    cause != "command" and read_pause(self.state) is not None
+                ):  # the lab's own pause (usage, stall): the check of its caller was made before the usage files were read, and the owner's ``pause`` or ``stop`` that came meanwhile stands
+                    return f"the lab is paused already; {reason} changed nothing"
                 if reason != "usage":
                     end_probe(
                         self.sessions
@@ -1085,11 +1099,11 @@ class Control:
         state: str,
         wind_down: Callable[[str, float], bool] | None,
     ) -> None:
-        """``Sessions.stop`` of ``agent``, unless the stop is done: the record already says ``state`` and ``reason`` (:meth:`stop_if_paused` ended an agent that ``drain`` started from the state it was read in, as this same command would have), or it was ``running`` when the records were read and has been ended since."""
+        """``Sessions.stop`` of ``agent``, unless the stop is done: the record already says ``state`` and ``reason`` and its session is gone (:meth:`stop_if_paused` ended an agent that ``drain`` started from the state it was read in, as this same command would have), or it was ``running`` when the records were read and has been ended since."""
         with self.sessions._lock(agent):
             now = self.sessions.read_record(agent)
-            if (now.state, now.stop_reason) == (state, reason) or (was == "running" and now.state != "running"):  # fmt: skip
-                return
+            if ((now.state, now.stop_reason) == (state, reason) and not self.sessions.is_running(agent)) or (was == "running" and now.state != "running"):  # fmt: skip
+                return  # (a record that says so while its session still runs is not done: ``Sessions.stop`` refuses it, and the stop is reported as failed)
             self.sessions.stop(agent, reason=reason, state=state, wind_down=wind_down)
 
     @staticmethod
@@ -1284,7 +1298,7 @@ class Control:
             f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
         )
 
-    def replace(self, agent: str, *, note: str | None = None) -> str:
+    def replace(self, agent: str) -> str:
         """Replace a student for good (the owner's ``replace``; students only, pending Q-SESS-1): wind it down, deregister it, make its successor, give the successor its proxy socket, start it.
 
         The student is asked to wind down first, and has ``stop_grace_minutes`` to answer (:meth:`wind_down`,
@@ -1292,8 +1306,8 @@ class Control:
         else is done for the old student: its trials run on and stay charged to it and its approach (the successor owns those of a handed approach, :meth:`~autoresearch.submission.Submission.owners`); its open
         requests are closed with the reason "agent replaced" and the postdoc is told, once
         (``abandon``, :meth:`~autoresearch.flow_tools.FlowTools.close_replaced`; Q-FLOW-2, D-073); the successor starts with none
-        of them. With ``note`` (the path of the problem's handoff note in the notebook) the
-        successor's first prompt points at the note (:data:`~autoresearch.agent.HANDOFF_PROMPT`).
+        of them. The successor's first prompt points at the handoff note its predecessor wrote, if it wrote one (:meth:`Sessions.start`, from
+        ``state/agents/<old>/handoff``; the owner's command has no note of its own to give).
 
         If the successor's socket cannot be made, only this command fails: the owner is told
         (``agent.died`` about the successor), the successor stays ``stopped`` as ``created`` and
@@ -1332,12 +1346,8 @@ class Control:
                         and self.sessions.read_record(new).stop_reason == "created"
                     ):  # not started by a nested retry
                         self.sessions.start(
-                            new,
-                            note
-                            and HANDOFF_PROMPT.format(
-                                notebook=NOTEBOOK_MOUNT, note=note
-                            ),
-                        )
+                            new
+                        )  # its first message points at the predecessor's handoff note, if one wrote it (:meth:`Sessions.start`)
                         blocked = self.stop_if_paused(
                             new
                         )  # a lab-wide stop that came while it started
@@ -1699,7 +1709,7 @@ class Control:
         crash left its replacement unfinished (the record says ``replaced`` and the successor is missing or
         ``stopped`` as ``created``); a student already replaced and its successor started is left alone, so the
         replacement happens once. Not while the lab is paused: a successor would start through the pause. The
-        replacement is :meth:`replace`, the owner's command, with the note: it asks the student to wind down and
+        replacement is :meth:`replace`, the owner's command: it asks the student to wind down and
         waits up to ``stop_grace_minutes``, and then waits for sockets and memory, so it runs in a worker thread, never
         in the cycle's (a usage pause must not wait for it); a student whose replacement is under way is not started
         again. Returns the futures of the replacements begun by this call (each ends with its error, or ``None``).
@@ -1708,7 +1718,7 @@ class Control:
             return []
         records, _ = self.sessions.load()
         begun = []
-        for student, note in self.finished().items():
+        for student in self.finished():
             record = records.get(student)
             if record is None or record.state not in ("running", "replaced"):
                 continue
@@ -1723,7 +1733,7 @@ class Control:
             with self._lock:
                 if student in self._retiring:
                     continue
-                self._retiring[student] = future = self._retire_pool.submit(self._try, self.replace, student, note=note)  # fmt: skip
+                self._retiring[student] = future = self._retire_pool.submit(self._try, self.replace, student)  # fmt: skip
             future.add_done_callback(lambda _, s=student: self._retiring.pop(s, None))
             begun.append(future)
         return begun
@@ -1779,8 +1789,7 @@ class Control:
         wind-down kept in ``state/agents/<id>/wind_down`` (the deadline); the cold start did not end it
         (:meth:`Sessions.resume_all` leaves such agents alone). An agent that is still there is asked again, for
         the time that is left, and its ``wound_down`` call is accepted (the question is registered again); then its
-        session is ended and a ``replaced`` student is replaced for good (:meth:`replace`, with its handoff
-        note if it wrote one), which finishes whatever the crash left. Each step is repeatable, so a crash in
+        session is ended and a ``replaced`` student is replaced for good (:meth:`replace`), which finishes whatever the crash left. Each step is repeatable, so a crash in
         here is finished by the next cold start. The agents are handled in parallel.
         """
         pending = self.sessions.pending_wind_downs()
@@ -1788,7 +1797,7 @@ class Control:
         def finish(agent: str) -> None:
             record = self.sessions.read_record(agent)
             if record.state == "replaced":
-                self.replace(agent, note=self.finished().get(agent))
+                self.replace(agent)
             else:
                 self.sessions.stop(agent, reason=record.stop_reason or "owner_stop", state=record.state, wind_down=self.wind_down)  # fmt: skip
 

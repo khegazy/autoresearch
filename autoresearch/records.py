@@ -2170,17 +2170,36 @@ class PauseRecord(BaseModel):
 
     @property
     def ends_as(self) -> tuple[str, str]:
-        """``(state, stop_reason)`` the lab-wide command gave every agent: ``stopped`` for the owner's ``stop`` (``owner_stop``), ``paused`` for any other."""
+        """``(state, stop_reason)`` the lab-wide command gave every agent: ``stopped`` for the owner's ``stop`` (``owner_stop``), ``paused`` for any other.
+
+        A record written before ``reason`` existed (``cause`` ``command``, no ``reason``) cannot say whether it was a ``stop`` or a ``pause``: the earlier
+        code wrote the same fields for both. It reads as ``paused``/``owner_pause``, which a lab-wide ``resume`` starts as well as a ``stopped`` agent.
+        """
         reason = self.reason or (
             "owner_pause" if self.cause == "command" else self.cause
         )
         return ("stopped" if reason == "owner_stop" else "paused", reason)
 
 
+def pause_holds(state: Path, agent: str) -> bool:
+    """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began (``PauseRecord.resumed``).
+
+    The one rule of "may this agent start now?" against a pause: ``Control.held_by_pause`` (every start of the control) and
+    :meth:`Sessions.start_in_order` (the cold start) both ask it, so an agent the owner resumed comes back from a restart too.
+
+    Raises
+    ------
+    ValueError
+        If ``state/pause.json`` cannot be read (see :func:`read_pause`).
+    """
+    pause = read_pause(state)
+    return pause is not None and agent not in pause.resumed
+
+
 def read_pause(state: Path) -> PauseRecord | None:
     """Return ``state/pause.json``, or ``None`` if the lab is not paused as a whole.
 
-    The one reader of "is the lab paused?" (:meth:`Sessions.start_in_order`, ``Control.held_by_pause`` and every other).
+    The one reader of "is the lab paused?"; :func:`pause_holds` is the one rule about one agent.
 
     Raises
     ------

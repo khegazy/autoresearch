@@ -38,7 +38,11 @@ from autoresearch.durable import JsonlLog
 from autoresearch.lab_tools import make_handler
 from autoresearch.lab_view import LabView
 from autoresearch.records import RunRecord, append_decision, write_record
-from autoresearch.sessions import LabManagerConfig, admission_order
+from autoresearch.sessions import (
+    LabManagerConfig,
+    SessionStartError,
+    admission_order,
+)
 
 from helpers import make_agent, make_control, wait_for
 from test_sessions2 import SCRIPTED
@@ -850,16 +854,103 @@ def test_the_owners_resume_of_one_agent_is_kept_in_the_pause_record_until_that_a
     assert read_pause(two.sessions.state).resumed == [] and two.control.held_by_pause(S1)  # fmt: skip
 
 
-def test_a_pause_file_that_cannot_be_read_stops_every_start_loudly_and_does_not_stop_a_security_pause(
+def test_a_pause_file_that_cannot_be_read_holds_every_start_with_one_report_and_does_not_stop_a_security_pause(
+    lab, two, caplog
+):
+    """Third review, low c: nothing starts, the owner hears once (not one death per agent and cycle), running agents run on, the cold start logs one line."""
+    (two.sessions.state / "pause.json").write_text("{")
+    two.control.pause(
+        POSTDOC, reason="security"
+    )  # a pause of one agent does not read the file's exemptions
+    assert states(two)[POSTDOC] == ("paused", "security")
+    two.control.pause(S1)
+    two.control.queue.append((two.clock(), S1))
+    for _ in range(3):
+        assert two.control.drain() == ([], []) and two.control.held_by_pause(S1)  # fmt: skip
+        two.control.watchdog_cycle()
+    assert len(two.control.queue) == 1 and not two.control._start_failed
+    assert [e["data"] for e in two.events("lab.io_stalled")] == [{"source": "pause"}] and not two.events("agent.died")  # fmt: skip
+    assert "resume" in two.events("lab.io_stalled")[0]["summary"]  # fmt: skip
+    assert two.sessions.resume_all(two.sessions.load()[0]) == {} and "cannot be read" in caplog.text  # fmt: skip
+    two.control.resume()  # removes the file
+    assert not (two.sessions.state / "pause.json").exists() and states(two)[S1][0] == "running"  # fmt: skip
+    assert not two.control.held_by_pause(S1) and not two.control._pause_unreadable
+
+
+def test_the_cold_start_starts_the_agent_the_owner_resumed_during_a_pause(lab, two):
+    """Third review, medium a: ``start_in_order`` and ``Control.held_by_pause`` share one rule (``records.pause_holds``), so the resumed agent is not left for the watchdog to revive as a death."""
+    two.control.pause()
+    two.control.resume(S1)
+    two.sessions.end(
+        S1
+    )  # serve and its sessions went down (a new host); the record still says running
+    again = restarted(two)
+    assert two.sessions.resume_all(two.sessions.load()[0]) == {}
+    assert two.sessions.is_running(S1) and states(two)[POSTDOC] == ("paused", "owner_pause")  # fmt: skip
+    again.watchdog_cycle()
+    assert two.sessions.is_running(S1) and not two.events("agent.died")
+
+
+def test_a_usage_pause_does_not_replace_an_owners_stop_that_came_while_the_usage_files_were_read(
+    lab, monkeypatch
+):
+    """Third review, medium b: ``usage_cycle`` checks that no pause is in force before it reads the files; ``_stop_agents`` checks again under the lock."""
+    rig = make_control(lab, POSTDOC, S1)
+    rig.write_usage(S1, 97, 5)
+    real = control_module.read_usage_files
+
+    def read_while_the_owner_stops(homes):
+        assert rig.control.command("stop", {"hold_queue": True})["ok"]
+        return real(homes)
+
+    monkeypatch.setattr(control_module, "read_usage_files", read_while_the_owner_stops)
+    rig.control.usage_cycle()
+    pause = read_pause(rig.sessions.state)
+    assert (pause.cause, pause.hold_queue, pause.ends_as) == ("command", True, ("stopped", "owner_stop"))  # fmt: skip
+    assert "paused already" in rig.control.pause(reason="stalled") and read_pause(rig.sessions.state) == pause  # fmt: skip
+    assert not rig.events("lab.paused")[1:]  # only the owner's stop announced a pause
+
+
+def test_replace_has_no_note_of_its_own_the_pointer_comes_from_the_handoff_marker_only(
     lab, two
 ):
-    (two.sessions.state / "pause.json").write_text("{")
-    with pytest.raises(ValueError, match=r"valid JSON|EOF"):
-        two.control.held_by_pause(S1)
-    two.control.pause(
-        S1, reason="security"
-    )  # a pause of one agent does not read the file's exemptions strictly
-    assert states(two)[S1] == ("paused", "security")
+    """Third review, medium c: ``Sessions.start`` is the one place that builds the first message of a successor."""
+    with pytest.raises(TypeError):
+        two.control.replace(S1, note="problems/P-001/handoff.md")
+    (two.sessions.state / "agents" / S1 / "handoff").write_text("problems/P-001/handoff.md")  # fmt: skip
+    two.control.finished = lambda: {
+        S1: "problems/P-009/other.md"
+    }  # not read by ``replace``
+    two.control.replace(S1)
+    assert "P-001/handoff.md" in lab.container("test-lab--student1-g2")["command"][-1]
+
+
+def test_a_successor_whose_first_start_failed_is_pointed_at_the_note_when_it_is_retried(
+    lab, two
+):
+    """Third review, low a: a record ``start_failed`` is not ``created`` but its conversation has not begun; the pointer goes by "no transcript yet"."""
+    two.control.pause()
+    (two.sessions.state / "agents" / S1 / "handoff").write_text("problems/P-001/handoff.md")  # fmt: skip
+    two.control.replace(S1)
+    (two.sessions.state / "pause.json").unlink()
+    lab.control("fail_next", "3")
+    with pytest.raises(SessionStartError):
+        two.sessions.start("student1-g2")
+    assert states(two)["student1-g2"] == ("stopped", "start_failed")
+    two.sessions.start("student1-g2")
+    assert "P-001/handoff.md" in lab.container("test-lab--student1-g2")["command"][-1]
+
+
+def test_a_stop_is_not_done_while_the_session_of_the_agent_still_runs(lab, two):
+    """Third review, low e: ``Sessions.stop`` writes the record before it ends the session; a record that says so with a session still running is no stop."""
+    two.sessions.stop(S1, reason="owner_stop", state="stopped")
+    two.sessions.start(
+        S1, keep_record=True
+    )  # the record says stopped; the session runs
+    with pytest.raises(ValueError, match="stopped"):
+        two.control._stop_one(S1, "paused", reason="owner_stop", state="stopped", wind_down=None)  # fmt: skip
+    two.sessions.end(S1)
+    two.control._stop_one(S1, "paused", reason="owner_stop", state="stopped", wind_down=None)  # done: nothing to do  # fmt: skip
 
 
 def restarted(rig):

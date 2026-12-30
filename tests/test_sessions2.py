@@ -731,6 +731,9 @@ def ending(lab, monkeypatch):
     """A running postdoc and student whose approach ended and who wrote its handoff note (the control's ``finished`` says so)."""
     rig = make_control(lab, POSTDOC, S1)
     rig.control.finished = lambda: {S1: NOTE_PATH}
+    (rig.sessions.state / "agents" / S1 / "handoff").write_text(
+        NOTE_PATH
+    )  # what ``write_handoff`` leaves: the successor is pointed at it
     rig.asked = []  # the wind-downs the control asked for: (agent, seconds); the agent answers at once
     monkeypatch.setattr(rig.control, "wind_down", lambda agent, seconds: rig.asked.append((agent, seconds)) or True)  # fmt: skip
     return rig
