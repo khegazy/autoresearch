@@ -497,9 +497,10 @@ def probe_session_reading(
 NEWS_LINE = re.compile(r"\[(\S+)\] (\S+) ")
 # The one news an idle postdoc may wait for (:meth:`Control.wake`, spec Sec. 2.3 ``communication.postdoc_batch_minutes``, Plan L428): a student's request of a
 # reason that blocks no one. A student waits on the others, so they wake the postdoc at once: ``approach_note`` (no trial before it is agreed),
-# ``report_verdict`` (the report waits for its mark), ``more_budget`` (a budget stop), ``alert`` and ``fault`` (shared code or data is suspect);
+# ``report_verdict`` (the report waits for its mark), ``more_budget`` (a budget stop), ``alert`` and ``fault`` (shared code or data is suspect),
+# ``blocked`` and ``early_kill`` (in the first graduation run two students waited on one of each and the whole lab sat idle for 30 minutes, D-273);
 # so does any other event (a reply, an approval, a meeting step, a check's result, the professor's message). It is matched at the start of a line, as ``LabView.items`` writes it: text an agent wrote after the summary cannot pass for it. ``tests/test_sessions2.py`` pins the split.
-BATCHED_NEWS = re.compile(r"\[\S+\] request\.opened \S+: (?:blocked|problem_change|early_kill|early_success|overlap|refinement) request from ")  # fmt: skip
+BATCHED_NEWS = re.compile(r"\[\S+\] request\.opened \S+: (?:problem_change|early_success|overlap|refinement) request from ")  # fmt: skip
 
 
 def epoch(at: str) -> float:

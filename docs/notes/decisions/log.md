@@ -5223,7 +5223,7 @@ quiet moment instead.
   - **Low, documented (Q-PG-5).** `write_direction` asks the professor about a new title while `amend_item` changes a direction's
     title at once.
 - **Reverse if:** the owner wants a batched request to wake the postdoc sooner when a student is blocked (then take `blocked` out of
-  the batched reasons, one line).
+  the batched reasons, one line). **Done in D-273 (30 Dec):** `blocked` and `early_kill` are no longer batched.
 
 **D-269. Figures in meeting requests, one summary of a time away, and the professor's order of the open ideas (lead, 29 Dec 2026; spec Sec. 10 items 4 and 10; C-67 item 9).**
 - **Figures.** `request_professor_meeting` takes up to 3 figures, each of 1 to 5 visible trials and one `measure`, the name of a column
@@ -5408,3 +5408,61 @@ quiet moment instead.
   problems the old lab never tried the kind of method the known improvement is (the planner's reading of visible titles), so a
   run may well end without it. That is what the check measures.
 - **Reverse if:** the owner answers Q-GRAD-1 to Q-GRAD-3 otherwise; a run that has started is then stopped and restarted.
+
+**D-273. What the first graduation run showed in its first hours: a `blocked` or `early_kill` request wakes the postdoc at once; the stand-in's note comes with its materials; the boundary test reads its rate from 4000 comparisons (lead, 30 Dec 2026; checks G2 and G3, Q-GRAD-4, Q-GRAD-5).**
+- **Batching idled the lab.** The first graduation run was the first live use of the postdoc's batches (D-268). One student sent a
+  `blocked` request at 03:33 UTC and the other an `early_kill` request at 03:49. Both waited for the answer, no trial ran, and the
+  lab sat idle until `lab.idle` fired at 04:19; the stand-in passed it on and the postdoc answered both at 04:20. The requests
+  waited 47 and 31 minutes. The rule in the code already said that only a request "that blocks no one" may wait, and these two do
+  block a student.
+- **The change.** `control.BATCHED_NEWS` no longer names `blocked` and `early_kill`, so either wakes an idle postdoc at once, and
+  the wake carries whatever else waits. `problem_change`, `early_success`, `overlap` and `refinement` stay batched. The two role
+  files and the spec's settings table say the same. `early_success` has the same fields as `early_kill`, but no wait on one has
+  been seen, so it is left as it was (Q-GRAD-4). The first run keeps the code it started with; the change is deployed before the
+  second run. The runs are judged on compute and on seven days, not on minutes, so the change does not make the check easier.
+- **The stand-in changed the test settings (found and undone).** A fresh stand-in follows its role: it gives the problem and then
+  sets the test settings. In the first run it wrote its own settings in its first minutes, before the lead's typed note arrived.
+  No candidate existed yet. The lead reverted that commit in the private repository, so the files are again byte for byte the
+  ones every run shares, reloaded the lab manager, and told the stand-in, which confirmed. The script that makes an instance now
+  puts the note among the stand-in's materials, so it is read before the first step.
+- **One compute ceiling, two labs.** While the boundary test ran in the old test lab, the first run's `jobs.total_max` was set
+  to 2, so that both labs together stay within the owner's limit of 4 jobs; it goes to 4 when the boundary test has ended.
+- **The first accepted candidate.** The run's first candidate was accepted 2 hours 40 minutes after the problem was ready. The
+  independent judge (Q-GRAD-1) said "not yet": an accepted candidate exists, and it is not the known improvement. The run goes
+  on, and the judge is asked again after each later acceptance.
+- **Check G3, the boundary test.** The 200 baseline runs of P-021 in the old test lab ended at 06:11 UTC (180 new runs beside the 20 the lab had).
+  - **First reading, as the code stood.** 0.0100 accepted over 400 comparisons against the first candidate's level 0.0304: not
+    within one point, on the safe side. The same summary's resamples of the pool gave 0.0193, 0.0287 and 0.0350 (10th, 50th and
+    90th percentile), which do not contain the summary's own figure. That disagreement is what was looked into.
+  - **What it was.** The 400 comparisons are one fixed draw of pairs of groups of runs. The share accepted out of n comparisons
+    has a chance error of sqrt(p (1 - p) / n) (the standard error of a binomial share): 0.85 points at p = 0.03 and n = 400, so
+    the plan's "about 400 comparisons" cannot decide "to about one point" (Plan L1331) at this level; a rule that is exactly right
+    would be read as "not within one point" about one time in four. On the same 200 runs: 4000 comparisons give 0.0280, 20000 give
+    0.0271, and 200 other orders of the runs with 400 comparisons each give a mean of 0.0256 with a spread of 0.0078, of which 2 in
+    100 are at or below 0.0100. The first reading was a low draw. The 200 orders together are 80000 comparisons, so 0.0256 is the
+    most precise of these figures (chance error from drawing the comparisons 0.06 points; the pool-to-pool part, about 0.15
+    points on made-up data, comes on top): about half a point under the level.
+  - **Checked on made-up data** (lognormal scores, no lab data): resampling the pool with replacement does not shift the rate
+    (0.0297 against 0.0310 on the pools themselves, level 0.0304), so the resamples were not the faulty part.
+  - **The change.** `graduation.BOUNDARY_PAIRS = 4000`: the summary's rate, its resamples and its power are each read from 4000
+    comparisons (chance error 0.27 points at p = 0.03; the summary takes about 80 seconds). `acceptance.boundary_rate` and its
+    default of 400, which `what_if` uses on a problem's few noise runs, are unchanged. Neither the acceptance rule nor the pool
+    changes: only the number of comparisons drawn from the pool.
+  - **Result with it.** 0.0280 over 4000 comparisons against the level 0.0304: within one point. Pool to pool: 0.0225, 0.0269,
+    0.0308. Power at 2, 3 and 4 times delta: 0.845, 0.998, 1.000. All the larger readings (0.0256 to 0.0280) are consistent
+    with the stated level to within one point; whether the rule is truly a little on the safe side cannot be told from one pool.
+  - **The owner judges** (Q-GRAD-5). The report's G3 row now gives the number of comparisons and says "owner to judge" with a
+    pointer here. The first reading is not in the report: the summary file was written again with 4000 comparisons. It is
+    recorded in this entry, in Q-GRAD-5 and in the comment on `BOUNDARY_PAIRS`. Both readings are given because the number of comparisons was changed after the
+    first one was seen.
+- **Reviews (Opus).** Of the batching change: no high finding; two medium (the design page of the sessions still listed six
+  batched reasons; this entry did not exist yet) and two low (the example lab file's list of what wakes the postdoc; no
+  wake test for `early_kill` beyond the test of the split). Fixed, except the last: an `early_kill` request needs a trial, whose
+  approach note already wakes the postdoc in a test, so the split's own test stays the one check. Of the boundary change: no
+  high finding; the statistics were checked again on made-up data (the chance of a wrong "not within one point" from 400
+  comparisons is 0.248 by the exact binomial, and 0.0003 from 4000; the pool-to-pool part is about 0.15 points). One medium:
+  this entry and Q-GRAD-5 said the report carried both readings, which it did not; the row and the texts are corrected. Three
+  low, fixed: "on the safe side" overstated; the test pinned the number of comparisons for one of the three calls; a sentence
+  of the summary's docstring. Third pass, on those fixes: no high or medium finding; five low (the row's new text was not
+  asserted; the rate was printed unrounded; three wordings), fixed.
+- **Reverse if:** the owner answers Q-GRAD-4 or Q-GRAD-5 otherwise.

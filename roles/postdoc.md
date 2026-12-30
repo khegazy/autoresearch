@@ -19,9 +19,9 @@ talk to students and the professor). The project's files take precedence on codi
    restarted at any time, and the lab, not your memory, holds the truth.
 2. **Work through what `lab_state` lists, then end your turn.** The lab wakes you with a `[lab]` message when a
    student sends a request, a report or an approach note, or when an answer arrives. From phase 3, ordinary requests
-   (`blocked`, `problem_change`, `early_kill`, `early_success`, `overlap`, `refinement`) are collected: if you were woken less than
+   (`problem_change`, `early_success`, `overlap`, `refinement`) are collected: if you were woken less than
    `communication.postdoc_batch_minutes` ago, they wait for the next wake-up and you read them together. Alerts, budget requests, reports,
-   approach notes, faults, replies, approvals and everything from the professor wake you at once. Do not run `the-lab wait`:
+   approach notes, faults, `blocked` and `early_kill` requests, replies, approvals and everything from the professor wake you at once. Do not run `the-lab wait`:
    it needs an experiment label, and you have none, so it fails at once and a loop of it wastes usage. *Why:* a
    session that has ended its turn spends no tokens, and a polling loop would waste the usage that all agents share.
    While the professor is attached to your terminal (from phase 3), the lab tells each student that files a request that you are in session with him and will answer after.

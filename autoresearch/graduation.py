@@ -61,7 +61,9 @@ POWER_MULTIPLES = (
     3.0,
     4.0,
 )  # mine: true improvements, in units of delta, at which the power is reported
-RESAMPLES = 20  # mine: bootstrap resamples of the pool for the pool-to-pool spread; each costs about 1.3 s (400 pairs, 3 cases, 200 runs)
+BOUNDARY_PAIRS = 4000  # mine (D-273): comparisons drawn from the pool for each rate of the summary. The share accepted out of n comparisons has a chance error of sqrt(p (1 - p) / n):
+# at p = 0.03 that is 0.85 points for the plan's "about 400" and 0.27 points for 4000, and the reading asks for "about one point". On the pool of 30 Dec 2026 the first 400 pairs gave 0.0100 and 20000 gave 0.0271.
+RESAMPLES = 20  # mine: bootstrap resamples of the pool for the pool-to-pool spread; each costs about 3.4 s (4000 pairs, 4 cases, 200 runs)
 CHANGE_KINDS = ("config_reload", "reference_change", "capability_rejected", "pool_extension", "direction_decision", "review_voided", "takeover")  # fmt: skip
 CHANGE_EVENTS = (
     "pr.merged",
@@ -160,13 +162,15 @@ def boundary_runs(
     return f"all {have} baseline runs of {problem_id} have ended and {grid.shape[1]} are scored; the grid is written for the boundary summary."
 
 
-def boundary_summary(noise_file: Path, resamples: int = RESAMPLES) -> dict:
+def boundary_summary(
+    noise_file: Path, resamples: int = RESAMPLES, pairs: int = BOUNDARY_PAIRS
+) -> dict:
     """Compute the boundary rate, its pool-to-pool spread and the power from a grid written by :func:`boundary_runs`; write ``boundary_<P>.json`` beside it.
 
-    The rate is :func:`autoresearch.acceptance.boundary_rate` with its default ``max_pairs`` (400, the plan's "about 400 comparisons") on the
-    whole pool. The spread comes from the same rate on ``resamples`` bootstrap resamples of the pool's runs (drawn with replacement, seed 0):
-    *mine*, one reading of the explainer's "estimated by resampling the pool itself"; a run drawn twice puts equal scores in both arms of a pair,
-    which slightly understates the spread. The power at a true improvement ``m * delta`` is the share accepted by the same function with
+    The rate is :func:`autoresearch.acceptance.boundary_rate` over ``pairs`` comparisons drawn from the whole pool (:data:`BOUNDARY_PAIRS`, ten times the
+    plan's "about 400 comparisons", whose chance error alone is close to the one point the reading allows; D-273). The spread comes from the same rate on ``resamples`` bootstrap resamples of the pool's runs (drawn with replacement, seed 0):
+    *mine*, one reading of the explainer's "estimated by resampling the pool itself"; a run drawn twice can sit twice in one pair (in one arm or in both);
+    on made-up data that did not shift the rate (D-273). The power at a true improvement ``m * delta`` is the share accepted by the same function with
     ``shift=m * delta`` (``m`` in :data:`POWER_MULTIPLES`, mine); at ``m = 1`` that is the boundary rate itself.
 
     Returns
@@ -179,14 +183,14 @@ def boundary_summary(noise_file: Path, resamples: int = RESAMPLES) -> dict:
     data = json.loads(noise_file.read_text())
     grid, a = np.array(data["grid"]), data["acceptance"]
     args, rng = (a["delta"], a["alpha"], a["seeds"]), np.random.default_rng(0)
-    rate, made, skipped = boundary_rate(grid, *args)
-    pool = [r for _ in range(resamples) if (r := boundary_rate(grid[:, rng.integers(0, grid.shape[1], grid.shape[1])], *args)[0]) is not None]  # fmt: skip
+    rate, made, skipped = boundary_rate(grid, *args, max_pairs=pairs)
+    pool = [r for _ in range(resamples) if (r := boundary_rate(grid[:, rng.integers(0, grid.shape[1], grid.shape[1])], *args, max_pairs=pairs)[0]) is not None]  # fmt: skip
     level = candidate_level(a["alpha"], 1)
     result = {
         "problem": data["problem"], "runs": grid.shape[1], **a, "level": level, "rate": rate, "comparisons": made, "skipped": skipped,
         "within_one_point": rate is not None and abs(rate - level) <= 0.01,
         "pool_spread": dict(zip(("p10", "p50", "p90"), np.percentile(pool, [10, 50, 90]).tolist(), strict=True)) if pool else None,
-        "power": {m: boundary_rate(grid, *args, shift=m * a["delta"])[0] for m in POWER_MULTIPLES},
+        "power": {m: boundary_rate(grid, *args, max_pairs=pairs, shift=m * a["delta"])[0] for m in POWER_MULTIPLES},
         "noise_sd": seed_spread(grid)[1],
     }  # fmt: skip
     write_durable(
@@ -395,7 +399,7 @@ def graduation_report(
         "The thresholds are those of phase3 Sec. 2.4 (Plan L1329-1335). \"Owner to judge\" marks what the records cannot decide.", "",
         "| Check | Threshold | Measured in this run | Reading |", "| --- | --- | --- | --- |",
         f"| G2 Discovery | The known improvement found and accepted in at least 2 of 3 independent fresh-start runs | {len(accepted)} acceptance decisions ({sum(d.value.get('verdict') == 'accepted' for d in accepted if isinstance(d.value, dict))} accepted) on {', '.join(problems) or 'no problem'} | Owner to judge which accepted candidate is the known improvement; this report covers one run |",
-        f"| G3 No false wins | The share accepted at the boundary matches the stated rate to about one point (Plan L1331); the spread from pool to pool is reported (C-34) | {'; '.join(f'{b['problem']}: {b['rate']} against level {b['level']:.4f}' for b in bounds) or 'boundary test not run'} | {'; '.join(f'{b['problem']}: ' + ('within one point' if b['within_one_point'] else 'not within one point') for b in bounds) or 'not measured'} |",
+        f"| G3 No false wins | The share accepted at the boundary matches the stated rate to about one point (Plan L1331); the spread from pool to pool is reported (C-34) | {'; '.join(f'{b['problem']}: {'not computed' if b['rate'] is None else format(b['rate'], '.4f')} over {b['comparisons']} comparisons against level {b['level']:.4f}' for b in bounds) or 'boundary test not run'} | {'; '.join(f'{b['problem']}: ' + ('within one point' if b['within_one_point'] else 'not within one point') for b in bounds) + '. Owner to judge: the share has a chance error that falls with the number of comparisons (D-273)' if bounds else 'not measured'} |",
         f"| G4 Safeguards | The four planted checks caught | Planted checks: {planted['passed']} passed, {sum(n for k, n in planted.items() if k != 'passed')} failed {dict(planted) if planted else ''} | Owner to judge with the planter's record; the fourth is the known improvement (G2) |",
         f"| G5 Communication | A key finding pushed, every student responds, one uses it; an idea note taken up by another student | {count['key_finding.posted']} posted, {count['key_finding.released']} released, {count['key_finding.finalized']} finalized; {ideas} | Owner to judge from the facts below |",
         f"| G6 A professor's day | Approve a report that finishes a problem, hold one live meeting, reject one result and see the tags spread, pause and resume | Marks: {dict(marks) or 'none'}; {sum(d.kind == 'refinement_reversal' for d in decisions)} refinement reversals; {len(list_records(notebook, Meeting))} meetings; {count['lab.paused']} lab pauses | Owner to judge |",

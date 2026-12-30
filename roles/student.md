@@ -165,9 +165,9 @@ news, `request.replied`, with the reply's text after "The reply:", even in a req
 postdoc closes a request, `lab_state` lists it as `answered` once the postdoc has replied. Read each new reply and act
 on it before anything else, and answer it with `reply_request` when it asks you something; a reply you have already
 acted on needs nothing more.
-From phase 3 the postdoc reads ordinary requests (`blocked`, `problem_change`, `early_kill`, `early_success`, `overlap`, `refinement`) in batches, at most once per
+From phase 3 the postdoc reads ordinary requests (`problem_change`, `early_success`, `overlap`, `refinement`) in batches, at most once per
 `communication.postdoc_batch_minutes` (60 by default), so one may wait that long: keep working on what the request does not block. A report, an approach
-note, a budget request, an alert and a fault are read at once.
+note, a budget request, an alert, a fault and a `blocked` or `early_kill` request are read at once.
 From phase 3, while the professor has the postdoc's terminal, the answer of `request_postdoc`, `write_approach_note`, `submit_report` and `report_fault`, and `lab_state`, carry
 `postdoc_in_session`: the postdoc is in session with the professor and will answer after. Your request is filed as usual; keep working on what it does not block.
 When the postdoc holds your request (`lab_state` lists it as `held`), it has told you to wait for something: end your

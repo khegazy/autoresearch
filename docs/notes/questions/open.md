@@ -157,3 +157,41 @@ never collide.
 - **Lead's ruling while unanswered (30 Dec):** (a). The runs go one after another. A run ends when its G2 outcome is settled or its
   budget or its seven days end; the professor's day (G6) is held in the first run after its outcome is settled.
 - **Your answer:**
+
+## Q-GRAD-4. Which student requests may wait for the postdoc's next batch?
+
+- **Asked by:** the lead, 30 Dec 2026 (D-273).
+- **Why it is asked.** From phase 3 the postdoc reads "ordinary" student requests in batches, at most once in
+  `communication.postdoc_batch_minutes` (60 by default; Plan L428, D-268). The first graduation run was the first live use. One
+  student sent a `blocked` request at 03:33 UTC and the other an `early_kill` request at 03:49; both then waited, nothing ran, and
+  the lab sat idle until the lab's own idle notice fired at 04:19 and the stand-in passed it on. The postdoc answered both at 04:20.
+  The first request waited 47 minutes and the second 31.
+- **Options.**
+  - (a) `blocked` and `early_kill` wake the postdoc at once; `problem_change`, `early_success`, `overlap` and `refinement` stay
+    batched.
+  - (b) As (a), and `early_success` also wakes it at once. It has the same fields as `early_kill`; no wait on one has been seen.
+  - (c) Keep all six batched and lower the setting (15 minutes, say) in each lab's file.
+  - (d) No batching (`postdoc_batch_minutes: 0`).
+- **Recommendation:** (a). It follows what was seen and keeps the batching for the requests that block no one.
+- **Lead's ruling while unanswered (30 Dec):** (a), built in D-273. The first graduation run keeps the code it started with; the
+  change goes live before the second run.
+- **Your answer:**
+
+## Q-GRAD-5. Does the boundary test's reading from 4000 comparisons decide check G3?
+
+- **Asked by:** the lead, 30 Dec 2026 (D-273).
+- **Why it is asked.** Check G3 passes when the share accepted at the boundary "matches the stated rate to about one point". The
+  first reading, from the plan's "about 400 comparisons", was 0.0100 against the stated 0.0304: fewer false wins than stated, and
+  not within one point. I looked into it because the same summary's resamples disagreed with it. With 400 comparisons the share
+  has a chance error of 0.85 points, so that number of comparisons cannot decide "about one point". From the same 200 baseline
+  runs, 4000 comparisons give 0.0280, 20000 give 0.0271 and 80000 give 0.0256, all within one point. I changed the summary to 4000 comparisons
+  after seeing the first reading, which is why you are asked.
+- **Options.**
+  - (a) The reading from 4000 comparisons decides: G3 is met (0.0280 against 0.0304).
+  - (b) The first reading stands: G3 is not met by the letter, although the rule accepts fewer false wins than it states.
+  - (c) A second, independent pool of 200 baseline runs (about 2 node-hours) and both pools read with 4000 comparisons.
+- **Recommendation:** (a). The pool and the acceptance rule are unchanged; more comparisons from the same runs measure the same
+  rate with less chance error.
+- **Lead's ruling while unanswered (30 Dec):** (a). Both readings are in D-273; the graduation report's G3 row gives the number of
+  comparisons and says "owner to judge", and it cannot show the first reading, because the summary file was written again.
+- **Your answer:**
