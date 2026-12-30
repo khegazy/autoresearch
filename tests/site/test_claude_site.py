@@ -297,7 +297,7 @@ def test_s4_the_labs_stop_verdict_blocks_the_end_of_a_turn_until_it_allows_it(si
         sessions.start(AGENT, "Reply with the single word OK and nothing else.")
         entries = wait_turns(sessions, AGENT, 3)
         asked = [p for p, _ in proxy.requests].count("/lab/v1/hooks/stop")
-        texts = [b["text"] for b in blocks(entries, "text")]
+        texts = [b["text"] for e in entries if e.get("type") == "assistant" for b in e["message"].get("content") or [] if isinstance(b, dict) and b.get("type") == "text"]  # fmt: skip  # the agent's replies, not the prompts and hook feedback
         print(f"S4: Stop asked {asked} times; replies {texts}; {summary(entries)}")
         sessions.end(AGENT)
     finally:
