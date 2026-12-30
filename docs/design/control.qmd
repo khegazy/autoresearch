@@ -315,7 +315,9 @@ Each item is a choice I made, with its reason, for the owner to overrule.
 - **The wind-down is a message answered by a lab tool** (Section 3), because the specification gives no channel (Q-CTRL-1 (c); it was a nonce file until G25).
 - **`state/pause.json` is new.** The specification has `lab_manager.paused` in the state file's
   list but no record that survives a restart of `serve` and that package 9b can read; `queue_held`
-  reads it.
+  reads it. It is the one answer to "is the lab paused?" (`records.read_pause`; the cold start and
+  `Control.held_by_pause` read it too), and it also keeps the reason the agents were given and the agents
+  the owner resumed by name, so a restart of `serve` forgets neither.
 - **Owner `resume` is not staggered; usage unpause is.** The owner's `resume` starts everything in
   admission order at once (waiting for memory), because the owner chose the moment; the stagger
   exists to spread a usage limit's recovery.
