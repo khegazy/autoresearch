@@ -933,6 +933,29 @@ def test_the_lab_wide_resume_and_the_queue_start_a_queued_successor_once(
     assert starts == ["cycle"] and states(two)[new][0] == "running"
 
 
+def test_a_stop_whose_agent_was_started_and_ended_again_meanwhile_is_not_reported_as_failed(
+    lab, two, monkeypatch
+):
+    """Second review, low 3: the records say ``paused``, a ``drain`` starts it and ``stop_if_paused`` ends it as this same stop would; ``stopped -> stopped`` is not a failure."""
+    two.control.pause(S1)
+    real, done = two.sessions.load, []
+
+    def load():
+        records = real()
+        if (
+            two.sessions.state / "pause.json"
+        ).exists() and not done:  # the stop's own read, after it wrote the file
+            done.append(1)
+            two.sessions.start(S1)
+            assert two.control.stop_if_paused(S1)
+        return records
+
+    monkeypatch.setattr(two.sessions, "load", load)
+    assert two.control.stop() == "2 of 2 agents stopped"
+    monkeypatch.undo()
+    assert states(two) == {POSTDOC: ("stopped", "owner_stop"), S1: ("stopped", "owner_stop")}  # fmt: skip
+
+
 @pytest.mark.parametrize("lost", ["a later stop", "a restart of serve"])
 def test_a_successor_made_during_a_pause_is_started_by_the_lab_wide_resume_even_if_its_queue_entry_is_lost(
     lab, two, lost
