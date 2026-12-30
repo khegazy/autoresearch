@@ -1392,3 +1392,9 @@ def test_files_named_by_id_are_listed_by_the_number_in_the_name_beyond_the_id_wi
         "AR-10000",
         "AR-9999",
     ]  # the text order it replaces
+
+
+def test_a_name_with_a_non_ascii_digit_is_sorted_as_text_not_refused():
+    """``"²".isdigit()`` is true and ``int("²")`` raises: only the digits 0 to 9 are numbers (the split cuts there, so a part of ``²`` alone is text)."""
+    names = [Path("²"), Path("10"), Path("9")]
+    assert [p.as_posix() for p in sorted(names, key=records.numeric_order)] == ["9", "10", "²"]  # fmt: skip

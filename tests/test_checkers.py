@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from autoresearch.checkers import ANSWER_KEYS, Checkers, SubmitReview, not_covered
-from autoresearch.control import Control, UsageConfig
+from autoresearch.control import Control, PauseRecord, UsageConfig
 from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import HELD, ExtendPool
 from autoresearch.lab_tools import Refusal, make_handler
@@ -497,8 +497,10 @@ def test_the_cold_start_starts_each_assignment_once_through_the_queue(rig):
 def test_the_cold_start_starts_no_waiting_checker_while_the_lab_is_paused(rig, lab):
     agent_id = rig.skeptic()
     (rig.sessions.state / "pause.json").write_text(
-        "{}"
-    )  # any pause record: the file is what counts
+        PauseRecord(
+            cause="command", since="2026-12-29T00:00:00Z", hold_queue=False
+        ).model_dump_json()
+    )
     assert (
         rig.sessions.resume_all(rig.sessions.load()[0]) == {} and not lab.containers()
     )

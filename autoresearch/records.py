@@ -1111,7 +1111,7 @@ def numeric_order(path: Path) -> list[str | int]:
     The one key for every sort of files named by id: :func:`glob_records`, ``Submission.approvals``, ``Submission.open_alerts`` and the graduation report.
     """
     return [
-        int(part) if part.isdigit() else part
+        int(part) if part.isascii() and part.isdigit() else part
         for part in re.split(r"([0-9]+)", path.as_posix())
     ]
 
@@ -2142,3 +2142,54 @@ def write_state_json(path: Path, model: Strict, *, overwrite: bool = False) -> N
 def read_state_json[M: Strict](path: Path, model: type[M]) -> M:
     """Read a JSON state record and validate it (unknown fields, truncation and NaN fail)."""
     return model.model_validate_json(path.read_bytes())
+
+
+PAUSE_CAUSES = (
+    "usage",
+    "command",
+    "stalled",
+)  # ``PauseRecord.cause``; a ``reason`` that is none of them (``owner_pause``, ``security``) is a ``command``
+
+
+class PauseRecord(BaseModel):
+    """``state/pause.json``: the whole lab is paused or stopped (absent otherwise).
+
+    ``trigger`` is the reading that caused a usage pause: ``{"agent", "window", "percent"}``. ``reason`` is the ``stop_reason`` the
+    lab-wide command gave every agent (``None``: the ``cause``, or ``owner_pause`` for a ``command``); with the cause it says how an agent
+    that runs through the pause is ended again (:attr:`ends_as`), so a restart of ``serve`` does not forget it. ``resumed`` are the agents
+    the owner's ``resume <agent>`` brought back during this pause; they may run through it.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    cause: Literal[*PAUSE_CAUSES]
+    since: Time
+    hold_queue: bool
+    trigger: dict[str, Any] | None = None
+    reason: str | None = None
+    resumed: list[str] = []
+
+    @property
+    def ends_as(self) -> tuple[str, str]:
+        """``(state, stop_reason)`` the lab-wide command gave every agent: ``stopped`` for the owner's ``stop`` (``owner_stop``), ``paused`` for any other."""
+        reason = self.reason or (
+            "owner_pause" if self.cause == "command" else self.cause
+        )
+        return ("stopped" if reason == "owner_stop" else "paused", reason)
+
+
+def read_pause(state: Path) -> PauseRecord | None:
+    """Return ``state/pause.json``, or ``None`` if the lab is not paused as a whole.
+
+    The one reader of "is the lab paused?" (:meth:`Sessions.start_in_order`, ``Control.held_by_pause`` and every other).
+
+    Raises
+    ------
+    ValueError
+        If the file exists but is not a valid record.
+    """
+    try:
+        return PauseRecord.model_validate_json(
+            (state / "pause.json").read_bytes()[:65536]
+        )
+    except FileNotFoundError:
+        return None

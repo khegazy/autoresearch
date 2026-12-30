@@ -54,6 +54,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from autoresearch.agent import (
     AGENT_HOME,
     FIRST_PROMPT,
+    HANDOFF_PROMPT,
     HOOK_SECONDS,
     LAB_NAME,
     READ_DIRS,
@@ -74,7 +75,13 @@ from autoresearch.durable import tail_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.pings import HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
-from autoresearch.records import AGENT_RE, BUDGET_NEEDED, Assignment, read_state_json
+from autoresearch.records import (
+    AGENT_RE,
+    BUDGET_NEEDED,
+    Assignment,
+    read_pause,
+    read_state_json,
+)
 from autoresearch.trial import _IMAGE, podman_env, utc_now, write_durable
 
 logger = logging.getLogger(__name__)
@@ -776,10 +783,6 @@ class Sessions:
         token = (self.state / "agents" / agent_id / "proxy_token").read_text().strip()
         return Agent(agent_id, role, token, self.read_record(agent_id).lab_api_agent_id)
 
-    def paused(self) -> bool:
-        """Whether the whole lab is paused or stopped: ``state/pause.json`` exists (:class:`~autoresearch.control.PauseRecord`). A file that cannot be read counts as a pause."""
-        return (self.state / "pause.json").exists()
-
     def _lock(self, agent_id: str) -> threading.RLock:
         return self._locks.setdefault(agent_id, threading.RLock())
 
@@ -1075,8 +1078,8 @@ class Sessions:
         Parameters
         ----------
         prompt : str or None
-            The first message (``claude``'s positional argument, G24); ``None``: the default of
-            :func:`autoresearch.agent.agent_run_command`.
+            The first message (``claude``'s positional argument, G24); ``None``: the pointer to the handoff note of the student's predecessor if this is
+            its first start and the predecessor wrote one (``state/agents/<predecessor>/handoff``), else the default of :func:`autoresearch.agent.agent_run_command`.
         restart_reason : str or None
             Given by :meth:`nudge` for a restart of a session that ended its turn (a record that says
             ``running`` is otherwise a crash of the lab manager: ``lab_restart``, mid-turn).
@@ -1100,6 +1103,10 @@ class Sessions:
             record = self.read_record(agent_id)
             if not keep_record and "running" not in TRANSITIONS[record.state]:
                 raise ValueError(f"{agent_id} is {record.state} and cannot start")
+            if (
+                prompt is None and record.stop_reason == "created"
+            ):  # a successor never started, whoever starts it (``replace``, the queue, the cold start): its predecessor's handoff note, if one wrote it (``FlowTools.write_handoff``)
+                prompt = next((HANDOFF_PROMPT.format(notebook=NOTEBOOK_MOUNT, note=m.read_text()) for m in (self.state / "agents").glob("*/handoff") if self.successor(m.parent.name) == agent_id), None)  # fmt: skip
             free = free_memory_gib()
             if free < self.config.admission_min_free_gib:
                 raise AdmissionDelayed(
@@ -1693,7 +1700,7 @@ class Sessions:
         """Start agents in admission order, waiting while free memory is short.
 
         With ``records`` (what the caller read when it chose the agents), an agent is skipped if its state or ``stop_reason`` has changed
-        since, or if a lab-wide pause or stop is in force (:meth:`paused`). Both are checked under the agent's lock, again before every
+        since, or if a lab-wide pause or stop is in force (``state/pause.json``, :func:`~autoresearch.records.read_pause`; one that cannot be read is a failure of the agent). Both are checked under the agent's lock, again before every
         start and every retry after a wait for memory, so a ``stop`` or ``pause`` that comes meanwhile is not undone.
 
         Each agent waits until :meth:`start` admits it, so a later agent never starts before
@@ -1712,7 +1719,7 @@ class Sessions:
                 try:
                     with self._lock(agent_id):
                         now = self.read_record(agent_id)
-                        if records is None or ((now.state, now.stop_reason) == (records[agent_id].state, records[agent_id].stop_reason) and not self.paused()):  # fmt: skip
+                        if records is None or ((now.state, now.stop_reason) == (records[agent_id].state, records[agent_id].stop_reason) and read_pause(self.state) is None):  # fmt: skip
                             self.start(agent_id)
                     break
                 except AdmissionDelayed as delay:
