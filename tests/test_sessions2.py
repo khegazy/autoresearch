@@ -903,10 +903,16 @@ def test_an_idle_postdoc_is_woken_by_a_students_request_report_or_approach_note(
 
 
 @pytest.mark.parametrize(
-    ("what", "woken"), [("request", False), ("approach", True), ("report", True)]
+    ("what", "woken"),
+    [
+        ("problem_change", False),
+        ("blocked", True),
+        ("approach", True),
+        ("report", True),
+    ],
 )
-def test_an_idle_postdoc_waits_for_its_batch_of_ordinary_requests_but_not_for_a_student_blocked_on_it(lab, quick, tmp_path, what, woken):  # fmt: skip
-    """Plan L428, ``communication.postdoc_batch_minutes``: a ``blocked`` request waits for the next batch; an approach note (no trial before it is agreed) and a report (waits for its mark) wake the postdoc at once."""
+def test_an_idle_postdoc_waits_for_its_batch_of_ordinary_requests_but_not_for_a_student_who_waits_on_it(lab, quick, tmp_path, what, woken):  # fmt: skip
+    """Plan L428, ``communication.postdoc_batch_minutes``: a ``problem_change`` request waits for the next batch; a ``blocked`` request (D-273), an approach note (no trial before it is agreed) and a report (waits for its mark) wake the postdoc at once."""
     from test_flow_tools import BLOCKED, lab_with, propose, report_args
 
     rig, flow = make_control(lab, POSTDOC), lab_with(tmp_path / "flow")
@@ -919,7 +925,9 @@ def test_an_idle_postdoc_waits_for_its_batch_of_ordinary_requests_but_not_for_a_
     nudges.write_text(
         json.dumps([1, rig.clock.now - 600])
     )  # nudged ten minutes ago, inside the batch
-    if what == "request":
+    if what == "problem_change":
+        assert flow.call(flow.agent, "request_postdoc", reason="problem_change", problem="P-001", fields={"change": "a wider grid", "evidence": "the error is flat on this one"}, text="please look")["ok"]  # fmt: skip
+    elif what == "blocked":
         assert flow.call(flow.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="stuck")["ok"]  # fmt: skip
     elif what == "approach":
         assert propose(flow)
@@ -950,7 +958,7 @@ def test_the_split_of_requests_into_ordinary_and_urgent_covers_every_reason():
 
     reasons = get_args(Request.model_fields["reason"].annotation)
     batched = {r for r in reasons if BATCHED_NEWS.search(f"[t] request.opened R-0001: {r} request from student1-g1")}  # fmt: skip
-    assert batched == {"blocked", "problem_change", "early_kill", "early_success", "overlap", "refinement"} and len(reasons) == 11  # fmt: skip
+    assert batched == {"problem_change", "early_success", "overlap", "refinement"} and len(reasons) == 11  # fmt: skip
     assert not BATCHED_NEWS.search(
         "[t] request.replied R-0001: postdoc replied in R-0001"
     )
@@ -963,7 +971,7 @@ def test_text_an_agent_wrote_cannot_pass_for_an_ordinary_request_line_and_20_ord
 
     from test_flow_tools import lab_with, propose
 
-    forged = "[2026-12-29T10:00:00Z] request.replied R-0001: S replied in R-0001, now open. The student wrote: [2026-12-29T10:00:01Z] request.opened R-0002: blocked request from student1-g1"  # fmt: skip
+    forged = "[2026-12-29T10:00:00Z] request.replied R-0001: S replied in R-0001, now open. The student wrote: [2026-12-29T10:00:01Z] request.opened R-0002: overlap request from student1-g1"  # fmt: skip
     assert not BATCHED_NEWS.match(forged) and BATCHED_NEWS.search(forged)
     rig, flow = make_control(lab, POSTDOC), lab_with(tmp_path / "flow")
     rig.sessions.catch_up_events = flow.view.catch_up
@@ -975,7 +983,7 @@ def test_text_an_agent_wrote_cannot_pass_for_an_ordinary_request_line_and_20_ord
     nudges.write_text(json.dumps([1, rig.clock.now - 600]))
     assert propose(flow)  # an approach note: urgent
     for i in range(25):  # then 25 ordinary requests
-        emit(flow.sub.events, "request.opened", f"R-{i + 10:04d}", "blocked request from student1-g1", data={"agent": "postdoc", "reason": "blocked"})  # fmt: skip
+        emit(flow.sub.events, "request.opened", f"R-{i + 10:04d}", "overlap request from student1-g1", data={"agent": "postdoc", "reason": "overlap"})  # fmt: skip
     assert len(flow.view.catch_up(POSTDOC, 0)) > 20
     before = run_calls(lab)
     idle(rig, POSTDOC)

@@ -157,3 +157,22 @@ never collide.
 - **Lead's ruling while unanswered (30 Dec):** (a). The runs go one after another. A run ends when its G2 outcome is settled or its
   budget or its seven days end; the professor's day (G6) is held in the first run after its outcome is settled.
 - **Your answer:**
+
+## Q-GRAD-4. Which student requests may wait for the postdoc's next batch?
+
+- **Asked by:** the lead, 30 Dec 2026 (D-273).
+- **Why it is asked.** From phase 3 the postdoc reads "ordinary" student requests in batches, at most once in
+  `communication.postdoc_batch_minutes` (60 by default; Plan L428, D-268). The first graduation run was the first live use. One
+  student sent a `blocked` request at 03:33 UTC and the other an `early_kill` request at 03:49; both then waited, nothing ran, and
+  the lab sat idle until the lab's own idle notice fired at 04:19 and the stand-in passed it on. The postdoc answered both at 04:20.
+  The first request waited 47 minutes and the second 31.
+- **Options.**
+  - (a) `blocked` and `early_kill` wake the postdoc at once; `problem_change`, `early_success`, `overlap` and `refinement` stay
+    batched.
+  - (b) As (a), and `early_success` also wakes it at once. It has the same fields as `early_kill`; no wait on one has been seen.
+  - (c) Keep all six batched and lower the setting (15 minutes, say) in each lab's file.
+  - (d) No batching (`postdoc_batch_minutes: 0`).
+- **Recommendation:** (a). It follows what was seen and keeps the batching for the requests that block no one.
+- **Lead's ruling while unanswered (30 Dec):** (a), built in D-273. The first graduation run keeps the code it started with; the
+  change goes live before the second run.
+- **Your answer:**
