@@ -45,6 +45,7 @@ from autoresearch.records import (
     Approach,
     Candidate,
     Commit,
+    Intent,
     Problem,
     Report,
     Request,
@@ -101,6 +102,7 @@ class NominateCandidate(Strict):
 
     approach: ident("A")
     commit: Commit
+    problem: ident("P") | None = None
 
 
 class Reference(NamedTuple):
@@ -376,6 +378,9 @@ class TrialTools:
 
         Checks, in this order: the approach is the caller's and agreed (a peer's looks unknown);
         the caller is not paused; a trial of the approach ran this commit, so the lab holds it;
+        a ``problem`` other than the approach's own (phase 3, R5-24) is one the approach's intent answered ``addresses`` (then everything below
+        is that problem's: its numbering, ``full_evals``, pool, reference and the one acceptance rule of the lab; no other path is taken, and
+        ``FlowTools.credit_refunds`` refunds the approach if the candidate is accepted);
         the commit is not already a candidate (unless its one earlier candidate was released as ``not_judged``, and then once only, D-090); Phase 1's placeholder review (from phase 2 a passed review must
         cover the commit: otherwise the lab starts one, :meth:`~autoresearch.checkers.Checkers.require`); ``acceptance.delta`` is set; ``budget.problem.full_evals``
         is not used up; the case set is complete; the problem pool and the site's budget cover the
@@ -401,8 +406,8 @@ class TrialTools:
         Raises
         ------
         Refusal
-            ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the case set is
-            incomplete, or two job slots exceed ``jobs.total_max``, or, at phase 2, the commit is new and fails the lab's tree check against ``main`` so no review can start, D-184), ``review_pending``, ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered``,
+            ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the ``problem`` is not one the intent addresses, or the approach refines the baseline, or that problem is not ready or is closed; the case set is
+            incomplete, or two job slots exceed ``jobs.total_max``, or, at phase 2, the commit is new and fails the lab's tree check against ``main`` so no review can start, D-184), ``review_pending``, ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered`` (also: a ``problem`` before phase 3),
             ``full_evals_exhausted``, ``budget_problem`` or ``budget_site``.
         """
         sub, lab = self.sub, self.sub.lab
@@ -426,7 +431,26 @@ class TrialTools:
         ]
         if not own:
             raise Refusal("invalid", f"no trial of {approach.id} ran commit {arguments.commit[:12]}; submit one at that commit first")  # fmt: skip
-        problem, _ = sub.find(Problem, approach.problem)
+        problem, _ = sub.find(Problem, arguments.problem or approach.problem)
+        if (
+            problem.id != approach.problem
+        ):  # judged on another problem (phase 3, R5-24): that problem's reference, numbering, full evaluations, pool and, if accepted, the refund (``FlowTools.credit_refunds``)
+            if lab.lab.phase < 3:
+                raise Refusal(
+                    "not_offered",
+                    "a candidate is judged on another problem from phase 3",
+                )
+            answer = (
+                sub.find(Intent, approach.intent)[0].other_problems.get(problem.id)
+                if approach.intent
+                else None
+            )
+            if answer is None or answer.answer != "addresses" or approach.refines:
+                raise Refusal("invalid", f"{approach.id} may be judged on {problem.id} only if its intent answered that it addresses {problem.id}, and not as a refinement of the baseline")  # fmt: skip
+            if (
+                problem.id not in sub.ready or problem.id in sub.closed_problems()
+            ):  # an open problem only: its opening runs are over (spec Sec. 5.5.5) and the professor has not closed it
+                raise Refusal("invalid", f"{problem.id} is not open for candidates: its opening runs are not finished, or the professor closed it")  # fmt: skip
         existing = self.candidates(problem.id)
         # A commit may be nominated once more, and only after its earlier candidate was released as ``not_judged``: that verdict means
         # the hidden evaluation ended without a judgment, which the lab's fault or the commit's own failure can cause, and the lab does
@@ -443,6 +467,11 @@ class TrialTools:
             raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} has been nominated twice, the most a commit may be")  # fmt: skip
         if any(not (c.id in released and c.verdict == "not_judged") for c in same):
             raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} is already a candidate")  # fmt: skip
+        # On a problem that is not the approach's own, one nomination only (R5-24; a problem's ``full_evals`` and pool belong to its own students): a
+        # candidate released as ``not_judged`` does not count, but two of them end it. What the student sees of its own candidates is all this reads.
+        theirs = [c for c in existing if c.approach == approach.id]
+        if problem.id != approach.problem and (len(theirs) >= 2 or any(not (c.id in released and c.verdict == "not_judged") for c in theirs)):  # fmt: skip
+            raise Refusal("invalid", f"{approach.id} has been nominated on {problem.id} already: an approach gets one nomination on a problem that is not its own (a second only if the first was released as not_judged)")  # fmt: skip
         if (
             lab.lab.phase >= 2
         ):  # the commit must be covered by a passed review (C-31; spec Sec. 5.5.3): else the lab starts one and refuses, naming it, with nothing reserved

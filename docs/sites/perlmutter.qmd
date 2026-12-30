@@ -51,6 +51,17 @@ container tool on Perlmutter that hides the shared filesystems; Shifter does not
   one, which is busy while any container started later runs. On a node where containers overlap all day the mounts of
   ended containers stay. The lab sets `PODMANHPC_MOUNT_PROGRAM` to its own `squash_mount.sh`, which mounts a layer once
   and reuses it, on a login node only: a trial's Slurm step keeps the site's, whose mounts end with the step.
+- *Measured* (29 Dec 2026, first rerun of the site proofs): that one `squashfuse_ll` must live as long as podman's
+  namespace. Started under a process that is a child subreaper (a pytest worker, `tests/conftest.py`), it is adopted
+  by that process; the run's leftover-process check killed it, the layer's mount stayed behind dead, and the later
+  containers of the image on that node (two test files in that run) failed with `creating container storage: ... Stat .../overlay/<layer>/diff:
+  transport endpoint is not connected`. podman checks the layer before it calls the mount program, so
+  `squash_mount.sh` never gets to replace the dead mount (reasoning from the error; not tested further). To clear it
+  with no container of the image running: `podman-hpc unshare umount <scratch>/podman/storage/overlay/<layer>/diff`
+  in the cleaned environment. The check now leaves `squashfuse_ll` alone.
+- *Measured* (29 Dec 2026): a migrated image is found only through the cleaned environment's `SCRATCH`. A plain
+  `podman-hpc images` in a login shell reads the shell's own `$SCRATCH/storage` and does not list the trial images;
+  `env -i ... SCRATCH=<scratch>/podman podman-hpc images` lists them (`R/O true`) on a login node that did not build them.
 
 ## 3. The agent container
 

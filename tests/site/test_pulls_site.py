@@ -59,6 +59,9 @@ def test_a_pull_request_is_opened_merged_fetched_back_and_another_closed(rv, tmp
     github = settings()
     base = f"site-test-{secrets.token_hex(4)}"
     git(rv.project, "branch", base, "main")
+    git(
+        rv.project, "push", "-q", rv.mirror, f"{base}:refs/heads/{base}"
+    )  # a lab's main is in its mirror too (``adopt_main`` reads it there, D-250)
     git(rv.project, "checkout", "-q", base)
     git(rv.project, "checkout", "-qb", "work")
     rv.sub.lab = rv.sub.lab.model_copy(update={"github": github, "project": rv.sub.lab.project.model_copy(update={"main_branch": base})})  # fmt: skip

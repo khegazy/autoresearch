@@ -55,6 +55,7 @@ from autoresearch.records import (
     append_decision,
     ident,
     list_records,
+    numeric_order,
     read_decisions,
     read_state_json,
     write_state_json,
@@ -361,7 +362,7 @@ class Pulls:
 
     def records(self) -> list[PullRequest]:
         """Return the lab's pull requests by GitHub number."""
-        return sorted((read_state_json(p, PullRequest) for p in self.dir.glob("PR-*.json")), key=lambda r: int(r.id[3:]))  # fmt: skip
+        return [read_state_json(p, PullRequest) for p in sorted(self.dir.glob("PR-*.json"), key=numeric_order)]  # fmt: skip
 
     def save(self, pr: PullRequest | None, **fields: Any) -> PullRequest:  # noqa: ANN401
         """Write a pull request's record durably and return it: ``pr`` with ``fields`` changed, or, for ``None``, a new record made from ``fields``.
@@ -711,6 +712,13 @@ class Pulls:
         lab_git(self.project, "update-ref", "refs/lab/pending", tip)
         lab_git(self.project, "push", "--quiet", str(sub.root / "mirror.git"), f"+{tip}:refs/heads/{PENDING_BRANCH}")  # fmt: skip
         self.dirty = False
+        for pr in ready:
+            if (
+                pr.id in self.included
+            ):  # a problem that waits on this one is asked once, by the journal, to review its entry (R5-23)
+                sub.ask_waiting_review(
+                    pr.problem, f"put code of {pr.id} on the pending branch"
+                )
 
     def reference_runs(self) -> None:
         """Bring a shared bug fix into each open problem's reference and rerun it (spec Sec. 5.5.6, item 6; D-144).

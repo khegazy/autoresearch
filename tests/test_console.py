@@ -33,6 +33,7 @@ from autoresearch.console import (
     relay_app,
     serve_console,
 )
+from autoresearch.control import Reading
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_manager import main, process_start
 from autoresearch.records import (
@@ -104,6 +105,7 @@ class FakeControl:
         self.uncommitted_at_reload = None  # what ``git status`` showed when the reload came: the real one refuses uncommitted files
         self.private = lab.private
         self.state = lab.private / "state"
+        self.last_usage = None  # ``Control.last_usage``: the time and the readings of the lab's last usage cycle; a test sets it
         records = {
             "postdoc": SimpleNamespace(state="running", stop_reason=None),
             "student1-g1": SimpleNamespace(state="paused", stop_reason="owner_pause"),
@@ -113,6 +115,8 @@ class FakeControl:
             {r: [] for r in CHECKER_ROLES},
         )  # ``Sessions.checker_slots``: (held, waiting) per checker role; a test sets it
         self.sessions = SimpleNamespace(
+            root=lab.private
+            / "sessions",  # the agents' homes: ``root/agents/<agent>/home``
             checker_slots=lambda records: self.slots,
             load=lambda: (records, {}),
             api=lab.api.client,
@@ -632,6 +636,74 @@ def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):
         and "message_size 1" in page
         and "/secret" not in page
     )
+
+
+def test_the_owners_agents_page_shows_each_agents_last_usage_reading_and_the_stand_ins_does_not(
+    tmp_path,
+):
+    reading = {
+        "at": "2026-12-14T09:30:00Z",
+        "five_hour": {"used_percentage": 12.5},
+        "seven_day": {"used_percentage": 40},
+    }
+    rigs = {who: Rig(tmp_path / who, who) for who in ("professor", "stand_in")}
+    for rig in rigs.values():
+        assert rig.login().status_code == 303
+        rig.control.last_usage = (
+            "2026-12-14T09:31:00Z",
+            {"postdoc": Reading.model_validate(reading), "student1-g1": None},
+        )  # student1-g1's file was no valid reading
+    page = rigs["professor"].get("/agents").text
+    assert (
+        "12.5% / 40%, read 2026-12-14T09:30:00Z" in page
+        and "written by the agent" in page
+        and "as of 2026-12-14T09:31:00Z" in page
+    )
+    row = re.search(r"<tr><td>student1-g1</td>.*?</tr>", page).group()
+    assert row.split("</td>")[-3].endswith(
+        "<td>none"
+    )  # the usage cell of a file that is not a valid reading
+    assert (
+        "12.5%" not in rigs["stand_in"].get("/agents").text
+        and "usage, 5-hour" not in rigs["stand_in"].get("/agents").text
+    )
+
+
+def test_the_agents_page_shows_the_student_count_and_how_to_change_it_but_has_no_form_for_it(
+    tmp_path,
+):
+    for who in ("professor", "stand_in"):
+        rig = Rig(tmp_path / who, who)
+        assert rig.login().status_code == 303
+        records = rig.control.sessions.load()[0]
+        records |= {
+            n: SimpleNamespace(state="running", stop_reason=None)
+            for n in ("student1-g2", "student2-g1")
+        }  # a successor keeps its slot
+        page = rig.get("/agents").text
+        assert "2 student slots" in page and "students.count" in page and "autoresearch start" in page and "reload</code> refuses it" in page  # fmt: skip
+        assert (
+            'action="/students_count"' not in page
+            and rig.act("/students_count", count="3").status_code == 404
+        )
+        assert rig.control.commands == []  # nothing reached the lab manager
+
+
+def test_the_agents_page_reads_no_agent_file_and_says_when_the_lab_last_read_the_usage(
+    rig, monkeypatch
+):
+    def never(*args, **kwargs):
+        raise AssertionError(
+            "the Agents page opened an agent file through a reader child"
+        )
+
+    monkeypatch.setattr(
+        console.rread, "Child", never
+    )  # a stuck console read once made the lab's own cycle raise lab.io_stalled
+    page = rig.get("/agents")
+    assert page.status_code == 200 and "nothing has been read since the lab manager started" in page.text and "student1-g1" in page.text  # fmt: skip
+    rig.control.last_usage = ("2026-12-14T09:31:00Z", {})
+    assert "as of 2026-12-14T09:31:00Z" in rig.get("/agents").text
 
 
 def test_the_digest_page_marks_read_and_disowns_items(rig):

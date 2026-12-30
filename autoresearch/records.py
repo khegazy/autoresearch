@@ -59,7 +59,7 @@ from autoresearch.trial import utc_now, write_durable
 WIDTH = {
     "I": 4, "N": 4, "IN": 4, "P": 3, "A": 3, "CP": 4, "F": 4, "RP": 3, "AU": 3, "RV": 3,
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
-    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4, "WI": 4, "HW": 6,
+    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4, "WI": 4, "HW": 6, "MV": 4,
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
 # id names its audit target (``AUDIT_TARGET_RE``, the audit's ``target``, Sec. 3.4): a report, a finding or,
@@ -177,11 +177,35 @@ class PoolExtension(Pool):
     )  # node-hours added to the problem's ``budget.review`` (Phase 2, ``extend_pool``)
 
 
+class Refund(Budget):
+    """The ``refund`` of a ``budget_allocation`` decision: what the lab credited back for ``candidate``, accepted on a problem other than its approach's own (R5-24)."""
+
+    candidate: Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")]
+
+
+class PriorityOrder(Strict):
+    """The ``value`` of a ``priority`` decision (target ``ideas``): the professor's order of the open ideas, most important first; the newest decision is the order (``LabView.priorities``)."""
+
+    order: list[Annotated[str, StringConstraints(pattern=r"^[IN]-[0-9]{4,}$")]] = Field(max_length=1000)  # fmt: skip
+
+    @field_validator("order")
+    @classmethod
+    def _distinct(cls, order: list[str]) -> list[str]:
+        if len(set(order)) != len(order):
+            raise ValueError("an idea is listed once")
+        return order
+
+
 class BudgetAllocation(Budget):
-    """The ``value`` of a ``budget_allocation`` decision (target: the student): its share of one problem's pool; ``approval`` as in :class:`PoolExtension`."""
+    """The ``value`` of a ``budget_allocation`` decision (target: the student): its share of one problem's pool; ``approval`` as in :class:`PoolExtension`.
+
+    ``refund`` (phase 3, ``FlowTools.credit_refunds``) is set only on the lab's own decision for a cross-problem refund: the share and the problem's pool
+    both grow by it (:meth:`~autoresearch.submission.Submission.pool`), the share only if the student can use it.
+    """
 
     problem: ident("P")
     approval: ident("AR") | None = None
+    refund: Refund | None = None
 
 
 # ---------------------------------------------------------------------------------------
@@ -225,29 +249,41 @@ class Record(Strict):
         return self
 
 
+# The sentence a ``professor_present`` item quotes, kept by the lab (spec Sec. 3.2, C-12 (d)); the console and the digest show
+# it. One definition, used by the kinds the postdoc may make from the professor's words (problem, idea note, alert, direction, idea card).
+QUOTE = own("L", None)
+
+
 class ExpectedEffect(Strict):
     """An idea card's expected effect."""
 
-    metric: str
-    direction: str
-    size: str
+    metric: Line
+    direction: Line
+    size: Line
 
 
 class IdeaCard(Record):
-    """Idea card (Plan L213-214). ``direction`` may be null until directions exist (Phase 3)."""
+    """Idea card (Plan L213-214). ``direction`` may be null until directions exist (Phase 3). Text fields are checked as a direction's are: ``Prose`` (no lab voice, at most 1000 characters), and a title or claim is one line."""
 
     KIND, PREFIX, PATH = "idea_card", "I", "ideas/{id}.md"
-    title: str = own("A")
+    title: Line = own("A")
     direction: ident("DIR") | None = own("A", None)
-    claim: str = own("A")
-    why: str = own("A")
+    claim: Prose = own("A", min_length=1, max_length=1000, pattern=ONE_LINE)
+    why: Prose = own("A", min_length=1, max_length=1000)
     expected_effect: ExpectedEffect = own("A")
-    kill_criterion: str = own("A")
-    cheapest_test: str = own("A")
-    nearest_prior_work: list[str] = own("A", [])
+    kill_criterion: Prose = own("A", min_length=1, max_length=1000)
+    cheapest_test: Prose = own("A", min_length=1, max_length=1000)
+    nearest_prior_work: list[Line] = own("A", [], max_length=20)
     status: Literal["proposed", "chosen", "parked", "dropped"] = own("P", "proposed")
     problem: ident("P") | None = own("P", None)
     lab_api_idea_id: str | None = own("L", None)
+    professor_words: str | None = QUOTE
+
+
+OPEN_IDEA = (
+    "open",
+    "proposed",
+)  # the ``idea_note.status`` and ``idea_card.status`` of an open idea: the idea board's first column, and what the professor's priorities order (``LabView.priorities``)
 
 
 class Comment(Strict):
@@ -257,11 +293,6 @@ class Comment(Strict):
     at: Time
     text: Prose = Field(min_length=1, max_length=300)
     link: str | None = None
-
-
-# The sentence a ``professor_present`` item quotes, kept by the lab (spec Sec. 3.2, C-12 (d)); the console and the digest show
-# it. One definition, used by the kinds the postdoc may make from the professor's words (problem, idea note, alert).
-QUOTE = own("L", None)
 
 
 class IdeaNote(Record):
@@ -318,6 +349,13 @@ class Intent(Record):
     preflight_matches: list[dict[str, Any]] = own("L", [])
 
 
+class WaitsOn(Strict):
+    """One problem that another waits on and the issue it waits for (R5-23)."""
+
+    problem: ident("P")
+    issue: Line
+
+
 class Problem(Record):
     """Problem statement (Plan L281). Whether it is closed is derived, not stored."""
 
@@ -329,6 +367,9 @@ class Problem(Record):
     site: str = own("A")
     pool: Pool | None = own("A", None)
     references: list[str] = own("A", [])
+    waits_on: list[WaitsOn] = own(
+        "P", [], max_length=10
+    )  # set only by ``set_waiting`` (R5-23)
     baseline_commit: Commit | None = own("L", None)
     lab_api_idea_id: str | None = own("L", None)
     professor_words: str | None = QUOTE
@@ -759,13 +800,21 @@ class Request(Record):
 
 
 class Digest(Record):
-    """Daily digest (Plan L1093-1095). Id and path carry the date."""
+    """Daily digest (Plan L1093-1095). Id and path carry the date.
+
+    The summary of an away period (``Control.set_away``; spec Sec. 10, item 4) is a digest too, with the id ``D-<date>-away-<HHMMSS>`` of the period's start (UTC, to the second), so a repeat rewrites the same record.
+    """
 
     KIND, PREFIX, PATH = "digest", "D", "digests/{id}.md"
-    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-away-[0-9]{6})?"
     period: Period = own("L")
     facts: dict[str, Any] = own("L")
     memo: ident("MEMO") | None = own("L", None)
+
+    @property
+    def away(self) -> bool:
+        """Whether this is the summary of an away period, not a day's digest."""
+        return "-away-" in self.id
 
 
 class Handoff(Record):
@@ -820,6 +869,28 @@ class Direction(Record):
     title: Prose = own("A", min_length=1, max_length=120, pattern=ONE_LINE)
     goal: Prose = own("A", min_length=1, max_length=1000)
     lab_api_idea_id: str | None = own("L", None)
+    professor_words: str | None = QUOTE
+
+
+class Move(Record):
+    """The postdoc's proposal that a student move to another problem (phase 3, spec Sec. 5.2 ``propose_move``; R5-29, D-048).
+
+    ``status`` follows the student's answer (``FlowTools.answer_move``). An accept sets the rest: ``left``, the problems the student leaves;
+    ``keeps_session``, whether one of them waited on ``to_problem`` at that moment (the owner's one exception to a fresh agent at every
+    approach end, Q-PLAN-10 (c)); and ``notes_due``, its approaches on the problems left for which a handoff note is still owed, one note
+    for each problem (``FlowTools.write_handoff`` moves them to ``noted``, the approaches a note was written for after this move; an approach
+    noted once is never owed again, so a student that moves back and away writes no second note for old work).
+    """
+
+    KIND, PREFIX, PATH = "move", "MV", "moves/{id}.md"
+    student: Agent = own("A")
+    to_problem: ident("P") = own("A")
+    reason: Prose = own("A", min_length=1, max_length=600)
+    status: Literal["open", "accepted", "declined"] = own("L", "open")
+    left: list[ident("P")] = own("L", [])
+    keeps_session: bool = own("L", False)
+    notes_due: list[ident("A")] = own("L", [])
+    noted: list[ident("A")] = own("L", [])
 
 
 KINDS: dict[str, type[Record]] = {c.KIND: c for c in Record.__subclasses__()}
@@ -1034,6 +1105,17 @@ def path_name(cls: type[Record], ident_: str) -> str:
     return ident_ if "{id}" in cls.PATH else ident_.removeprefix(f"{cls.PREFIX}-")
 
 
+def numeric_order(path: Path) -> list[str | int]:
+    """Return a sort key that orders the numbers in a path by value, so ``AR-10000`` comes after ``AR-9999`` (a text sort puts it before; ids are zero-padded only to :data:`WIDTH`).
+
+    The one key for every sort of files named by id: :func:`glob_records`, ``Submission.approvals``, ``Submission.open_alerts`` and the graduation report.
+    """
+    return [
+        int(part) if part.isascii() and part.isdigit() else part
+        for part in re.split(r"([0-9]+)", path.as_posix())
+    ]
+
+
 def glob_records(
     root: Path, cls: type[Record], ident_: str | None = None
 ) -> list[Path]:
@@ -1049,10 +1131,13 @@ def glob_records(
     # A meeting's `M-*{_slug}` would be `**`, which pathlib refuses; a digest's commentary (`D-<date>.commentary.md`) is no record.
     # A meeting's `<date>_M-1000*` also matches M-10000: an id is never followed by a digit.
     return sorted(
-        p
-        for p in root.glob(re.sub(r"\*+", "*", pattern))
-        if not p.name.endswith(".commentary.md")
-        and not (ident_ and re.search(rf"{re.escape(ident_)}[0-9]", p.name))
+        (
+            p
+            for p in root.glob(re.sub(r"\*+", "*", pattern))
+            if not p.name.endswith(".commentary.md")
+            and not (ident_ and re.search(rf"{re.escape(ident_)}[0-9]", p.name))
+        ),
+        key=numeric_order,
     )
 
 
@@ -1339,10 +1424,24 @@ _MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
     "rejected_by_professor": ({"professor", "stand_in"}, "reason"),
     "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
 }
-_VALUE_MODELS = {"budget_allocation": BudgetAllocation, "pool_extension": PoolExtension}
+
+
+class Waiting(Strict):
+    """The ``value`` of a ``waiting`` decision (target: the problem): what it waits on from now on; empty when it waits on nothing."""
+
+    waits_on: list[WaitsOn] = Field(max_length=10)
+
+
+_VALUE_MODELS = {
+    "budget_allocation": BudgetAllocation,
+    "pool_extension": PoolExtension,
+    "waiting": Waiting,
+    "priority": PriorityOrder,
+}
 HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
     "digest_read": HUMAN,
+    "priority": HUMAN,
     "originator_disowned": HUMAN,
     "alert_cleared": HUMAN | {"postdoc"},
     "acceptance": {"lab_manager"},
@@ -1351,11 +1450,17 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "config_reload": {"owner", "stand_in"},
     "reference_change": {"lab_manager"},
     "refinement_skip": {"postdoc"},
+    "problem_move": {
+        "lab_manager"
+    },  # the lab writes the student's answer (``FlowTools.answer_move``); a student is no ``by``
+    "waiting": HUMAN | {"postdoc", "lab_manager"},
     "refinement_reversal": HUMAN,
+    "approach_stop": HUMAN,
     "alert_hold": HUMAN,
 }
-_TAG_VALUES = {  # the keys of the value of the two decisions that set blocking tags: the node-hours (milli) and the number of trials written off, or the trials tagged
+_TAG_VALUES = {  # the keys of the value of the professor's stop and tag decisions: the node-hours (milli) and the number of trials an approach had spent when it stopped (a reversal writes that off; a plain stop only records it), or the trials tagged
     "refinement_reversal": {"node_hours_milli", "trials"},
+    "approach_stop": {"node_hours_milli", "trials"},
     "alert_hold": {"trials"},
 }
 
@@ -1376,7 +1481,7 @@ class Decision(Strict):
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
         "config_reload", "capability_rejected", "takeover", "reference_change", "review_voided",
-        "refinement_skip",
+        "refinement_skip", "approach_stop", "problem_move", "waiting", "priority",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
@@ -1436,6 +1541,12 @@ class Decision(Strict):
                 problems.append(
                     "reference_change value is {commit, source: C-id or PR-<n>} only"
                 )
+        elif self.kind == "problem_move" and (
+            self.value not in ("accept", "decline") or not self.reason
+        ):
+            problems.append(
+                "problem_move value is accept or decline, and it needs a reason"
+            )
         elif self.kind in ("alert_cleared", "refinement_skip") and not self.reason:
             problems.append(f"{self.kind} needs a reason")
         elif (
@@ -1490,6 +1601,34 @@ def read_decisions(path: Path) -> list[Decision]:
     return once(
         path, lambda: [Decision.model_validate(entry) for entry in read_jsonl(path)]
     )
+
+
+def waits_now(decisions: list[Decision]) -> dict[str, list[dict[str, str]]]:
+    """Return what each problem with a ``waiting`` decision waits on now, ``{problem: [{problem, issue}]}``: the value of its newest decision (R5-23).
+
+    The decision log is what the day clock reads, so it is also what a problem record's ``waits_on`` is repaired to (:meth:`~autoresearch.flow_tools.FlowTools.step`).
+    """
+    return {d.target: d.value["waits_on"] for d in decisions if d.kind == "waiting"}
+
+
+def waiting_spans(
+    decisions: list[Decision], problem: str
+) -> list[tuple[datetime, datetime | None]]:
+    """Return when ``problem`` waited on others, from its ``waiting`` decisions (R5-23): ``(start, end)`` spans, the last ``end`` None while it waits.
+
+    A decision with a non-empty list starts a span unless one is open; an empty list ends the open one. The one reader of the day clock's
+    stopped time (gate 7, :meth:`~autoresearch.submission.Submission.problem_age`) and of the digest's days of waiting.
+    """
+    spans: list[tuple[datetime, datetime | None]] = []
+    for d in decisions:
+        if d.kind != "waiting" or d.target != problem:
+            continue
+        at, waits = datetime.fromisoformat(d.at), bool(d.value["waits_on"])
+        if waits and not (spans and spans[-1][1] is None):
+            spans.append((at, None))
+        elif not waits and spans and spans[-1][1] is None:
+            spans[-1] = (spans[-1][0], at)
+    return spans
 
 
 def current_mark(decisions: list[Decision], target: str) -> Decision | None:
@@ -2003,3 +2142,75 @@ def write_state_json(path: Path, model: Strict, *, overwrite: bool = False) -> N
 def read_state_json[M: Strict](path: Path, model: type[M]) -> M:
     """Read a JSON state record and validate it (unknown fields, truncation and NaN fail)."""
     return model.model_validate_json(path.read_bytes())
+
+
+PAUSE_CAUSES = (
+    "usage",
+    "command",
+    "stalled",
+)  # ``PauseRecord.cause``; a ``reason`` that is none of them (``owner_pause``, ``security``) is a ``command``
+
+
+class PauseRecord(BaseModel):
+    """``state/pause.json``: the whole lab is paused or stopped (absent otherwise).
+
+    ``trigger`` is the reading that caused a usage pause: ``{"agent", "window", "percent"}``. ``reason`` is the ``stop_reason`` the
+    lab-wide command gave every agent (``None``: the ``cause``, or ``owner_pause`` for a ``command``); with the cause it says how an agent
+    that runs through the pause is ended again (:attr:`ends_as`), so a restart of ``serve`` does not forget it. ``resumed`` are the agents
+    the owner's ``resume <agent>`` brought back during this pause; they may run through it.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    cause: Literal[*PAUSE_CAUSES]
+    since: Time
+    hold_queue: bool
+    trigger: dict[str, Any] | None = None
+    reason: str | None = None
+    resumed: list[str] = []
+
+    @property
+    def ends_as(self) -> tuple[str, str]:
+        """``(state, stop_reason)`` the lab-wide command gave every agent: ``stopped`` for the owner's ``stop`` (``owner_stop``), ``paused`` for any other.
+
+        A record written before ``reason`` existed (``cause`` ``command``, no ``reason``) cannot say whether it was a ``stop`` or a ``pause``: the earlier
+        code wrote the same fields for both. It reads as ``paused``/``owner_pause``, which a lab-wide ``resume`` starts as well as a ``stopped`` agent.
+        """
+        reason = self.reason or (
+            "owner_pause" if self.cause == "command" else self.cause
+        )
+        return ("stopped" if reason == "owner_stop" else "paused", reason)
+
+
+def pause_holds(state: Path, agent: str) -> bool:
+    """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began (``PauseRecord.resumed``).
+
+    The one rule of "may this agent start now?" against a pause: ``Control.held_by_pause`` (every start of the control) and
+    :meth:`Sessions.start_in_order` (the cold start) both ask it, so an agent the owner resumed comes back from a restart too.
+
+    Raises
+    ------
+    ValueError
+        If ``state/pause.json`` cannot be read (see :func:`read_pause`).
+    """
+    pause = read_pause(state)
+    return pause is not None and agent not in pause.resumed
+
+
+def read_pause(state: Path) -> PauseRecord | None:
+    """Return ``state/pause.json``, or ``None`` if the lab is not paused as a whole.
+
+    The one reader of "is the lab paused?"; :func:`pause_holds` is the one rule about one agent.
+
+    Raises
+    ------
+    ValueError
+        If the file exists but is not a valid record, or cannot be read at all (any other ``OSError``): the callers hold one rule for both.
+    """
+    try:
+        return PauseRecord.model_validate_json(
+            (state / "pause.json").read_bytes()[:65536]
+        )
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ValueError(f"{state / 'pause.json'} cannot be read: {error}") from error

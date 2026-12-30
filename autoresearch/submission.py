@@ -98,6 +98,7 @@ from autoresearch.records import (
     Finding,
     IdeaCard,
     Meeting,
+    Move,
     PoolExtension,
     Problem,
     Record,
@@ -117,11 +118,13 @@ from autoresearch.records import (
     ident,
     list_records,
     next_state_id,
+    numeric_order,
     once,
     read_decisions,
     read_record,
     read_state_json,
     record_sha256,
+    waiting_spans,
     write_state_json,
 )
 from autoresearch.scoring import create_run
@@ -275,6 +278,9 @@ class Budgets(Keys):
     professor_share_cut: float = Field(
         0.25, ge=0, le=1
     )  # from phase 3: a larger cut of the professor's share is a direction change (spec Sec. 2.3, 5.2)
+    cross_problem_refund_share: float = Field(
+        0.25, ge=0, le=1
+    )  # from phase 3: the share of an approach's charge credited back when its candidate is accepted on another problem (spec Sec. 2.3, R5-24; ``FlowTools.credit_refunds``)
 
 
 class LabIds(Keys):
@@ -383,6 +389,9 @@ class Communication(Keys):
     request_max_words: int = Field(
         200, ge=1
     )  # from phase 3: the most words in a request form, its text and fields together (spec Sec. 2.3, Plan L426)
+    postdoc_batch_minutes: float = Field(
+        60, ge=0, le=1440, allow_inf_nan=False
+    )  # from phase 3: an idle postdoc is woken for ordinary student requests at most this often; 0 wakes it for each, at most a day (1440) (spec Sec. 2.3, Plan L428; ``Control.wake``)
 
 
 class Allowances(Keys):
@@ -1195,6 +1204,10 @@ class Submission:
                         data["cause"],
                     )
                 )
+            elif (
+                kind == "waiting.review" and "why" in data
+            ):  # told once (:meth:`ask_waiting_review`)
+                self.warned.add(("waiting", subject, f"{data['on']} {data['why']}"))
             elif kind == "checkpoint.posted":
                 self.posted[subject] = entry["seq"]
             elif kind == "trial.submit_intent":
@@ -1407,6 +1420,8 @@ class Submission:
         kinds: set[str] | None = None,
         student: str | None = None,
         agent_view: bool = False,
+        until: str | None = None,
+        charged: bool = False,
         **where: str,
     ) -> tuple[int, int]:
         """Return ``(milli-node-hours, trials)`` charged to the runs that match; the one counter of Sec. 2.5.
@@ -1417,12 +1432,16 @@ class Submission:
             Run kinds to count (default: every kind).
         student : str, optional
             Count only this student's trials, leaving out lab faults (not charged to the student, Sec. 2.5).
+        charged : bool
+            Leave out lab faults without choosing a student: what was charged to students, whoever ran the trials (the cross-problem refund, R5-24).
         agent_view : bool
             Charge each hidden run (``full_eval``, ``locked_test``, ``planted``) at its reserved size, whatever
             its state or measured charge, and leave out a rerun of a failed hidden run (``retry_of``), so no
             number an agent sees depends on how long a hidden run took or on whether one failed (spec
             Sec. 3.4, R-VIEW; Q-BUDGET-2 (a)). Only the runs of a nomination given up before its jobs were
             accepted (``unrun``, :meth:`release`) cost nothing. The pool of a problem is counted this way.
+        until : str, optional
+            Count only runs submitted at or before this time (a ``Time``: fixed-width ASCII, so it orders as text).
         **where
             ``problem`` or ``site``: fields of the run record that must equal the value.
         """
@@ -1432,8 +1451,10 @@ class Submission:
             run = self.runs[trial]
             return not (
                 (kinds and run.kind not in kinds)
+                or (until is not None and run.submitted_at > until)
                 or any(getattr(run, k) != v for k, v in where.items())
-                or (student is not None and (run.student != student or self.last[trial].get("failure") in LAB_FAULTS))
+                or (student is not None and run.student != student)
+                or ((student is not None or charged) and self.last[trial].get("failure") in LAB_FAULTS)
             )  # fmt: skip
 
         for trials in self.batches().values():
@@ -1453,16 +1474,40 @@ class Submission:
         return total, count
 
     def pool(self, problem: Problem) -> PoolSize:
-        """Return a problem's pool: the latest ``pool_extension`` decision, else the problem's own, else the default."""
-        extended = [
-            PoolExtension.model_validate(d.value)
-            for d in read_decisions(self.decisions.path)
-            if d.kind == "pool_extension" and d.target == problem.id
-        ]
-        chosen = extended[-1] if extended else problem.pool
-        if chosen is None:
-            return self.lab.budget.problem.default
-        return PoolSize.model_construct(node_hours=chosen.node_hours_milli, trials=chosen.trials, days=chosen.days)  # fmt: skip
+        """Return a problem's pool: the latest ``pool_extension`` decision, else the problem's own, else the default, plus every cross-problem refund after it.
+
+        A refund (``FlowTools.credit_refunds``, R5-24) is the ``refund`` of a ``budget_allocation`` decision of the problem. One made before the latest
+        extension is not added: an extension never lowers the pool, so the one that followed already holds it.
+        """
+        decisions = read_decisions(self.decisions.path)
+        last = max((i for i, d in enumerate(decisions) if d.kind == "pool_extension" and d.target == problem.id), default=-1)  # fmt: skip
+        chosen = PoolExtension.model_validate(decisions[last].value) if last >= 0 else problem.pool  # fmt: skip
+        base = self.lab.budget.problem.default if chosen is None else PoolSize.model_construct(node_hours=chosen.node_hours_milli, trials=chosen.trials, days=chosen.days)  # fmt: skip
+        refunds = [d.value["refund"] for d in decisions[last + 1 :] if d.kind == "budget_allocation" and d.value["problem"] == problem.id and d.value.get("refund")]  # fmt: skip
+        return PoolSize.model_construct(node_hours=base.node_hours + sum(r["node_hours_milli"] for r in refunds), trials=base.trials + sum(r["trials"] for r in refunds), days=base.days)  # fmt: skip
+
+    def problem_age(self, problem: Problem) -> timedelta:
+        """Return how long ``problem`` has been open on the day clock of gate 7: the time since it was written, less the time it waited on other problems (R5-23, from its ``waiting`` decisions)."""
+        now = self.clock()
+        waited = sum(((end or now) - start for start, end in waiting_spans(read_decisions(self.decisions.path), problem.id)), timedelta())  # fmt: skip
+        return now - datetime.fromisoformat(problem.created_at) - waited
+
+    def ask_waiting_review(
+        self, source: str, why: str, only: set[str] | None = None
+    ) -> None:
+        """Ask the postdoc to review the entry of each problem (of ``only``, if given) that waits on ``source``: ``source`` ``why`` (R5-23; the event ``waiting.review``, journal only).
+
+        Told once for each problem, ``source`` and ``why`` (``why`` names the finding, answer or pull request, and is kept in ``data.why``). What was told is
+        in :attr:`warned`, rebuilt from the journal at the start (:meth:`load`), so a restart repeats nothing and a pass reads no journal; the occasion that comes
+        back (a pull request that left the pending branch and returned) is not told again.
+        """
+        for p in list_records(self.notebook, Problem):
+            key = ("waiting", p.id, f"{source} {why}")
+            if (only is None or p.id in only) and any(w.problem == source for w in p.waits_on) and key not in self.warned:  # fmt: skip
+                emit(self.events, "waiting.review", p.id, f"{p.id} waits on {source}, which {why}: review the entry, and clear it with set_waiting if it no longer blocks", data={"agent": "postdoc", "on": source, "why": why})  # fmt: skip
+                self.warned.add(
+                    key
+                )  # after the write: a failed write is tried again at the next pass
 
     def allocations(self, problem: str) -> dict[str, dict[str, Any]]:
         """Return each student's current allocation on a problem, ``{student: {node_hours_milli, trials, ...}}``: the latest ``budget_allocation`` decision of each."""
@@ -1510,8 +1555,7 @@ class Submission:
             if (
                 used + need_milli > pool.node_hours
                 or count + need_trials > pool.trials
-                or self.clock() - datetime.fromisoformat(problem.created_at)
-                > timedelta(days=pool.days)
+                or self.problem_age(problem) > timedelta(days=pool.days)
             ):
                 raise Refusal("budget_problem", f"the pool of {problem.id} has {max(pool.node_hours - used, 0) / 1000:g} node-hours and {max(pool.trials - count, 0)} trials left, and is open for {pool.days} days; this call needs {need_milli / 1000:g} node-hours and {need_trials} trials")  # fmt: skip
         if student is not None:
@@ -1553,8 +1597,42 @@ class Submission:
         except FileNotFoundError:
             raise Refusal("not_found", f"no {kind.KIND} {ident_}") from None
 
+    def left_problems(self, student: str) -> set[str]:
+        """Return the problems ``student`` left by an accepted move (``FlowTools.answer_move``) and has not come back to.
+
+        The moves are read in id order, which is their order in time, so a student that moved away and later back has left nothing. This is the one
+        rule of "left": a trial (:meth:`check_call`), a new intent, an approach note, a request and a raised share on such a problem are refused, and the lab
+        lowers the share there to what the student spent (``FlowTools.lower_replaced_shares``).
+        """
+        gone: set[str] = set()
+        for move in list_records(self.notebook, Move):
+            if move.student == student and move.status == "accepted":
+                gone = (gone | set(move.left)) - {move.to_problem}
+        return gone
+
+    def owed_notes(self, student: str) -> list[Move]:
+        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, oldest first: the one rule of "a moved student owes its note".
+
+        While one is owed the Stop gate blocks the student, its next step is refused (:meth:`refuse_if_leaving`), the postdoc can propose no
+        further move, and ``write_handoff`` for an approach of ``notes_due`` settles the note of that approach's problem.
+        """
+        return [m for m in list_records(self.notebook, Move) if m.student == student and m.status == "accepted" and m.notes_due]  # fmt: skip
+
+    def noted(self, student: str) -> set[str]:
+        """Return the approaches of ``student`` whose handoff note was written after a move (``move.noted``): never owed again, and no reason to rest."""
+        return {
+            a
+            for m in list_records(self.notebook, Move)
+            if m.student == student
+            for a in m.noted
+        }
+
+    def leaving(self, student: str) -> bool:
+        """Say whether ``student`` is leaving: it wrote a handoff note that brings a fresh agent (the marker of ``write_handoff``, D-084) or its record is ``replaced`` (D-219)."""
+        return (self.state_dir / "agents" / student / "handoff").exists() or self.agent_state(student) == "replaced"  # fmt: skip
+
     def refuse_if_leaving(self, agent: Agent) -> None:
-        """Refuse (``invalid``) a new intent, approach note, amendment or trial from a student that is leaving; its successor takes the next step.
+        """Refuse (``invalid``) a new intent, approach note, amendment or trial from a student that is leaving (its successor takes the next step), or that owes a handoff note after a move (:meth:`owed_notes`).
 
         A student is leaving once it wrote its handoff note (the marker of ``write_handoff``, D-084) or once its record is
         ``replaced``, which the replace sets before the student's wind-down turn (D-219): an intent posted then is hidden
@@ -1562,8 +1640,21 @@ class Submission:
         and a trial in flight would put off its replacement (``LabView.finished_students``). The check and the replace's write
         of the record are not one step: a call that starts in the same instant as the replace may still pass.
         """
-        if (self.state_dir / "agents" / agent.lab_id / "handoff").exists() or self.agent_state(agent.lab_id) == "replaced":  # fmt: skip
+        if self.leaving(agent.lab_id):
             raise Refusal("invalid", "you are being replaced: a fresh student takes the next step (a new intent, approach note, amendment or trial). If your approach has ended and you have not written your handoff note, write it; if the lab asked you to wind down, call wound_down; then stop")  # fmt: skip
+        if (
+            owed := self.owed_notes(agent.lab_id)
+        ):  # a moved student writes the note for the problem it left before anything else (R5-30)
+            raise Refusal("invalid", f"write the handoff note for {', '.join(owed[0].notes_due)} first, with write_handoff: you moved away from {', '.join(owed[0].left)}, and the students there need what you learned")  # fmt: skip
+
+    def refuse_if_replaced(self, agent: Agent) -> None:
+        """Refuse (``invalid``) an answer owed to others (a key finding's response, a meeting's position) from a student whose record is ``replaced``.
+
+        It owes nothing (:meth:`owed_responses`, :meth:`owed_positions`) and its successor answers nothing in its place (D-263); an answer in its
+        wind-down turn could reach the record after the answers were opened. Unlike :meth:`refuse_if_leaving`, a student that only wrote its handoff note may still answer.
+        """
+        if self.agent_state(agent.lab_id) == "replaced":
+            raise Refusal("invalid", "you were replaced: your successor answers nothing that was asked of you, so this answer is not taken. Finish your handoff note, call wound_down if the lab asked you to wind down, then stop")  # fmt: skip
 
     def check_call(
         self, agent: Agent, arguments: SubmitTrial
@@ -1600,6 +1691,13 @@ class Submission:
             raise Refusal(
                 "approach_not_agreed",
                 f"{approach.id} is {approach.status}; the postdoc has to agree to it first",
+            )
+        if (
+            approach.problem in self.left_problems(agent.lab_id)
+        ):  # the student moved to another problem (``answer_move``): its old share is only waiting to be settled
+            raise Refusal(
+                "invalid",
+                f"you moved away from {approach.problem}: no trial of {approach.id} is run",
             )
         if self.lab.lab.phase >= 2 and (
             owed := self.owed_responses(agent.lab_id)
@@ -2034,8 +2132,17 @@ class Submission:
 
         The one size of a batch: :meth:`charges`, :meth:`lanes` and ``add_batch`` use it, as does
         ``launch`` (which asks Slurm for the ``approved`` ones, none of them cancelled).
+
+        A trial cancelled in an earlier attempt is in no job of a later one (D-256, low finding): its label is not the label of the batch's
+        current experiment, or that experiment has ended and a ``pending`` or ``approved`` trial waits to go into the next attempt.
         """
-        return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
+        job = self.experiment.get(self.runs[trials[0]].batch) if trials else None
+        again = bool(
+            job
+            and job["ended"]
+            and any(self.state(t) in ("pending", "approved") for t in trials)
+        )
+        return [t for t in trials if self.state(t) != "cancelled" or (not again and job and (r := self.results.get(t)) is not None and r.experiment_label == job["label"])]  # fmt: skip
 
     def observed_s(self, commit: str, template: str, steps: int) -> float | None:
         """Return the shortest clean run time in seconds of this commit, template and step count among the runs the lab has seen, or ``None`` if it has seen none (D-088).
@@ -2279,9 +2386,20 @@ class Submission:
         }
         found = [
             read_state_json(p, ApprovalRequest)
-            for p in sorted((self.state_dir / "approvals").glob("AR-*.json"))
+            for p in sorted(
+                (self.state_dir / "approvals").glob("AR-*.json"), key=numeric_order
+            )
         ]
         return [(request, decided.get(request.id)) for request in found]
+
+    def addressee(self, request: ApprovalRequest) -> str:
+        """Return the student that a decision on ``request`` is addressed to: for a large-compute request the student its approach has now (the request follows its approach, D-259), else who filed it."""
+        if (
+            request.subject.type == "large_compute"
+            and request.subject.target.startswith("A-")
+        ):
+            return self.find(Approach, request.subject.target)[0].student
+        return request.requested_by
 
     def hidden_requests(self) -> set[str]:
         """Return the ids of the approval requests whose subject is hidden (:attr:`Subject.hidden`): the one list that every view of approvals, events and decisions to the postdoc, a student or the stand-in leaves out. The owner's console and the request's own investigator are shown them."""
@@ -2730,7 +2848,9 @@ class Submission:
         """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
         cleared = self.cleared_alerts()
         found: list[Alert | None] = []
-        for path in sorted((self.notebook / "alerts").glob("AL-*.md")):
+        for path in sorted(
+            (self.notebook / "alerts").glob("AL-*.md"), key=numeric_order
+        ):
             if path.stem not in cleared:
                 try:
                     found.append(
@@ -4119,7 +4239,9 @@ class Submission:
             ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.private / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
         ]  # fmt: skip
         closed = self.closed_problems()
-        for path in sorted((self.notebook / "problems").glob("P-*/problem.md")):
+        for path in sorted(
+            (self.notebook / "problems").glob("P-*/problem.md"), key=numeric_order
+        ):
             todo = [(k, c, src) for k, c, src in plan if c and (k, path.parent.name) not in have and path.parent.name not in closed]  # fmt: skip
             problem = self.find(Problem, path.parent.name)[0] if todo else None
             for kind, cases, src in todo:

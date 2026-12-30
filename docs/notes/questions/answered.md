@@ -2420,6 +2420,9 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 - **Recommendation:** (a).
 - **Your answer:**
 - **Answered 2026-12-27:** yes, (a). The items of `phase3.md` Section 3 are deferred until after graduation.
+- **Reversed 2026-12-29:** the owner wrote "Finish the remaining tasks you listed in 1-4. Rerun any tests and trails you need to.
+  Then start the graduation run once there is nothing left to finish building and testing." The lead reads "1-4" as Phases 1 to 4,
+  so the items of Section 3 are built before graduation (D-264 to D-269).
 
 ## Q-P3-4. May the live test lab pause while the build runs with four builders?
 

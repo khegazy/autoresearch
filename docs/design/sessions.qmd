@@ -165,6 +165,12 @@ What `nudge` requires, all of it, else it returns `False` and changes nothing:
    the bound below, after three. It was 15 minutes until the live run of 20 Dec 2026, where each student request
    that came after the postdoc's turn waited 14 minutes for it (D-104).
 
+   **Batching (phase 3).** `Control.wake` (not `Sessions.nudge`) lets the postdoc wait longer for news that is only ordinary student requests
+   (`control.BATCHED_NEWS`: `request.opened` with the reason `blocked`, `problem_change`, `early_kill`, `early_success`, `overlap` or
+   `refinement`): it is woken for them no more often than every `communication.postdoc_batch_minutes` (60; 0 is no batching; read live). Any other
+   news (an alert, a report or approach note, a budget request, a fault, a reply, an approval, a meeting step, a check's result, the professor's
+   message) wakes it as above, and a nudge carries all the news that waits (Plan L428).
+
 **The stand-in** has no lab socket, so its Stop hook never reaches the lab: it is never in `idle_since`, and it has no journal events (its
 pings are files, `<10-digit seq>-<event>.json`, in `standin/inbox`). Its stop time is therefore the time of `~/.lab/stopped`
 (`agent.STANDIN_STOPPED`), which a Stop hook that the lab adds to the stand-in's own user settings (`agent.STANDIN_STOP_HOOK`)

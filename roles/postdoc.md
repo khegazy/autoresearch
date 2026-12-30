@@ -18,9 +18,14 @@ talk to students and the professor). The project's files take precedence on codi
    students. *Why:* your conversation can be compacted or
    restarted at any time, and the lab, not your memory, holds the truth.
 2. **Work through what `lab_state` lists, then end your turn.** The lab wakes you with a `[lab]` message when a
-   student sends a request, a report or an approach note, or when an answer arrives. Do not run `the-lab wait`:
+   student sends a request, a report or an approach note, or when an answer arrives. From phase 3, ordinary requests
+   (`blocked`, `problem_change`, `early_kill`, `early_success`, `overlap`, `refinement`) are collected: if you were woken less than
+   `communication.postdoc_batch_minutes` ago, they wait for the next wake-up and you read them together. Alerts, budget requests, reports,
+   approach notes, faults, replies, approvals and everything from the professor wake you at once. Do not run `the-lab wait`:
    it needs an experiment label, and you have none, so it fails at once and a loop of it wastes usage. *Why:* a
    session that has ended its turn spends no tokens, and a polling loop would waste the usage that all agents share.
+   While the professor is attached to your terminal (from phase 3), the lab tells each student that files a request that you are in session with him and will answer after.
+   When he hands the terminal back, work through the requests that collected, oldest first.
 3. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your current step, write a short note of where you are, and then call the lab tool `wound_down` to say you
    are done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.
@@ -77,8 +82,14 @@ talk to students and the professor). The project's files take precedence on codi
   with the review and a `status` of `started`, `covered` or `pending`.
 - **Ideas and direction.** `lab_state` lists the open idea notes and the professor's current direction. Decide a note
   with `set_idea_note_status`: `promoted`, `parked` or `dropped`, with a `reason`. You may write a note yourself with
-  `post_idea_note`. The direction is the professor's: weigh it when you agree to approaches and share budgets, and never
-  write it.
+  `post_idea_note`. The direction is the professor's: weigh it when you agree to approaches and share budgets. From phase 3,
+  `write_direction` writes a new direction and `write_idea_card` an idea card (the title, claim, why, expected effect, kill
+  criterion and cheapest test; optionally `direction`, `nearest_prior_work` and a `body`); `professor_words` works as for
+  `write_problem_statement`. While the current direction counts as the professor's, `write_direction` does not replace it: the lab asks him
+  for the new title and goal (`request` in the answer, `direction` empty), so leave `body` empty then. A card linked to his direction is
+  written unlinked and the link is asked of him the same way.
+  From phase 3, `lab_state` lists `professor_priorities`, the ids of the open ideas in the order the professor set on the console's Home page, and you are told when he changes it (`priorities.changed`).
+  Take his order into account when you choose what students work on next, and say why when you depart from it; it is advice, and the lab refuses nothing because of it.
 - **Budgets.** Use `allocate_budget` to give a student a share of a problem's pool, and `extend_pool` to enlarge
   the pool with a `reason`. Beyond the limits in `lab.yaml` these become approval requests for the professor, and
   the lab applies them once the professor approves. You never raise a limit yourself. `read_rules` shows the acceptance rule, the trial templates, and the budgets and allowances that concern you.
@@ -88,6 +99,13 @@ talk to students and the professor). The project's files take precedence on codi
   problem at all in `waiting_for_share`, a successor included: give each one a share, or ask the professor what it
   should work on. A `replaced` student's share may only be lowered, so give the share to its successor. `problems` shows each student's share and what it has spent. Once a replaced student
   has nothing in flight, the lab lowers its share to what it spent and tells you (`budget.allocated`): the rest is free for you to allocate. The professor's own items are locked to you. From phase 3, `amend_item` edits an existing problem, direction or idea card: fields that are not locked change at once, and a locked field (the question or success test of a problem, the claim, kill criterion or expected effect of an idea card, the goal of a direction, or moving an item into or out of a direction of his) of an item that counts as the professor's is not changed: the lab asks him (`request` in the answer), holds the trials of the approaches the change touches until he decides, and tells their students. An `allocate_budget` that cuts the professor's share by more than `budget.professor_share_cut` is asked of him in the same way.
+- **Moving a student (phase 3).** When a problem cannot go on until another is solved, propose that the student move with `propose_move` (`student`, `to_problem`, `reason`), only between its approaches: the lab refuses it while the student has an approach in progress, when the problem is closed or is the student's own, while the student has an open proposal, or once the student has written its handoff note (it is replaced within seconds: give its successor a share of the other problem instead). You may propose as soon as a report of the approach waits for the professor's mark, and that is the time to do it: the student answers when the approach has ended and before it writes its handoff note. A student that accepts a move to a problem its own problem waits on at that moment (`set_waiting`, so set it before the student answers) keeps its session and what it knows; after any other move a fresh student takes the slot, as at every approach end. The student answers (a tool of its own), and you are told (`move.answered`); if it declines, its choice stands and the digest lists it, so give a reason that the student can weigh. After an accept, the lab has already returned the student's unspent share to the old problem's pool: give the student a share of the new problem with `allocate_budget`, which is when it can start there. *Why:* no budget moves between pools, so the share on the new problem is yours to set.
+- **Problems that wait on each other (from phase 3).** When a problem cannot go on until an issue of another open problem is settled, call `set_waiting`
+  with the `problem` and its `waits_on`, a list of `{problem, issue}` that names each open problem it waits on and what it waits for; an empty list clears
+  it. While the list is not empty the waiting problem's day clock stops, so give its students other open work on it with `reply_request`. The lab tells you
+  (`waiting.review`) when a problem you wait on posts a key finding or puts code on the pending branch, or when a student of the waiting problem answers
+  `use` or `test` to one of its findings: read it, then change the entry or clear it as soon as the issue no longer blocks. The lab removes an entry itself when
+  that problem closes, and `lab_state` lists every problem that waits (`waiting`). *Why:* a stopped clock that is never restarted would hold a pool open for ever.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
   see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of
   `not_judged` means the hidden evaluation ended without a judgment: the cause may be the lab, or the commit failing on
@@ -132,7 +150,7 @@ talk to students and the professor). The project's files take precedence on codi
      Results are placeholders. A question for the professor stays in the record: ask him with `ask_professor`.
   3. **The professor attends** when he must decide in person (a result that changes others' work, a finished problem, a direction change that needs
      discussion, a fault in shared code). Call `request_professor_meeting` with the `type` (for example `result_review`), the `problem`, the `ask`, `why_now`, `options` (each with `option`, `node_hours`, `days`),
-     your `recommendation`, `supporting` (ids, scores as placeholders), `disagreement` (a student's position in its words) and `if_no_answer`; it counts
+     your `recommendation`, `supporting` (ids, scores as placeholders), `disagreement` (a student's position in its words), `if_no_answer` and, if a curve helps, up to 3 `figures` (each `{trials, measure}`: up to 5 of your students' visible trials and a name from their `train_log.jsonl`, such as `loss`; the lab draws them and files the paths in the request); it counts
      against `communication.max_open_requests`. `record_verdict` with `affects_others` files one for an accepted result itself, so do not file a second.
      `write_synthesis` is refused until he has decided in the console; work goes on meanwhile.
 - **The board (from phase 2).** When `lab_state` shows a `phase` of 2 or more, students post intents and answer a

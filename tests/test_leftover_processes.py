@@ -105,6 +105,30 @@ def test_a_test_that_leaves_a_process_in_its_folder_fails_by_name_and_the_proces
     assert "sleep 63" in done.stdout and not [p for p, line in processes_under(tmp_path) if "sleep 63" in line]  # fmt: skip
 
 
+def test_podman_hpcs_image_mount_outlives_the_run_and_does_not_fail_it(tmp_path):
+    """A nested pytest run (as above) whose test leaves an orphan named ``squashfuse_ll``, as a site test's container start does
+    through ``squash_mount.sh`` (D-218): the run passes and the process is left alive. Killed, the mount of the image's layer is
+    dead and every later container of the image on the node fails to start (29 Dec 2026)."""
+    (tmp_path / "test_mount.py").write_text(
+        "import subprocess\n\n\ndef test_mount():\n"
+        "    done = subprocess.run(['bash', '-c', 'exec -a squashfuse_ll sleep 66 >/dev/null 2>&1 & echo $!'], capture_output=True, text=True, check=True)\n"
+        "    open('pid', 'w').write(done.stdout)\n"
+    )  # fmt: skip
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "test_mount.py", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--basetemp", "inner"],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")]))},
+            capture_output=True, text=True, timeout=120,
+        )  # fmt: skip
+        assert done.returncode == 0, done.stdout + done.stderr
+        pid = int((tmp_path / "pid").read_text())
+        assert not gone(pid) and descendants()[pid][1] == "squashfuse_ll 66"
+    finally:
+        for pid, _ in processes_under(tmp_path):  # its working folder is this test's
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
 def test_a_fake_container_ends_with_the_pane_that_runs_it(lab):
     """Killing the pane's wrapper (as an end of the test run would) leaves no ``podman-hpc run`` and no ``claude`` behind."""
     make_control(lab, "postdoc")
@@ -172,3 +196,12 @@ def test_a_pane_started_after_its_worker_has_ended_is_killed_with_all_its_proces
         for pid, _ in processes_under(tmp_path):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+
+
+def test_only_a_program_named_squashfuse_ll_is_spared_not_one_with_that_word_as_an_argument(request):  # fmt: skip
+    # The leak check's own pattern, from this folder's conftest.py as pytest loaded it: ``import conftest`` gives whichever conftest.py was loaded last.
+    (conftest,) = [p for p in request.config.pluginmanager.get_plugins() if getattr(p, "__file__", None) and os.path.samefile(p.__file__, os.path.join(os.path.dirname(__file__), "conftest.py"))]  # fmt: skip
+
+    assert conftest.INFRASTRUCTURE.search("squashfuse_ll -o ro /a /b") and conftest.INFRASTRUCTURE.search("/usr/bin/squashfuse_ll /a /b")  # fmt: skip
+    for leak in ("sleep 600 /tmp/x/squashfuse_ll z", "python -m autoresearch.lab_manager serve /x/squashfuse_ll y", "squashfuse_ll2 /a"):  # fmt: skip
+        assert not conftest.INFRASTRUCTURE.search(leak), leak

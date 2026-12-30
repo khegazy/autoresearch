@@ -16,6 +16,7 @@ from autoresearch.records import (
     Approach,
     Candidate,
     Finding,
+    Problem,
     Report,
     Response,
     append_decision,
@@ -670,3 +671,171 @@ def test_the_touched_items_include_an_approach_and_the_work_built_on_it(tmp_path
     ]
     assert [a.id for a in lab.sub.touched("A-002")] == ["A-002"]
     assert not any(lab.sub.tags().values())  # no decision, no tag
+
+
+# ---------------------------------------------------------------------------------- stopping one approach
+
+
+def test_a_stop_ends_one_approach_cancels_its_unfinished_trials_and_leaves_its_work_counting(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    live = planted(lab, "A-001", "student1-g1", 7, state="running", batch="B-000009")
+    with pytest.raises(Refusal, match="needs a reason"):
+        lab.flow.tag_work("professor", "approach_stop", "A-001")
+    assert find_record(lab.notebook, Approach, "A-001")[0].status == "agreed" and lab.sub.state(live) == "running"  # a refusal changes nothing  # fmt: skip
+    assert lab.flow.tag_work("professor", "approach_stop", "A-001", "no longer promising") == {"tagged": []}  # fmt: skip
+    [decision] = [
+        d for d in read_decisions(lab.decisions.path) if d.kind == "approach_stop"
+    ]
+    assert (decision.by, decision.target, decision.reason) == (
+        "professor",
+        "A-001",
+        "no longer promising",
+    )
+    assert find_record(lab.notebook, Approach, "A-001")[0].status == "abandoned"
+    assert (
+        lab.sub.state(live) == "cancelled" and lab.sub.state(lab.t["a1"]) == "counted"
+    )
+    assert not any(
+        lab.sub.tags().values()
+    )  # nothing is tagged, and no reversal is written
+    with pytest.raises(Refusal) as refused:
+        lab.sub.submit_trial(
+            make_agent("student1-g1"),
+            SubmitTrial(template="poisson", seeds=[0], approach="A-001"),
+        )
+    assert refused.value.code == "approach_not_agreed"
+    [news] = tagged_events(lab)
+    assert (news["subject"], news["data"]["agent"], news["data"]["tag"]) == (
+        "A-001",
+        ["postdoc", "student1-g1"],
+        "approach_stop",
+    )
+    assert (
+        "no longer promising" in news["summary"]
+        and "student2-g1" not in news["data"]["agent"]
+    )
+    assert "work.tagged" in news_for(lab, "student1-g1")
+    with pytest.raises(Refusal, match="is not an approach that is still running"):
+        lab.flow.tag_work("professor", "approach_stop", "A-001", "again")
+
+
+@pytest.mark.parametrize(
+    ("kind", "ident", "student"),
+    [
+        ("approach_stop", "A-001", "student1-g1"),
+        ("refinement_reversal", "A-003", "student1-g1"),
+    ],
+)
+def test_a_crash_between_the_writes_of_a_stop_leaves_a_retry_that_tells_once_and_decides_once(
+    tmp_path, monkeypatch, kind, ident, student
+):
+    lab = world(tmp_path)
+    planted(lab, ident, student, 7, state="running", batch="B-000009")
+    real, calls = lab.flow.rewrite, []
+
+    def dies_once(record):
+        calls.append(record.id)
+        if len(calls) == 1:
+            raise OSError("serve died")
+        return real(record)
+
+    monkeypatch.setattr(lab.flow, "rewrite", dies_once)
+    with pytest.raises(OSError, match="serve died"):
+        lab.flow.tag_work("professor", kind, ident, "no longer promising")
+    assert (
+        find_record(lab.notebook, Approach, ident)[0].status == "agreed"
+    )  # the record is last, so the retry is still accepted
+    assert len(tagged_events(lab)) == 1 and len([d for d in read_decisions(lab.decisions.path) if d.kind == kind]) == 1  # fmt: skip
+    other = "approach_stop" if kind == "refinement_reversal" else "refinement_reversal"
+    with pytest.raises(Refusal, match=f"is being stopped as {kind}|is not a refinement"):  # the decision stands: the other kind would tell the students something else  # fmt: skip
+        lab.flow.tag_work("professor", other, ident, "another reason")
+    lab.flow.tag_work("professor", kind, ident, "another reason")
+    assert [d.reason for d in read_decisions(lab.decisions.path) if d.kind == kind] == ["no longer promising"]  # fmt: skip
+    assert find_record(lab.notebook, Approach, ident)[0].status == "abandoned"
+    assert len(tagged_events(lab)) == 1 and len([d for d in read_decisions(lab.decisions.path) if d.kind == kind]) == 1  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "judged_on", ["P-001", "P-002"]
+)  # its own problem, or another one it addresses (R5-24)
+def test_a_stop_waits_for_the_verdict_of_a_candidate_under_evaluation_and_is_allowed_after_it(tmp_path, judged_on):  # fmt: skip
+    lab = world(tmp_path)
+    write_record(lab.notebook, find_record(lab.notebook, Problem, "P-001")[0].model_copy(update={"id": "P-002"}))  # fmt: skip
+    write_state_json(lab.tools.candidate_dir / judged_on / f"C-{judged_on}-01.json", Candidate(id=f"C-{judged_on}-01", problem=judged_on, number=1, nominated_at=NOW, level=0.05, commit="e" * 40, approach="A-001", trials=[lab.t["a1"]], best_trials=[], review="passed", challenger_runs=[], best_runs=[], verdict="accepted", rounded_full_score=-1.5, evaluated_at=NOW))  # fmt: skip
+    with pytest.raises(Refusal, match="wait for its verdict") as refused:
+        lab.flow.tag_work("professor", "approach_stop", "A-001", "enough")
+    assert refused.value.code == "invalid" and "accepted" not in str(refused.value)  # the same sentence for every outcome: it shows nothing the agents may not see  # fmt: skip
+    assert find_record(lab.notebook, Approach, "A-001")[0].status == "agreed" and not tagged_events(lab)  # fmt: skip
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=f"C-{judged_on}-01", value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "enough")
+    assert find_record(lab.notebook, Approach, "A-001")[0].status == "abandoned" and lab.sub.state(lab.t["a1"]) == "counted"  # the trials keep counting  # fmt: skip
+
+
+def test_the_students_page_has_a_stop_form_for_both_consoles_with_csrf_and_a_reason(
+    tmp_path,
+):
+    for who in ("professor", "stand_in"):
+        lab = world(tmp_path / who)
+        rig = Rig(lab.root / "console", who, lab=lab)
+        assert rig.login().status_code == 303
+        page = rig.get("/students/student2-g1").text
+        assert (
+            'action="/stop_approach"' in page
+            and 'value="A-004"' in page
+            and 'value="A-002"' in page
+        )
+        assert (
+            rig.post("/stop_approach", {"approach": "A-004", "reason": "x"}).status_code
+            == 403
+        )  # no CSRF token
+        assert (
+            rig.post(
+                "/stop_approach", {"csrf": "wrong", "approach": "A-004", "reason": "x"}
+            ).status_code
+            == 403
+        )
+        assert (
+            rig.act("/stop_approach", approach="A-004").status_code == 400
+        )  # a reason is needed
+        assert rig.act("/stop_approach", approach="A-404", reason="x").status_code in (
+            404,
+            409,
+        )
+        assert (
+            rig.decisions("approach_stop") == []
+        )  # every refusal above left the log alone
+        assert rig.act(
+            "/stop_approach", approach="A-004", reason="the slip <b>again</b>"
+        ).status_code in (200, 303)
+        [decision] = rig.decisions("approach_stop")
+        assert (decision.by, decision.target) == (who, "A-004")
+        assert 'value="A-004"' not in rig.get("/students/student2-g1").text and 'value="A-002"' in rig.get("/students/student2-g1").text  # fmt: skip
+        assert (
+            rig.act("/stop_approach", approach="A-004", reason="twice").status_code
+            == 409
+        )
+
+
+def test_the_stop_form_is_absent_for_an_ended_approach_and_at_phase_2_and_the_post_is_refused(
+    tmp_path,
+):
+    lab = world(tmp_path)
+    reject_result(
+        lab
+    )  # the professor rejects the report of A-001: its approach has ended
+    rig = Rig(lab.root / "console2", "professor", lab=lab)
+    assert rig.login().status_code == 303
+    page = rig.get("/students/student1-g1").text
+    assert 'value="A-001"' not in page and 'value="A-003"' in page
+    assert rig.act("/stop_approach", approach="A-001", reason="x").status_code == 409
+    old = world(tmp_path / "old", phase=2)
+    rig = Rig(old.root / "console", "professor", lab=old)
+    assert rig.login().status_code == 303
+    assert 'action="/stop_approach"' not in rig.get("/students/student1-g1").text
+    assert rig.act("/stop_approach", approach="A-001", reason="x").status_code == 409
+    assert (
+        rig.decisions("approach_stop") == []
+        and find_record(old.notebook, Approach, "A-001")[0].status == "agreed"
+    )

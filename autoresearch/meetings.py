@@ -31,7 +31,9 @@ from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
 
+from autoresearch import rread
 from autoresearch.checkers import MEETING_SKEPTIC, Checkers
+from autoresearch.console import TRAIN_LOG, chart_svg
 from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import LAB_ID, LAB_MANAGER, PLACEHOLDER, FlowTools
 from autoresearch.lab_tools import Refusal, Tool
@@ -50,10 +52,12 @@ from autoresearch.records import (
     ident,
     list_records,
     next_id,
+    notebook_commit,
     tool_input,
     write_record,
 )
 from autoresearch.records import Agent as AgentId
+from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sealed import (
     Entry,
     Sealed,
@@ -62,7 +66,7 @@ from autoresearch.sealed import (
     write_sealed,
 )
 from autoresearch.show import show, slug
-from autoresearch.trial import utc_now
+from autoresearch.trial import utc_now, write_durable
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +75,10 @@ BOARD_ENTRY_CHARS = 1000  # the_lab.api's limit of one board entry (``ThreadStat
 BOARD_PART_CHARS = BOARD_ENTRY_CHARS - len(
     "(99/99) "
 )  # room for the part number of a split entry
+FIGURES_MAX, FIGURE_TRIALS_MAX = (
+    3,
+    5,
+)  # figures of one request, and trials (lines) in one figure
 BOARD_RETRIES = 5  # rereads of a board that changed under a write (409)
 Text = Annotated[
     Prose,
@@ -141,6 +149,13 @@ class Disagreement(Strict):
     position: Text
 
 
+class Figure(Strict):
+    """One figure of a request: the training curve of one logged measure for each of some visible trials (spec Sec. 10, item 10)."""
+
+    trials: list[Annotated[str, StringConstraints(max_length=32)]] = Field(min_length=1, max_length=FIGURE_TRIALS_MAX, description="Visible trials (``T-`` ids); one line each.")  # fmt: skip
+    measure: Annotated[str, StringConstraints(pattern=f"^{rread.SERIES_KEY.pattern}$")] = Field(description="A name in the trials' ``out/train_log.jsonl``, such as ``loss``.")  # fmt: skip
+
+
 class RequestProfessorMeeting(
     tool_input(Meeting, "A", ("type", "problem", "invitees"))
 ):  # type: ignore[misc]
@@ -154,6 +169,7 @@ class RequestProfessorMeeting(
     supporting: Text = Field(description="The results behind the request, with trial ids, report ids and placeholders for every score.")  # fmt: skip
     disagreement: list[Disagreement] = Field([], max_length=5)
     if_no_answer: Text = Field(description="What the lab does meanwhile.")
+    figures: list[Figure] = Field([], max_length=FIGURES_MAX, description="Curves the lab draws from the trials' training logs and files beside the request.")  # fmt: skip
 
 
 class Meetings:
@@ -365,13 +381,13 @@ class Meetings:
         fills in (:meth:`FlowTools.fill`); a typed number in the prose, or a placeholder that fills with nothing, is refused. A thread with the invitees (students
         only, the postdoc always) is opened for the students' answers. In this order, so that a crash repeats what is left: the thread, the record, the ping.
         ``about`` (a report id; only :meth:`request_for_result` sets it) makes the call idempotent: the meeting already filed for that report is reused, and pinged if its ping was lost.
-        The tool takes no ``figures``: they are deferred (the Plan's figures are drawn later; spec Sec. 10, item 10).
+        ``figures`` are drawn by :meth:`draw_figures` before anything is written, so a refused figure leaves nothing behind; the files are written between the thread and the record, and the record's ``Figures`` section gives their paths.
 
         Raises
         ------
         Refusal
             ``too_many_open`` at ``communication.max_open_requests`` open requests to the professor (:meth:`FlowTools.open_asks`); ``not_found`` for an unknown problem;
-            ``invalid`` for an invitee who is no student or a typed number; ``unresolved_placeholder``; what the thread's first message raises (``too_long``).
+            ``invalid`` for an invitee who is no student, a typed number, or a figure whose trial logged no such measure; ``not_found`` also for a trial that is no visible run; ``unresolved_placeholder``; what the thread's first message raises (``too_long``).
         """
         sub, flow, me = self.sub, self.flow, agent.lab_id
         old = next((m for m in list_records(sub.notebook, Meeting) if about and m.about == about), None)  # fmt: skip
@@ -401,6 +417,7 @@ class Meetings:
             "If you do not answer": a.if_no_answer,
         }  # fmt: skip
         sections = {h: flow.fill(text) for h, text in sections.items()}
+        svgs = self.draw_figures(a.figures) if old is None else []
         if left := PLACEHOLDER.search("\n".join(sections.values())):
             raise Refusal("unresolved_placeholder", f"{left[0]} names no scored trial or released candidate the lab can fill in")  # fmt: skip
         if old is None:
@@ -414,6 +431,14 @@ class Meetings:
             thread = flow.open_thread(
                 self.lab, f"meeting {number}", first, ["postdoc", *a.invitees]
             )
+            if svgs:
+                folder = sub.notebook / "meetings" / "figures"
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                files = [folder / f"{number}_{n}.svg" for n in range(1, len(svgs) + 1)]
+                for file, svg in zip(files, svgs, strict=True):
+                    write_durable(file, svg)
+                notebook_commit(sub.notebook, files, f"figures {number}")
+                sections["Figures"] = "\n".join(f"{n}. {f.measure} of {', '.join(f.trials)}: meetings/figures/{files[n - 1].name}" for n, f in enumerate(a.figures, 1)) + f"\nDrawn by the lab from the trials' training logs (at most the last {rread.SERIES_BYTES >> 20} MiB of each, thinned), not from any file an agent made for the purpose."  # fmt: skip
             record = flow.make(Meeting, id=number, originator=me, created_at=self.now(), type=a.type, problem=a.problem, invitees=sorted({"postdoc", *a.invitees}), convener=me, thread_id=str(thread), professor="requested", status="packet", about=about)  # fmt: skip
             path = write_record(sub.notebook, record, "\n".join(show(text, "notebook", heading=h) for h, text in sections.items()), slug=slug(" ".join(a.ask.split()[:6])))  # fmt: skip
         else:
@@ -426,6 +451,40 @@ class Meetings:
             "path": f"/lab/notebook/{where}",
             "thread_id": thread,
         }
+
+    def draw_figures(self, figures: list[Figure]) -> list[str]:
+        """Return one standalone SVG per figure, drawn by :func:`autoresearch.console.chart_svg` from the training logs of visible trials (spec Sec. 10, item 10).
+
+        The logs are read in one child, under R-READ with its size, type and line limits (:meth:`Submission.read_files`, mode ``series``), never by following a path
+        an agent gave. Only the lab's own run records decide what may be drawn: a trial that is no visible run (unknown, or hidden: ``H-``, ``L-``) is ``not_found``
+        with the sentence of an unknown id, as for ``get_trial``.
+
+        Known limits: the read runs under the lab's lock and may take :data:`rread.READ_TIMEOUT_S` (30 s) at worst, and a stalled read counts in
+        :attr:`Submission.io_stalls` for the trial it stopped at, as every :meth:`Submission.read_files` does; that method has no way to leave a read out of the count, so a stall met here can count toward failing a trial that did not cause it.
+
+        Raises
+        ------
+        Refusal
+            ``not_found`` for a trial that is no visible run; ``invalid`` for a trial whose log holds no point of the measure.
+        """
+        ids = list(dict.fromkeys(x for f in figures for x in f.trials))
+        for x in ids:
+            if (run := self.sub.runs.get(x)) is None or run.kind not in VISIBLE_KINDS:
+                raise Refusal("not_found", f"no trial {x}")
+        series = {
+            "series": {"measures": rread.SERIES_KEYS, "buckets": rread.SERIES_BUCKETS}
+        }
+        read = self.sub.read_files(ids, {"names": {"log": TRAIN_LOG}, "as": {"log": "series"}, "limits": series}) if ids else {}  # fmt: skip
+        svgs = []
+        for f in figures:
+            lines = [((read.get(x) or {}).get("found", {}).get("log") or {}).get(f.measure, {}).get("points") for x in f.trials]  # fmt: skip
+            if missing := [
+                x for x, line in zip(f.trials, lines, strict=True) if not line
+            ]:
+                raise Refusal("invalid", f"{', '.join(missing)} logged no point of {f.measure} that the lab could read: a figure draws only what the training log holds")  # fmt: skip
+            # Title: ids of visible runs and a name of ``SERIES_KEY``'s alphabet, so it holds nothing to escape.
+            svgs.append(chart_svg(lines, f"{f.measure}: " + ", ".join(f"s{i % 8} {x}" for i, x in enumerate(f.trials)), standalone=True))  # fmt: skip
+        return svgs
 
     def request_for_result(
         self, agent: Agent, report: Report, reasons: list[str]
@@ -496,9 +555,10 @@ class Meetings:
         Raises
         ------
         Refusal
-            ``not_found`` for an unknown meeting; ``invalid`` if the meeting is not taking positions, the caller is not expected or has given one, or the text
+            ``not_found`` for an unknown meeting; ``invalid`` if the caller was replaced (:meth:`~autoresearch.submission.Submission.refuse_if_replaced`), the meeting is not taking positions, the caller is not expected or has given one, or the text
             cannot be posted to the thread (too long for ``communication.message_max_chars``, or a mention the message rules refuse).
         """
+        self.sub.refuse_if_replaced(agent)
         meeting = self.sub.find(Meeting, a.meeting)[0]
         if meeting.status != "positions":
             raise Refusal(

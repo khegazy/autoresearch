@@ -27,7 +27,7 @@ from autoresearch.console import (
     shown_forms,
     typed_hidden_number,
 )
-from autoresearch.records import read_decisions
+from autoresearch.records import Question, list_records, read_decisions
 
 from helpers import Clock
 from test_candidates import (
@@ -337,12 +337,40 @@ def test_every_owner_text_box_accepts_unrelated_numbers(tmp_path, released):
     )
 
 
-def test_every_text_box_of_an_owner_page_is_listed_and_ids_and_hashes_are_not_checked(
-    tmp_path, released
+def test_the_waits_on_box_refuses_a_hidden_id_and_writes_nothing(
+    tmp_path, released, monkeypatch
 ):
-    """A field that carries text to an agent must be in ``TEXT_FIELDS``; the others hold ids and hashes, whose digits must not be refused."""
+    """The professor's ``/waiting`` text reaches the students, so a hidden run id in it is refused as in every box of ``TEXT_FIELDS`` (R5-23)."""
+    sub = released.sub
+    monkeypatch.setattr(sub, "lab", sub.lab.model_copy(update={"lab": sub.lab.lab.model_copy(update={"phase": 3})}))  # fmt: skip
     owner = rig_for(tmp_path, released)
-    question(released)
+    got = owner.act(
+        "/waiting",
+        problem="P-001",
+        waits_on="P-002: it needs H-000001 to be understood",
+    )
+    assert got.status_code == 400 and "H-000001" in got.text
+    assert not [
+        d for d in read_decisions(released.decisions.path) if d.kind == "waiting"
+    ]
+
+
+@pytest.mark.parametrize("phase", [None, 3])
+def test_every_text_box_of_an_owner_page_is_listed_and_ids_and_hashes_are_not_checked(
+    tmp_path, released, phase, monkeypatch
+):
+    """A field that carries text to an agent must be in ``TEXT_FIELDS``; the others hold ids and hashes, whose digits must not be refused.
+
+    At phase 3 (the lab's own settings changed for this test) the problem's ``waits_on`` box exists, and is listed too (R5-23).
+    """
+    if phase:
+        sub = released.sub
+        monkeypatch.setattr(sub, "lab", sub.lab.model_copy(update={"lab": sub.lab.lab.model_copy(update={"phase": phase})}))  # fmt: skip
+    owner = rig_for(tmp_path, released)
+    if not list_records(
+        released.notebook, Question
+    ):  # the module's lab keeps its question for the next test, which asks too
+        question(released)
     seen = set()
     for page in (
         "/",
@@ -366,7 +394,8 @@ def test_every_text_box_of_an_owner_page_is_listed_and_ids_and_hashes_are_not_ch
         )
     # belongs_to is an id, checked by FlowTools.post_idea_note; q is the text filter of a GET form, which reaches no agent; this lab has no
     # library, so the library's two boxes (identifier, bibtex) are listed by tests/test_console_phase4.py instead
-    assert seen == (set(TEXT_FIELDS) - {"identifier", "bibtex"}) | {"belongs_to", "q"}
+    unseen = {"identifier", "bibtex"} | ({"waits_on"} if not phase else set())
+    assert seen == (set(TEXT_FIELDS) - unseen) | {"belongs_to", "q"}
     digits = re.sub(
         r"\D", "", repr(next(iter(expected(released).values())))
     )  # the digits of a hidden number, as a hash

@@ -54,6 +54,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from autoresearch.agent import (
     AGENT_HOME,
     FIRST_PROMPT,
+    HANDOFF_PROMPT,
     HOOK_SECONDS,
     LAB_NAME,
     READ_DIRS,
@@ -74,7 +75,14 @@ from autoresearch.durable import tail_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.pings import HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
-from autoresearch.records import AGENT_RE, BUDGET_NEEDED, Assignment, read_state_json
+from autoresearch.records import (
+    AGENT_RE,
+    BUDGET_NEEDED,
+    Assignment,
+    pause_holds,
+    read_pause,
+    read_state_json,
+)
 from autoresearch.trial import _IMAGE, podman_env, utc_now, write_durable
 
 logger = logging.getLogger(__name__)
@@ -502,8 +510,11 @@ class ResumeRecord(BaseModel):
         return value
 
 
+ATTACHED_TIMEOUT_S = 2  # the longest ``professor_attached`` waits for tmux: it runs under the lab's lock on every student request and ``lab_state``
+
+
 def run_tmux(
-    sockets: Path, *args: str, check: bool = True
+    sockets: Path, *args: str, check: bool = True, timeout: float = 60
 ) -> subprocess.CompletedProcess[str]:
     """Run ``tmux -S <sockets>/tmux.sock`` with ``args`` (spec Section 1.1); output is captured.
 
@@ -515,7 +526,7 @@ def run_tmux(
         raise FileNotFoundError("tmux not found on PATH")
     return subprocess.run(  # noqa: S603
         [tmux, "-S", str(sockets / "tmux.sock"), *args],
-        capture_output=True, text=True, check=check, timeout=60,
+        capture_output=True, text=True, check=check, timeout=timeout,
     )  # fmt: skip
 
 
@@ -952,9 +963,26 @@ class Sessions:
                     else "you had finished your step."
                 )
             )
-        lines += self.catch_up_events(agent_id, record.last_event_seq)
+        lines += list(self.catch_up_events(agent_id, record.last_event_seq))[
+            -20:
+        ]  # the newest 20
         lines.append("Call mcp__lab__lab_state to see where things stand.")
         return "\n".join(lines).encode()[:8192].decode(errors="ignore")
+
+    def postdoc_clients(self, timeout: float = 60) -> list[int]:
+        """Return the time of the last keyboard input (epoch seconds) of each tmux client attached to the postdoc's session: the one place that knows who is attached (spec Sec. 3.2; ``autoresearch attach <private repo> postdoc``)."""
+        out = run_tmux(self.sockets, "list-clients", "-t", f"={self.session_name('postdoc')}", "-F", "#{client_activity}", check=False, timeout=timeout)  # fmt: skip
+        return [int(t) for t in out.stdout.split() if t.isdigit()]
+
+    def professor_attached(self) -> bool:
+        """Return whether a terminal is attached to the postdoc's session, that is, the professor is in session with it (Plan L146); any failure, a tmux that does not answer in :data:`ATTACHED_TIMEOUT_S` seconds included, reads as not attached (logged). Called under the lab's lock, so it must not wait long."""
+        try:
+            return bool(self.postdoc_clients(ATTACHED_TIMEOUT_S))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            logger.warning(
+                "professor_attached read nothing (%s: %s)", type(error).__name__, error
+            )
+            return False
 
     def professor_typed(self, events: Path | None = None) -> list[str]:
         """Return what the professor typed to the postdoc in the last :data:`PROFESSOR_WINDOW_S` seconds, oldest first (spec Sec. 3.2, ``professor_present``).
@@ -987,12 +1015,7 @@ class Sessions:
         try:
             if events is not None:
                 return [e["data"]["text"] for e in tail_jsonl(events, PROFESSOR_TAIL_BYTES) if e.get("event") == "relay.sent" and recent(e.get("at"))]  # fmt: skip
-            keys = run_tmux(self.sockets, "list-clients", "-t", f"={self.session_name('postdoc')}", "-F", "#{client_activity}", check=False)  # fmt: skip
-            if not any(
-                now - int(t) <= PROFESSOR_WINDOW_S
-                for t in keys.stdout.split()
-                if t.isdigit()
-            ):
+            if not any(now - t <= PROFESSOR_WINDOW_S for t in self.postdoc_clients()):
                 return []
             record = self.read_record("postdoc")
             transcript = next(iter((self.work_dir("postdoc") / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")), None)  # fmt: skip
@@ -1056,8 +1079,8 @@ class Sessions:
         Parameters
         ----------
         prompt : str or None
-            The first message (``claude``'s positional argument, G24); ``None``: the default of
-            :func:`autoresearch.agent.agent_run_command`.
+            The first message (``claude``'s positional argument, G24); ``None``: the pointer to the handoff note of the student's predecessor if its
+            conversation has not begun (no transcript yet: a first start, or the retry of one that failed) and the predecessor wrote one (``state/agents/<predecessor>/handoff``), else the default of :func:`autoresearch.agent.agent_run_command`.
         restart_reason : str or None
             Given by :meth:`nudge` for a restart of a session that ended its turn (a record that says
             ``running`` is otherwise a crash of the lab manager: ``lab_restart``, mid-turn).
@@ -1202,6 +1225,10 @@ class Sessions:
                         f".claude/projects/*/{record.session_id}.jsonl"
                     )
                 )
+                if (
+                    prompt is None and not resume
+                ):  # a student whose conversation has not begun (its first start, or a retry after ``start_failed``), whoever starts it (``replace``, the queue, the cold start): its predecessor's handoff note, if one wrote it (``FlowTools.write_handoff``)
+                    prompt = next((HANDOFF_PROMPT.format(notebook=NOTEBOOK_MOUNT, note=m.read_text()) for m in (self.state / "agents").glob("*/handoff") if self.successor(m.parent.name) == agent_id), None)  # fmt: skip
                 argv = agent_run_command(
                     image=self.agents.image, name=name, agent_id=agent_id, model=model.model,
                     effort=model.effort, session_id=record.session_id, resume=resume,
@@ -1666,8 +1693,16 @@ class Sessions:
         self.create(new_id)
         return new_id
 
-    def start_in_order(self, agent_ids: Iterable[str]) -> dict[str, Exception]:
+    def start_in_order(
+        self,
+        agent_ids: Iterable[str],
+        records: Mapping[str, ResumeRecord] | None = None,
+    ) -> dict[str, Exception]:
         """Start agents in admission order, waiting while free memory is short.
+
+        With ``records`` (what the caller read when it chose the agents), an agent is skipped if its state or ``stop_reason`` has changed
+        since, or if a lab-wide pause or stop is in force that the owner did not end for it (:func:`~autoresearch.records.pause_holds`). Both are checked under the agent's lock, again before every
+        start and every retry after a wait for memory, so a ``stop`` or ``pause`` that comes meanwhile is not undone.
 
         Each agent waits until :meth:`start` admits it, so a later agent never starts before
         an earlier one: the postdoc first, then the order of :func:`admission_order` (spec
@@ -1680,10 +1715,22 @@ class Sessions:
             The agents that did not start, with the error of each.
         """
         failures: dict[str, Exception] = {}
+        if records is not None:
+            try:
+                read_pause(self.state)
+            except ValueError as error:  # one report, not one failure per agent: nothing starts; ``Control.held_by_pause`` raises ``lab.io_stalled`` (source ``pause``) once
+                logger.error(
+                    "state/pause.json cannot be read (%s); no agent is started (the owner's lab-wide `resume` removes the file)",
+                    error,
+                )
+                return failures
         for agent_id in admission_order(agent_ids):
             while True:
                 try:
-                    self.start(agent_id)
+                    with self._lock(agent_id):
+                        now = self.read_record(agent_id)
+                        if records is None or ((now.state, now.stop_reason) == (records[agent_id].state, records[agent_id].stop_reason) and not pause_holds(self.state, agent_id)):  # fmt: skip
+                            self.start(agent_id)
                     break
                 except AdmissionDelayed as delay:
                     logger.warning("%s waits: %s", agent_id, delay)
@@ -1721,7 +1768,10 @@ class Sessions:
         (``stopped`` with ``stop_reason`` ``created``), or meant to run but its container did
         not start (``start_failed``; a transient failure must not keep it down for good). Every other agent's container and
         tmux session, if one survived a crash of the lab manager, is ended. The agents
-        start in admission order (:meth:`start_in_order`).
+        start in admission order (:meth:`start_in_order`), each only if its record is still as read here: the owner's lab-wide
+        ``stop`` may come while the agents are starting (the control socket is up), and a stopped agent is not started again.
+        While a lab-wide pause or stop is in force (``state/pause.json``, :func:`~autoresearch.records.pause_holds`) no agent starts but the ones the owner resumed by name, a waiting checker no more than the others; the lab-wide ``resume`` starts
+        the ones it names (a student that never started; a replace successor needs ``replace`` again, :meth:`Control.resume`).
 
         ``records`` were read before the control socket came up, so the owner may have
         resumed an agent since. A leftover is ended under the agent's lock, after its record
@@ -1746,7 +1796,7 @@ class Sessions:
             with self._lock(agent_id):
                 if not should_run(agent_id, self.read_record(agent_id)):
                     self.end(agent_id)
-        return self.start_in_order(wanted)
+        return self.start_in_order(wanted, records)
 
     def checker_slots(
         self, records: Mapping[str, ResumeRecord], *, retry_failed: bool = False

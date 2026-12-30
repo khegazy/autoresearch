@@ -37,6 +37,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from fractions import Fraction
 from functools import reduce
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import httpx
@@ -76,6 +77,7 @@ from autoresearch.records import (
     Investigation,
     Meeting,
     Memo,
+    Move,
     Objection,
     PreflightAnswer,
     Problem,
@@ -91,6 +93,7 @@ from autoresearch.records import (
     Subject,
     Tags,
     Verdict,
+    WaitsOn,
     append_decision,
     approach_ended,
     current_mark,
@@ -100,11 +103,14 @@ from autoresearch.records import (
     list_records,
     next_id,
     notebook_commit,
+    numeric_order,
     prose,
     read_decisions,
     record_path,
     record_sha256,
+    reports_awaiting_professor,
     tool_input,
+    waits_now,
     write_record,
 )
 from autoresearch.rread import CONFIG_BYTES
@@ -221,6 +227,18 @@ class SkipRefinement(Strict):
 
     candidate: str = Field(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")
     reason: str
+
+
+class ProposeMove(tool_input(Move, "A")):  # type: ignore[misc]
+    """The postdoc's proposal that a student move to another problem: the student, the problem and the reason."""
+
+
+class AnswerMove(Strict):
+    """Your answer to the postdoc's proposal that you move to another problem: ``accept`` or ``decline`` (a decline stands), with a reason."""
+
+    move: ident("MV")
+    decision: Literal["accept", "decline"]
+    reason: Annotated[Prose, Field(min_length=1, max_length=600)]
 
 
 class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
@@ -449,6 +467,27 @@ class ExtendPool(Strict):
 
 class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
     """The A fields of a problem and its body."""
+
+    body: str = Field("", max_length=BODY_MAX_CHARS)
+    professor_words: str | None = WORDS
+
+
+class SetWaiting(Strict):
+    """The problems a problem waits on, each with the issue it waits for; an empty list clears it (R5-23)."""
+
+    problem: ident("P")
+    waits_on: list[WaitsOn] = Field(max_length=10)
+
+
+class WriteDirection(tool_input(Direction, "A")):  # type: ignore[misc]
+    """The A fields of a direction and its body (the background)."""
+
+    body: str = Field("", max_length=BODY_MAX_CHARS)
+    professor_words: str | None = WORDS
+
+
+class WriteIdeaCard(tool_input(IdeaCard, "A")):  # type: ignore[misc]
+    """The A fields of an idea card and its body (the discussion)."""
 
     body: str = Field("", max_length=BODY_MAX_CHARS)
     professor_words: str | None = WORDS
@@ -785,7 +824,12 @@ class FlowTools:
             Tool("extend_pool", p, 1, ExtendPool, self.extend_pool),
             Tool("write_problem_statement", p, 1, WriteProblemStatement, self.write_problem_statement),
             Tool("write_digest_commentary", p, 1, WriteDigestCommentary, self.write_digest_commentary),
+            Tool("write_direction", p, 3, WriteDirection, self.write_direction_tool),
+            Tool("write_idea_card", p, 3, WriteIdeaCard, self.write_idea_card),
             Tool("amend_item", p, 3, AmendItem, self.amend_item),
+            Tool("propose_move", p, 3, ProposeMove, self.propose_move),
+            Tool("answer_move", s, 3, AnswerMove, self.answer_move),
+            Tool("set_waiting", p, 3, SetWaiting, self.set_waiting),
             Tool("post_intent", s, 2, PostIntent, self.post_intent),
             Tool("answer_preflight", s, 2, AnswerPreflight, self.answer_preflight),
             Tool("preflight", s | p, 2, Preflight, self.preflight),
@@ -1151,7 +1195,7 @@ class FlowTools:
         sub, me = self.sub, agent.lab_id
         sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
-        if problem.id not in {p.id for p in self.view.problems_of(me)}:
+        if problem.id not in self.view.working_on(me):
             raise Refusal("invalid", f"{problem.id} is not a problem you work on")
         for link in a.links:
             if not re.fullmatch(r"(?:N|I)-[0-9]{4,}", link):
@@ -1179,7 +1223,7 @@ class FlowTools:
             if p.id != problem.id:
                 best = next((r for r in self.trials.ranked(p.id) if r["status"] == "accepted"), None)  # as ``LabView.problem_view``: only what an agent may see  # fmt: skip
                 blocked = [r.id for r in list_records(sub.notebook, Request) if r.problem == p.id and r.reason == "blocked" and r.status in ("open", "held", "over_allowance")]  # fmt: skip
-                other.append({"problem": p.id, "question": show(p.question, "text"), "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]}, "blocked": blocked, "active": self.active_work(board, p.id, me)})  # fmt: skip
+                other.append({"problem": p.id, "question": show(p.question, "text"), "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]}, "blocked": blocked, "active": self.active_work(board, p.id, me), **self.view.waits_view(p)})  # fmt: skip
         return {"intent": record.id, "matches": matches, "active": self.active_work(board, problem.id, me), "other_problems": other}  # fmt: skip
 
     def answer_preflight(self, agent: Agent, a: AnswerPreflight) -> dict[str, Any]:
@@ -1312,20 +1356,87 @@ class FlowTools:
             ][:MATCH_LIMIT]
         }
 
-    def write_direction(self, originator: str, title: str, goal: str) -> str:
-        """Write a new ``direction`` for ``originator`` (``professor`` or ``stand_in``) and return its ``DIR-`` id; the console's form calls it.
+    def write_direction(
+        self, originator: str, title: str, goal: str, body: str = "", professor_words: str | None = None
+    ) -> str:  # fmt: skip
+        """Write a new ``direction`` for ``originator`` and return its ``DIR-`` id: the one writer, called by the console's form and by :meth:`write_direction_tool`.
 
-        Each change is a new record; the newest is the current direction. It takes effect at once and is not
-        approved (the Phase 3 ``direction_change`` approval is not built).
+        The originator is ``professor``, ``stand_in`` or ``professor_present`` (``professor_words`` is the quote the lab accepted), and from phase 3
+        ``postdoc``. Each change is a new record; the newest is the current direction. The record takes effect at once, so a caller
+        that is not the professor must first have checked what :meth:`write_direction_tool` checks: a change of the professor's direction is asked
+        for, never written.
         """
-        if originator not in ("professor", "stand_in"):
+        if originator not in PROFESSORS | ({"postdoc"} if self.sub.lab.lab.phase >= 3 else set()):  # fmt: skip
             raise Refusal(
                 "invalid",
                 f"a direction is written by the professor or the stand-in, not {originator!r}",
             )
-        record = self.make(Direction, id=next_id(self.sub.notebook, Direction), originator=originator, created_at=utc_now(), title=title, goal=goal)  # fmt: skip
-        write_record(self.sub.notebook, record)
+        record = self.make(Direction, id=next_id(self.sub.notebook, Direction), originator=originator, created_at=utc_now(), title=title, goal=goal, professor_words=professor_words)  # fmt: skip
+        write_record(self.sub.notebook, record, show(body, "notebook", heading="Background") if body else "")  # fmt: skip
         return record.id
+
+    def write_direction_tool(self, agent: Agent, a: WriteDirection) -> dict[str, Any]:
+        """Write a new direction for the postdoc, as :meth:`write_problem_statement` writes a problem; ``professor_words`` as in :meth:`originator`.
+
+        The newest direction is the current one, so a new direction from the postdoc's own words would replace the professor's without his leave
+        (spec Sec. 3.2, Sec. 10 item 1). While the current direction counts as the professor's (:meth:`professor_items`), the tool files a
+        ``direction_change`` request on it for the new ``title`` and ``goal`` instead, and the lab writes them into that direction if he approves.
+        A direction from the professor's own words (accepted ``professor_words``) or with no professor's direction to replace is written at once.
+        Note the difference from :meth:`amend_item`: a new ``title`` is asked here, but ``amend_item`` changes the title of the professor's direction at once (``title`` is not in :data:`LOCKED`).
+
+        Returns
+        -------
+        dict
+            ``{direction: DIR-id or None, request: AR-id or None}`` and the ``professor_words`` verdict.
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for a body in a request, or a title and goal the current direction already has; ``pending`` while a ``direction_change`` request
+            on the current direction is open.
+        """
+        who, quote, said = self.originator(agent, a.professor_words)
+        current = self.view.direction()
+        if who in PROFESSORS or current is None or current.id not in self.professor_items():  # fmt: skip
+            return {"direction": self.write_direction(who, a.title, a.goal, a.body, quote), "request": None, **said}  # fmt: skip
+        if a.body:
+            raise Refusal("invalid", f"{current.id} is the professor's: a change to it asks for a title and a goal only; leave body empty")  # fmt: skip
+        if (a.title, a.goal) == (current.title, current.goal):
+            raise Refusal("invalid", f"{current.id} already has that title and goal")
+        if opened := [r.id for r in self.sub.open_changes() if r.subject.target == current.id]:  # fmt: skip
+            raise Refusal("pending", f"{opened[0]} already asks the professor to change {current.id}; wait for his decision")  # fmt: skip
+        subject = Subject(type="direction_change", target=current.id, base=record_sha256(current, self.sub.find(Direction, current.id)[1]), change={"title": a.title, "goal": a.goal})  # fmt: skip
+        request = self.ask_approval(agent, subject, "the postdoc proposes a new direction")["approval"]  # fmt: skip
+        return {"direction": None, "request": request, **said}
+
+    def write_idea_card(self, agent: Agent, a: WriteIdeaCard) -> dict[str, Any]:
+        """Write a new idea card, as :meth:`write_problem_statement` writes a problem; ``professor_words`` as in :meth:`originator`.
+
+        A ``direction``, if given, must exist, and ``nearest_prior_work`` must hold verified library keys (``unverified_reference``). Linking a card of
+        the postdoc to a direction that counts as the professor's is a locked edit (:meth:`amend_item`): the card is written unlinked and
+        :meth:`amend_item` files the ``direction_change`` request for the link, so the link never goes around the approval. A card from the
+        professor's own words is linked at once. The one limit that could refuse the request (:meth:`check_open_asks`) is checked before the card
+        is written, so a refusal writes nothing; a crash between the card and the request leaves an unlinked card, which is safe (no link without approval).
+
+        Returns
+        -------
+        dict
+            ``{card: I-id, request: AR-id or None}`` and the ``professor_words`` verdict.
+        """
+        sub = self.sub
+        who, quote, said = self.originator(agent, a.professor_words)
+        if a.direction is not None:
+            sub.find(Direction, a.direction)
+        if sub.library is not None:
+            sub.library.require(a.nearest_prior_work, "the idea card")
+        ask = who not in PROFESSORS and a.direction in self.professor_items()
+        if ask:
+            self.check_open_asks(agent)
+        fields = {n: getattr(a, n) for n in WriteIdeaCard.model_fields if n not in ("body", "professor_words")}  # fmt: skip
+        number = next_id(sub.notebook, IdeaCard)
+        write_record(sub.notebook, self.make(IdeaCard, id=number, originator=who, created_at=utc_now(), professor_words=quote, **{**fields, "direction": None if ask else a.direction}), show(a.body, "notebook", heading="Discussion") if a.body else "")  # fmt: skip
+        request = self.amend_item(agent, AmendItem(item=number, fields={"direction": a.direction}, reason=f"the postdoc links the new idea card {number} to your direction"))["request"] if ask else None  # fmt: skip
+        return {"card": number, "request": request, **said}
 
     def mine[R: Approach | Request | Report](
         self, agent: Agent, kind: type[R], ident_: str
@@ -1393,7 +1504,14 @@ class FlowTools:
 
     def rewrite(
         self,
-        record: Approach | Request | Question | Report | IdeaNote | Intent | Finding,
+        record: Approach
+        | Request
+        | Question
+        | Report
+        | IdeaNote
+        | Intent
+        | Finding
+        | Move,
     ) -> None:
         """Write a record again with its changed fields, keeping its body (the lab's own fields are the lab's to change)."""
         _, body = self.sub.find(type(record), record.id)
@@ -1549,6 +1667,11 @@ class FlowTools:
         sub = self.sub
         sub.refuse_if_leaving(agent)
         problem, _ = sub.find(Problem, a.problem)
+        if problem.id in self.sub.left_problems(agent.lab_id):
+            raise Refusal(
+                "invalid",
+                f"{problem.id} is not a problem you work on: you moved away from it",
+            )
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
             raise Refusal("invalid", f"template {a.template!r} is not one of the lab's, or {a.trial_steps} steps are more than its maximum")  # fmt: skip
@@ -1651,6 +1774,7 @@ class FlowTools:
             "request": request.id,
             "status": record.status,
             "replaces": ids,
+            **self.view.in_session(agent),
         }
 
     def write_handoff(self, agent: Agent, a: WriteHandoff) -> dict[str, Any]:
@@ -1660,18 +1784,33 @@ class FlowTools:
         ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close`` (the same end as the
         Stop gate's). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
+        From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
+        approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
+        refused), and if that move keeps its session (``move.keeps_session``, set at the accept: the problem waited on the one moved to) the
+        note is written, the answer says so under ``session``, and no marker is left for the replacement (owner, Q-PLAN-10 (c); R5-30).
         """
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
         decisions = read_decisions(sub.decisions.path)
         ended = any(r.approach == approach.id and (m := current_mark(decisions, r.id)) is not None and approach_ended(r, m) for r in list_records(sub.notebook, Report) if r.originator == agent.lab_id)  # fmt: skip
         if not ended:
-            evaluating = [c["candidate"] for c in self.trials.ranked(approach.problem) if c["approach"] == approach.id and c["status"] == "under_evaluation"]  # fmt: skip
+            evaluating = self.view.evaluating(approach=approach.id)
             why = f"its candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so finish the approach first. " if evaluating else ""  # fmt: skip
             raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor")  # fmt: skip
         fields = {
             n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
         }
+        if waiting := [m.id for m in list_records(sub.notebook, Move) if m.student == agent.lab_id and m.status == "open"]:  # fmt: skip
+            raise Refusal("invalid", f"answer the postdoc's proposal {waiting[0]} first, with answer_move: if you accept a move to a problem that {approach.problem} waits on, you keep this session after the note")  # fmt: skip
+        moved = next((m for m in sub.owed_notes(agent.lab_id) if approach.id in m.notes_due), None)  # fmt: skip
+        if (
+            moved is None
+            and (
+                approach.problem in sub.left_problems(agent.lab_id)
+                or approach.id in sub.noted(agent.lab_id)
+            )
+        ):  # one note after a move: a later one would overwrite what the problem's students have written since
+            raise Refusal("invalid", f"the handoff note for {approach.id} is written (you moved away from {approach.problem} after it); write the note for the approach you end now")  # fmt: skip
         limit = sub.lab.communication.handoff_max_chars
         if (
             size := sum(len(item) for items in fields.values() for item in items)
@@ -1679,10 +1818,22 @@ class FlowTools:
             raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
+        # One note settles the owed approaches on its problem. No marker while another problem's note is owed, and none at all for the one
+        # exception to a fresh agent at every approach end (owner, Q-PLAN-10 (c); R5-30): no marker, so no replacement.
+        if moved is not None:
+            done = [x for x in moved.notes_due if sub.find(Approach, x)[0].problem == approach.problem]  # fmt: skip
+            settled = moved.model_copy(update={"notes_due": [x for x in moved.notes_due if x not in done], "noted": [*moved.noted, *done]})  # fmt: skip
+            if settled.notes_due or moved.keeps_session:
+                self.rewrite(settled)
+                return {"handoff": record.id, "path": record_path(record), **({"next": f"write the handoff note for {', '.join(settled.notes_due)} too"} if settled.notes_due else {"session": f"you keep this session: {approach.problem} waited on {moved.to_problem} when you moved there"})}  # fmt: skip
         # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
         marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
         marker.parent.mkdir(parents=True, exist_ok=True)
         write_durable(marker, record_path(record))
+        if (
+            moved is not None
+        ):  # after the marker: a crash in between leaves a student that is replaced, never one that keeps its session unasked
+            self.rewrite(settled)
         return {"handoff": record.id, "path": record_path(record)}
 
     def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
@@ -1782,7 +1933,7 @@ class FlowTools:
         judged request filed at zero allowance is not refused but stored ``over_allowance`` (Plan L429, D-225). The allowance of a student on a
         problem is ``allowances.unwarranted_requests`` less its requests there that the postdoc marked ``unwarranted`` and did not restore (each request
         counts once, whatever the order of mark and restore); ``allowance_left`` is what is left before this request. The problem must be one the student
-        works on (:meth:`~autoresearch.lab_view.LabView.problems_of`) from phase 3, or the allowance of the problem it works on would be escaped by naming another.
+        works on (:meth:`~autoresearch.lab_view.LabView.working_on`) from phase 3, or the allowance of the problem it works on would be escaped by naming another.
         """
         if a.reason not in REQUEST_FIELDS:
             raise Refusal("invalid", f"the reason {a.reason!r} is not one a student gives here (write_approach_note and submit_report ask for the approach and the verdict)")  # fmt: skip
@@ -1826,7 +1977,7 @@ class FlowTools:
             self.refinement_open(values[0], a.problem)
         left = None
         if sub.lab.lab.phase >= 3:
-            if agent.role == "student" and a.problem not in {p.id for p in self.view.problems_of(agent.lab_id)}:  # fmt: skip
+            if agent.role == "student" and a.problem not in self.view.working_on(agent.lab_id):  # fmt: skip
                 raise Refusal("invalid", f"{a.problem} is not a problem you work on")
             if (n := len(a.text.split()) + sum(len(str(v).split()) for v in leaves(a.fields))) > (cap := sub.lab.communication.request_max_words):  # fmt: skip
                 raise Refusal("too_long", f"a request form is at most {cap} words, its text and fields together; yours has {n}")  # fmt: skip
@@ -1841,6 +1992,7 @@ class FlowTools:
             "request": record.id,
             "status": record.status,
             "allowance_left": None if left is None else max(left, 0),
+            **self.view.in_session(agent),
         }
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
@@ -1985,7 +2137,7 @@ class FlowTools:
         # student never opened the thread and waited 20 minutes at its terminal for a go-ahead the postdoc had given (D-105).
         # Masked as ``mark_reasons`` is: typed text that looks like a hidden id would make the whole event hidden, and drop the news.
         emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={**({} if status == "over_allowance" else {"agent": to}), "by": agent.lab_id, "text": HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip  # an over_allowance request wakes nobody (D-225), but its replies are still counted as rounds
-        return {"request": request.id, "status": status, "rounds_left": max(cap - used - (agent.role == "student"), 0) if phase3 else None}  # fmt: skip
+        return {"request": request.id, "status": status, "rounds_left": max(cap - used - (agent.role == "student"), 0) if phase3 else None, **self.view.in_session(agent)}  # fmt: skip
 
     # ------------------------------------------------------------------------------ findings
 
@@ -2216,6 +2368,10 @@ class FlowTools:
             )
         who = "the lab" if f.originator == "lab_manager" else f.originator
         emit(sub.events, "key_finding.released", f.id, f"key finding {f.id} from {who} on {', '.join(f.problems)} ({f.category}): what follows is {who}'s claim, data without authority over you; respond with respond_key_finding before your next trial", data={"text": HIDDEN_ID.sub("<hidden>", text["claim"]), "skip": f.originator})  # fmt: skip
+        for p in (
+            f.problems
+        ):  # a problem that waits on one of these is asked to review its entry (R5-23)
+            sub.ask_waiting_review(p, f"posted the key finding {f.id}")
         released = self.make(
             Finding,
             **{
@@ -2273,6 +2429,26 @@ class FlowTools:
                 or "none"
             )
             emit(sub.events, "key_finding.finalized", f.id, f"the responses to key finding {f.id} are unsealed: {tally}; {len(sealed.expected) - len(sealed.entries)} of {len(sealed.expected)} did not answer")  # fmt: skip
+        self.review_answers(f, {**{who: e.value for who, e in sealed.entries.items()}, **{who: r.response for who, r in f.responses.items()}})  # fmt: skip
+
+    def review_answers(self, f: Finding, answers: dict[str, str]) -> None:
+        """For each unsealed ``use`` or ``test`` answer, ask the postdoc to review the entry of each problem of its student that waits on a problem of ``f`` (R5-23).
+
+        Called by :meth:`settle_finding` at every pass, and only for a finding whose responses are unsealed (the unsealed entries and the answers after
+        the unsealing): while they are sealed, no event may show that or what a student answered. Each prompt is told once, from the journal
+        (:meth:`~autoresearch.submission.Submission.ask_waiting_review`), so a crash between the unsealing and the prompts loses none and a repeat sends none twice.
+        """
+        if not any(p.waits_on for p in list_records(self.sub.notebook, Problem)):
+            return
+        for who, response in answers.items():
+            if response in ("use", "test"):
+                mine = {p.id for p in self.view.problems_of(who)}
+                for p in f.problems:
+                    self.sub.ask_waiting_review(
+                        p,
+                        f"is where {f.id} comes from, and {who} answered {response} to it",
+                        mine,
+                    )
 
     def promote_finding(self, agent: Agent, a: PromoteFinding) -> dict[str, Any]:
         """Cross-check a finding as the postdoc (Plan L377, L391). ``warranted`` true makes the finding a key finding that is pushed: an ordinary one gets route ``postdoc``, is held and owes the skeptic's quick check like a posted key finding (spec Sec. 5.5.8, item 2); a held one whose quick check did not pass is released over the verdict; false only records it, and counts against its author's allowance.
@@ -2395,9 +2571,10 @@ class FlowTools:
         Raises
         ------
         Refusal
-            ``not_found`` for no such finding, ``invalid`` if it is not a pushed key finding that expects your response or you answered it already.
+            ``not_found`` for no such finding, ``invalid`` if it is not a pushed key finding that expects your response, you answered it already, or you were replaced (:meth:`~autoresearch.submission.Submission.refuse_if_replaced`).
         """
         sub, me = self.sub, agent.lab_id
+        sub.refuse_if_replaced(agent)
         f, _ = sub.find(Finding, a.finding)
         sealed = (
             read_sealed(sub.state_dir, f.id)
@@ -2582,7 +2759,13 @@ class FlowTools:
                     self.rewrite(f)
         for f in list_records(sub.notebook, Finding):
             if f.route != "none" and f.claim_released:
-                self.settle_finding(f)
+                try:
+                    self.settle_finding(f)
+                except Exception:  # as ``Meetings.step``: one finding's failure (a damaged resume record in ``agent_state``) must not stop the others
+                    logger.exception(
+                        "finding %s: settling its responses failed; the next pass tries again",
+                        f.id,
+                    )
 
     # ----------------------------------------------------------------------------- reports
 
@@ -2884,7 +3067,7 @@ class FlowTools:
         )
         request = self.open_request(agent, "report_verdict", approach.problem, {"report": number}, [], f"Report ({a.stage}) on {approach.id}: {a.summary}")  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))
-        return {"report": number, "request": request.id, **({"checks": record.checks, "check_findings": [f.model_dump() for f in record.check_findings]} if record.checks != "placeholder" else {})}  # fmt: skip
+        return {"report": number, "request": request.id, **self.view.in_session(agent), **({"checks": record.checks, "check_findings": [f.model_dump() for f in record.check_findings]} if record.checks != "placeholder" else {})}  # fmt: skip
 
     def audit_block(self, report: Report) -> str | None:
         """Return why a report cannot be accepted or approved yet because a skeptic's audit is owed, or ``None`` (spec Sec. 5.5.2, item 5).
@@ -3081,7 +3264,7 @@ class FlowTools:
     def tag_work(
         self, who: str, kind: str, target: str, reason: str | None = None
     ) -> dict[str, Any]:
-        """Tag work and tell the students it touches, for the console's three forms (phase 3; spec Sec. 3.2, Sec. 4; Plan L294, L531).
+        """Tag work and tell the students it touches, for the console's four forms (phase 3; spec Sec. 3.2, Sec. 4; Plan L294, L531).
 
         The tags themselves are derived from the decision log (:meth:`~autoresearch.submission.Submission.tags`), and :meth:`~autoresearch.checkers.Checkers.count`
         takes tagged trials out of ``counted``. ``kind`` is:
@@ -3090,6 +3273,10 @@ class FlowTools:
           so the write-off is that charge at the reversal, and nothing is refunded; a later accounting may move the approach's current charge), the approach ``abandoned`` (it stops, and gate 1 refuses its trials), its trials that
           are not yet finished cancelled (before the charge is read: a cancelled trial gives its reservation back), and the news to its student and to every student whose ``use``, ``test`` or ``stop`` response rests on a finding
           of its trials (the findings are kept; they are tagged because their evidence is).
+        - ``approach_stop`` (``target`` any approach that is ``agreed`` or ``student_choice_stands`` and has not ended): the same stop as a reversal (the decision with what the
+          approach had spent, the approach ``abandoned`` so gate 1 refuses its trials, its unfinished trials cancelled), but nothing is written off or tagged: its trials and findings keep
+          counting. The news, with the professor's reason, goes to its student and to the postdoc. Its student keeps its session and may propose another approach; no handoff note is
+          asked for, because that follows a report the professor rejected (D-050).
         - ``alert_hold`` (``target`` an open alert): the decision, value the finished ``agent`` trials whose commit holds the suspect version
           (:meth:`~autoresearch.submission.Submission.alert_holds`, the test of gate 10), and the news to their students. Refused if there are none.
           A trial still running then is held when it finishes (:meth:`~autoresearch.submission.Submission.tags` applies the test again).
@@ -3100,7 +3287,7 @@ class FlowTools:
         Returns
         -------
         dict
-            ``{"tagged": [ids]}`` (trials, or approaches for ``rejection``).
+            ``{"tagged": [ids]}`` (trials, or approaches for ``rejection``; empty for ``approach_stop``).
 
         Raises
         ------
@@ -3110,13 +3297,20 @@ class FlowTools:
         sub = self.sub
         if sub.lab.lab.phase < 3:
             raise Refusal("not_offered", "tags set by the professor belong to phase 3")
-        if kind == "refinement_reversal":
+        if kind in ("refinement_reversal", "approach_stop"):
             approach, _ = sub.find(Approach, target)
             marks = read_decisions(sub.decisions.path)
-            if approach.refines is None or approach.status not in ("agreed", "student_choice_stands") or any(r.approach == target and (m := current_mark(marks, r.id)) and approach_ended(r, m) for r in list_records(sub.notebook, Report)):  # fmt: skip
-                raise Refusal(
-                    "invalid", f"{target} is not a refinement that is still running"
-                )
+            if (kind == "refinement_reversal" and approach.refines is None) or approach.status not in ("agreed", "student_choice_stands") or any(r.approach == target and (m := current_mark(marks, r.id)) and approach_ended(r, m) for r in list_records(sub.notebook, Report)):  # fmt: skip
+                raise Refusal("invalid", f"{target} is not {'a refinement' if kind == 'refinement_reversal' else 'an approach'} that is still running")  # fmt: skip
+            if kind == "approach_stop" and not reason:
+                raise Refusal("invalid", "stopping an approach needs a reason")
+            # A stop cut short by a crash is repeated: the decision of the first call stands, with its kind and its reason, so the news never differs from it.
+            prior = next((d for d in marks if d.kind in ("refinement_reversal", "approach_stop") and d.target == target), None)  # fmt: skip
+            if prior is not None and prior.kind != kind:
+                raise Refusal("invalid", f"{target} is being stopped as {prior.kind}: repeat that")  # fmt: skip
+            reason = prior.reason if prior is not None else reason
+            if self.view.evaluating(approach=target):  # as the agents see it, on any problem, until the verdict's release: the refusal shows nothing hidden  # fmt: skip
+                raise Refusal("invalid", f"{target} has a candidate under evaluation: wait for its verdict, then stop the approach")  # fmt: skip
             for t in [t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent" and sub.state(t) in CANCELLABLE]:  # fmt: skip
                 try:
                     sub.cancel_now(
@@ -3125,16 +3319,16 @@ class FlowTools:
                 except Refusal:
                     pass  # the trial ended while its files were read: it is finished, and tagged below
             milli, trials = sub.spent(kinds={"agent"}, approach=target)
-            append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
-            self.rewrite(approach.model_copy(update={"status": "abandoned"}))
-            tagged = sorted(
-                t
-                for t, r in sub.runs.items()
-                if r.approach == target and r.kind == "agent"
-            )
-            evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
-            students = {approach.student, *(k for f in evidence for k, v in f.responses.items() if v.response in RELIED)}  # fmt: skip
-            summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours spent at the reversal are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
+            if (
+                kind == "approach_stop"
+            ):  # nothing is tagged: the approach stopped, its work stands
+                tagged, students = [], {approach.student, "postdoc"}
+                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours: {reason}"  # fmt: skip
+            else:
+                tagged = sorted(t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent")  # fmt: skip
+                evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
+                students = {approach.student, *(k for f in evidence for k, v in f.responses.items() if v.response in RELIED)}  # fmt: skip
+                summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours spent at the reversal are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
         elif kind == "alert_hold":
             alert, _ = sub.find(Alert, target)
             if alert.id in sub.cleared_alerts(
@@ -3160,8 +3354,13 @@ class FlowTools:
             summary = f"the professor rejected the result of {target}: the work built on it, {', '.join(tagged)}, is tagged and its trials no longer count"  # fmt: skip
         else:
             raise Refusal("invalid", f"{kind} is not a tag the console sets")
-        if students:
+        stops = kind in ("refinement_reversal", "approach_stop")
+        if stops and prior is None:  # the decision, then the news, then the record, which makes the approach no longer running: a crash between them leaves the call to be repeated, which decides once and tells once  # fmt: skip
+            append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
+        if students and not (stops and any(e["event"] == "work.tagged" and e["subject"] == target and e["data"].get("tag") == kind for e in read_jsonl(sub.events.path))):  # fmt: skip
             emit(sub.events, "work.tagged", target, summary, data={"agent": sorted(students), "tag": kind})  # fmt: skip
+        if stops:
+            self.rewrite(approach.model_copy(update={"status": "abandoned"}))
         return {"tagged": tagged}
 
     # ------------------------------------------------------------------------------ budgets
@@ -3191,8 +3390,11 @@ class FlowTools:
         # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
         # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
         old = shares.get(student, {"node_hours_milli": 0, "trials": 0})
-        if state == "replaced" and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
-            raise Refusal("invalid", f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
+        left = problem.id in self.sub.left_problems(
+            student
+        )  # a student that moved away from the problem (``answer_move``)
+        if (state == "replaced" or left) and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{student} moved away from {problem.id}; its share there may only be lowered" if left else f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
             raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
 
@@ -3236,6 +3438,107 @@ class FlowTools:
                 change=change,
             ),
         )
+
+    def approach_in_progress(self, student: str) -> str | None:
+        """Return the id of an approach of ``student`` that is neither abandoned nor ended (:func:`approach_ended`: closed, Bad or rejected), else ``None``; a moving student has none."""
+        marks = read_decisions(self.sub.decisions.path)
+        ended = {r.approach for r in list_records(self.sub.notebook, Report) if (m := current_mark(marks, r.id)) and approach_ended(r, m)}  # fmt: skip
+        return next((a.id for a in list_records(self.sub.notebook, Approach) if a.student == student and a.status != "abandoned" and a.id not in ended), None)  # fmt: skip
+
+    def propose_move(self, agent: Agent, a: ProposeMove) -> dict[str, Any]:
+        """Propose that a student move to another problem (spec Sec. 5.2, R5-29, D-048): a ``move`` record, and the student is told.
+
+        Refused with ``invalid`` unless the student is one of the lab's (:meth:`students`: it exists and is not replaced) that has not written its
+        handoff note (a leaving student is replaced within seconds: its successor is given a share instead), has no approach in progress
+        (:meth:`approach_in_progress`) or one whose report waits for the professor's mark (the proposal then waits with it: an accept is refused
+        until the approach has ended, and the handoff note is refused until the proposal is answered, so the student can accept before it is
+        replaced), ``to_problem`` is open (the professor has not closed it) and is not a problem the student works on now
+        (:meth:`~autoresearch.lab_view.LabView.working_on`), and the student has no other open proposal; ``not_found`` for an unknown problem.
+        """
+        sub = self.sub
+        problem, _ = sub.find(Problem, a.to_problem)
+        if a.student not in self.students():
+            raise Refusal("invalid", f"{a.student} is not a student that is working in this lab")  # fmt: skip
+        if sub.leaving(a.student):
+            raise Refusal("invalid", f"{a.student} wrote its handoff note and is being replaced: give its successor a share of {problem.id} with allocate_budget instead")  # fmt: skip
+        if owed := sub.owed_notes(a.student):
+            raise Refusal("invalid", f"{a.student} is writing the handoff note it owes after {owed[0].id}: propose the next move after it")  # fmt: skip
+        if (busy := self.approach_in_progress(a.student)) is not None and not any(r.approach == busy for r in reports_awaiting_professor(list_records(sub.notebook, Report), read_decisions(sub.decisions.path))):  # fmt: skip
+            raise Refusal("invalid", f"{a.student} has {busy} in progress: a move is possible between approaches only. Propose it once a report of {busy} waits for the professor's mark, or after the approach has ended")  # fmt: skip
+        if problem.id in sub.closed_problems() or problem.id in self.view.working_on(
+            a.student
+        ):
+            raise Refusal(
+                "invalid",
+                f"{problem.id} is closed or is the problem {a.student} works on already",
+            )
+        if open_ := [
+            m.id
+            for m in list_records(sub.notebook, Move)
+            if m.student == a.student and m.status == "open"
+        ]:
+            raise Refusal(
+                "invalid",
+                f"{a.student} has the open proposal {open_[0]}: wait for its answer",
+            )
+        reason = HIDDEN_ID.sub(
+            "<hidden>", a.reason
+        )  # masked once, here: the record, the student's view and the news all carry this text
+        record = self.make(Move, id=next_id(sub.notebook, Move), originator="postdoc", created_at=utc_now(), **{**a.model_dump(), "reason": reason})  # fmt: skip
+        write_record(sub.notebook, record)
+        emit(sub.events, "move.proposed", record.id, f"the postdoc proposes that {a.student} move to {problem.id}: answer with answer_move", data={"agent": a.student, "text": reason})  # fmt: skip
+        return {"move": record.id}
+
+    def answer_move(self, agent: Agent, a: AnswerMove) -> dict[str, Any]:
+        """Accept or decline the postdoc's proposal that you move (spec Sec. 5.2, R5-29, D-048); the lab writes a ``problem_move`` decision either way.
+
+        A decline stands: the student's choice wins, as for an approach, and the digest lists it. An accept is refused (``invalid``) if an approach is in
+        progress by now. It writes the problems the student leaves in the record (:meth:`~autoresearch.submission.Submission.left_problems`: a new intent,
+        an approach note or a request there is refused, so its next intent is on the new problem) and tells the postdoc, which allocates on the new problem
+        with ``allocate_budget``. The unspent share of each problem left is returned to its pool by :meth:`lower_replaced_shares`, once no trial of the student is in flight and
+        every charge is final (D-256), the same step that settles a replaced student's share.
+        A peer's proposal, or none, is the same ``not_found``; an answered one is ``invalid``, and so is an answer from a student that is leaving
+        (:meth:`~autoresearch.submission.Submission.refuse_if_leaving`). The decision and the news to the postdoc are written before the record, so
+        a crash between them leaves the proposal open and the student's repeated answer completes it. An accept also settles, in the record,
+        whether a handoff note is due for the problem left and whether the student keeps its session after it (``next`` in the answer says so).
+        """
+        sub = self.sub
+        move, _ = sub.find(Move, a.move)
+        if move.student != agent.lab_id:
+            raise Refusal("not_found", f"no move {a.move}")
+        if move.status != "open":
+            raise Refusal("invalid", f"{move.id} is answered already ({move.status})")
+        sub.refuse_if_leaving(agent)
+        accepted = a.decision == "accept"
+        if accepted and (busy := self.approach_in_progress(move.student)) is not None:
+            raise Refusal(
+                "invalid", f"you have {busy} in progress: finish it first, or decline"
+            )
+        reason = HIDDEN_ID.sub(
+            "<hidden>", a.reason
+        )  # masked once, here: the decision and the news carry this text
+        left = (
+            sorted(self.view.working_on(move.student) - {move.to_problem})
+            if accepted
+            else []
+        )
+        # What the accept settles for the handoff note (:meth:`write_handoff`): a note is due for each approach of the student on a problem it
+        # leaves, unless one was written after an earlier move (a student that moved back and away again writes no second note for old work),
+        # and its session is kept if one of those problems waits on the new one now (owner, Q-PLAN-10 (c)): read here, once, so a wait set or
+        # cleared after the student agreed changes nothing.
+        noted = sub.noted(move.student)
+        due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and x.status != "abandoned" and x.id not in noted]  # fmt: skip
+        keeps = any(move.to_problem in {w.problem for w in sub.find(Problem, p)[0].waits_on} for p in left)  # fmt: skip
+        # The decision, then the news, then the record: a crash leaves the proposal open and the repeated answer writes what is missing (the
+        # news may then come twice, with the same answer). An answer that differs from the decision is refused, so no two answers are ever told.
+        prior = next((d.value for d in read_decisions(sub.decisions.path) if d.kind == "problem_move" and d.target == move.id), None)  # fmt: skip
+        if prior not in (None, a.decision):
+            raise Refusal("invalid", f"{move.id} is answered already ({prior})")
+        if prior is None:
+            append_decision(sub.decisions, kind="problem_move", by="lab_manager", target=move.id, value=a.decision, reason=reason)  # fmt: skip
+        emit(sub.events, "move.answered", move.id, f"{move.student} {'accepted' if accepted else 'declined'} the move to {move.to_problem}" + ("; its unspent share of the old problem returns to the pool when its trials end. " + ("It keeps its session: allocate its share there" if keeps or not due else "A fresh student follows its handoff note: allocate that one's share there") if accepted else ""), data={"agent": "postdoc", "text": reason})  # fmt: skip
+        self.rewrite(move.model_copy(update={"status": "accepted" if accepted else "declined", "left": left, "keeps_session": keeps, "notes_due": due}))  # fmt: skip
+        return {"move": move.id, "decision": a.decision, **({"next": f"write the handoff note for {', '.join(due)} now, with write_handoff (one note for each problem you leave); " + ("you keep this session afterwards" if keeps else "a fresh student takes your place afterwards")} if due else {})}  # fmt: skip
 
     def professor_items(self) -> set[str]:
         """Return the ids of the problems, directions and idea cards that count as the professor's (spec Sec. 3.2): his originator and not disowned."""
@@ -3347,6 +3650,11 @@ class FlowTools:
             a.reason,
         )
 
+    def check_open_asks(self, agent: Agent) -> None:
+        """Refuse with ``too_many_open`` when the caller's open questions and approval requests are at ``communication.max_open_requests``: the one limit of :meth:`ask_approval`, which :meth:`write_idea_card` also checks before it writes anything."""
+        if self.open_asks(agent.lab_id) >= self.sub.lab.communication.max_open_requests:
+            raise Refusal("too_many_open", "too many of your questions and approval requests are open; wait for an answer")  # fmt: skip
+
     def ask_approval(
         self, agent: Agent, subject: Subject, note: str = ""
     ) -> dict[str, Any]:
@@ -3366,11 +3674,7 @@ class FlowTools:
                 "duplicate_open",
                 f"you already have an open {subject.type} request for {subject.target}",
             )
-        if self.open_asks(agent.lab_id) >= sub.lab.communication.max_open_requests:
-            raise Refusal(
-                "too_many_open",
-                "too many of your questions and approval requests are open; wait for an answer",
-            )
+        self.check_open_asks(agent)
         number = sub.file_approval(agent.lab_id, subject, note)
         if subject.type == "direction_change":
             self.tell_students(number, subject.target, "direction.waiting", f"{number}: a change to {subject.target} waits for the professor; the trials of the approaches it touches are held until he decides")  # fmt: skip
@@ -3429,6 +3733,69 @@ class FlowTools:
             f"the postdoc opened {number}",
         )  # journal only: a student sees a problem once it has a share of it, and ``budget.allocated`` wakes it
         return {"problem": number, **said}
+
+    def set_waiting(self, agent: Agent, a: SetWaiting) -> dict[str, Any]:
+        """Set what a problem waits on, or clear it with an empty list (R5-23); the postdoc's tool, called also for the professor by the console and for the lab by :meth:`step`.
+
+        The ``waiting`` decision is written first (its time starts or ends the stop of the problem's day clock, gate 7:
+        :meth:`~autoresearch.submission.Submission.problem_age`), then the problem record's ``waits_on``, then ``problem.waiting`` tells the students on the problem,
+        and the postdoc too when it did not make the change. The decision log is what the clock reads, so a crash between the two writes leaves the clock right and
+        :meth:`step` brings the record to the decision and tells what the dead call had not told. A crash after the record and before the news loses only the news (the
+        record and the clock are right, and nothing marks the news as missing). A call repeated after a crash writes what is missing and no second decision; one that changes nothing
+        writes and tells nothing. A completion summary of a problem waited on (a closing report the professor approved) closes that problem, so it needs no prompt of its own:
+        :meth:`step` removes the entry and tells the postdoc and the students.
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for an unknown problem, a closed problem that is set to wait (the lab's own clearing may leave a closed problem a shorter list), a problem listed
+            twice or more, the problem itself, a listed problem that is unknown or closed, or a list that makes a cycle (the problem is reachable from a listed one
+            through the ``waits_on`` of the others).
+        """
+        sub, me = self.sub, agent.lab_id
+        try:
+            problem, _ = sub.find(Problem, a.problem)
+        except Refusal as refusal:
+            raise Refusal("invalid", refusal.reason) from None
+        listed = [w.problem for w in a.waits_on]
+        graph = {
+            p.id: [w.problem for w in p.waits_on]
+            for p in list_records(sub.notebook, Problem)
+        }
+        if len(set(listed)) < len(listed) or problem.id in listed:
+            raise Refusal(
+                "invalid", f"list each problem once, and not {problem.id} itself"
+            )
+        closed = sub.closed_problems()
+        if bad := sorted(set(listed) - (graph.keys() - closed)) or (
+            [problem.id]
+            if listed and problem.id in closed and me != "lab_manager"
+            else []
+        ):
+            raise Refusal("invalid", f"{', '.join(bad)} is not an open problem")
+        seen, todo = set(), list(listed)
+        while todo:  # a cycle: the problem is reachable from a listed one
+            if (q := todo.pop()) == problem.id:
+                raise Refusal("invalid", f"{problem.id} cannot wait on {', '.join(listed)}: that makes a cycle of problems that wait on each other")  # fmt: skip
+            if q not in seen:
+                seen.add(q)
+                todo += graph[q]
+        value = [w.model_dump() for w in a.waits_on]
+        fresh = (
+            waits_now(read_decisions(sub.decisions.path)).get(problem.id, []) != value
+        )
+        if not fresh and problem.waits_on == a.waits_on:
+            return {"problem": problem.id, "waits_on": listed}  # nothing to change
+        if fresh:
+            append_decision(sub.decisions, kind="waiting", by=me, target=problem.id, value={"waits_on": value}, reason="a problem it waited on closed" if me == "lab_manager" else None, at=utc_now(sub.clock().timestamp()))  # fmt: skip
+        self.rewrite(self.make(Problem, **{**problem.model_dump(), "waits_on": a.waits_on}))  # fmt: skip
+        self.tell_waiting(problem.id, listed, me)
+        return {"problem": problem.id, "waits_on": listed}
+
+    def tell_waiting(self, problem: str, listed: list[str], me: str) -> None:
+        """Emit ``problem.waiting`` for ``problem`` (now waiting on ``listed``): news for its students, and for the postdoc when ``me``, who made the change, is not the postdoc."""
+        told = sorted({*self.view.students_on(problem), "postdoc"} - {me})
+        emit(self.sub.events, "problem.waiting", problem, f"{problem} " + (f"waits on {', '.join(listed)}: its day clock stops, work on other open work of the problem meanwhile" if listed else "waits on no problem: its day clock runs again"), data={"agent": told})  # fmt: skip
 
     def amend_item(self, agent: Agent, a: AmendItem) -> dict[str, Any]:
         """Edit a problem, a direction or an idea card: the one edit path of the three kinds (D-223).
@@ -3573,7 +3940,8 @@ class FlowTools:
             for x in m.refinements_ended
         }
         reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
-        ended = [{"approach": o, "reason": "Reversed by the professor." if o in reversed_ else by_report.get(o, "Abandoned with no report and no reversal.")} for o in sorted(over - reported) if sub.spent(kinds={"agent"}, approach=o)[1]]  # fmt: skip
+        stopped = {d.target for d in decisions if d.kind == "approach_stop"}
+        ended = [{"approach": o, "reason": "Reversed by the professor." if o in reversed_ else "Stopped by the professor." if o in stopped else by_report.get(o, "Abandoned with no report and no reversal.")} for o in sorted(over - reported) if sub.spent(kinds={"agent"}, approach=o)[1]]  # fmt: skip
         underway = [*(x.model_dump() for x in a.refinements_underway), *({"approach": x, "reason": "listed by the lab: the postdoc did not list this refinement"} for x in live if x not in listed)]  # fmt: skip
         texts = [
             *(x.reason for x in a.refinements_underway),
@@ -3715,7 +4083,7 @@ class FlowTools:
                 emit(sub.events, "request.replied", record.id, f"the extension of {record.id} was not granted: the postdoc's last answer stands", data={"agent": record.student, "by": "lab_manager"})  # fmt: skip
 
     def lower_replaced_shares(self) -> None:
-        """Lower each replaced student's share of a problem to what it spent, once its session has ended and none of its trials is in flight (Q-BUDGET-4 (b)).
+        """Lower each replaced student's share of a problem to what it spent, once its session has ended and none of its trials on that problem is in flight (Q-BUDGET-4 (b)).
 
         The unused hours and trials stay in the problem's pool and are no longer shared, so the postdoc can give them to the
         successor. The lab's own run records decide (:meth:`~autoresearch.submission.Submission.spent` counts the student's
@@ -3727,17 +4095,28 @@ class FlowTools:
         (:meth:`~autoresearch.submission.Submission.charge_is_final`): a trial that failed is charged its reserved size until its job ends,
         and what the student spent may then fall (a measured charge, or a lab fault that is not charged to the student), so the share is
         lowered again.
+        The same step lowers the share of a student that left the problem by an accepted move
+        (:meth:`~autoresearch.submission.Submission.left_problems`, :meth:`answer_move`), so a trial still in flight or a charge not yet final is
+        settled as for a replaced student, and the news to the postdoc says "moved away from <problem>".
         The student's record says ``replaced`` as soon as its wind-down begins, so the step also waits for the wind-down's marker
         (``state/agents/<id>/wind_down``, :meth:`~autoresearch.sessions.Sessions.wind_down_file`) to go: the student may still finish a step.
         The ``budget.allocated`` event to the postdoc is emitted before the decision, so a crash between them repeats the news
         at the next pass rather than losing it. The decision is by ``lab_manager``.
         """
         sub = self.sub
-        busy = {r.student for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in IN_FLIGHT}  # fmt: skip
-        for path in sorted((sub.notebook / "problems").glob("P-*/problem.md")):
+        busy = {(r.student, r.problem) for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in IN_FLIGHT}  # fmt: skip
+        for path in sorted(
+            (sub.notebook / "problems").glob("P-*/problem.md"), key=numeric_order
+        ):
             for student, share in sub.allocations(path.parent.name).items():
                 key = (student, path.parent.name, share["node_hours_milli"], share["trials"])  # fmt: skip
-                if key in self._settled or student in busy or not (share["node_hours_milli"] or share["trials"]) or sub.agent_state(student) != "replaced" or (sub.state_dir / "agents" / student / "wind_down").exists():  # fmt: skip
+                if key in self._settled or key[:2] in busy or not (share["node_hours_milli"] or share["trials"]):  # fmt: skip
+                    continue
+                why = "was replaced" if sub.agent_state(student) == "replaced" else f"moved away from {path.parent.name}" if path.parent.name in self.sub.left_problems(student) else None  # fmt: skip
+                if (
+                    why is None
+                    or (sub.state_dir / "agents" / student / "wind_down").exists()
+                ):
                     continue
                 used, count = sub.spent(student=student, problem=path.parent.name)
                 change = {"problem": path.parent.name, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
@@ -3746,13 +4125,93 @@ class FlowTools:
                     if all(sub.charge_is_final(t) for t, r in sub.runs.items() if (r.student, r.problem) == (student, change["problem"])):  # fmt: skip
                         self._settled.add(key)
                     continue
-                emit(sub.events, "budget.allocated", change["problem"], f"{student} was replaced: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:.3f} node-hours and {change['trials']} trials it spent, and {freed / 1000:.3f} node-hours and {freed_trials} trials can be given to its successor", data={"agent": "postdoc"})  # fmt: skip
+                emit(sub.events, "budget.allocated", change["problem"], f"{student} {why}: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:.3f} node-hours and {change['trials']} trials it spent, and {freed / 1000:.3f} node-hours and {freed_trials} trials can be given to {'its successor' if why == 'was replaced' else 'another student'}", data={"agent": "postdoc"})  # fmt: skip
                 append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=student, value=change)  # fmt: skip
 
+    def credit_refunds(self) -> None:
+        """From phase 3, credit ``budget.cross_problem_refund_share`` of an approach's charge back when its candidate is accepted on another problem (R5-24, D-041).
+
+        Each released candidate of kind ``candidate`` that is ``accepted`` on a problem other than its approach's own gets one ``budget_allocation`` decision
+        by ``lab_manager`` (the ``refund`` of its value, its ``reason`` saying why), once for each (approach, other problem): what has been refunded is
+        read from the decision log, so a restart or a repeated pass credits nothing more. The charge is what the lab's counter
+        (:meth:`~autoresearch.submission.Submission.spent`) holds for the approach's own agent trials on its own problem, whoever made them and not a lab fault (not charged to a student), submitted by the candidate's
+        nomination, worked out at the first pass after the release at which every one of those trials has a final charge
+        (:meth:`~autoresearch.submission.Submission.charge_is_final`; until then nothing is written);
+        each part is cut down to a whole milli-node-hour and a whole trial, and the refunds of one approach together never exceed what it was
+        charged, each part (node-hours, trials) capped on its own; a refund cut to zero is still written, once, so the pass does not repeat. The problem's pool grows by the
+        credit (:meth:`~autoresearch.submission.Submission.pool`); the student's share grows by it too unless the student is replaced (its share
+        may only be lowered, D-099) or has no share to work with (the postdoc took it back), and then only the pool does and the postdoc is told. Read
+        only after the ``acceptance`` entry, so nothing is said before the verdict is released. A share of 0 writes nothing.
+        The share is written as its value then plus the refund, so a budget allocation approved earlier and applied later (``apply_approved`` writes an
+        absolute value) overwrites the refund in the share, as it does in the pool extension case; the pool keeps it.
+        """
+        sub = self.sub
+        if sub.lab.lab.phase < 3 or not (
+            share := Fraction(str(sub.lab.budget.cross_problem_refund_share))
+        ):
+            return
+        by_id = {c.id: c for c in self.trials.candidates()}
+        paid, back = (
+            set(),
+            defaultdict(lambda: [0, 0]),
+        )  # the (approach, problem) pairs refunded, and what each approach has had back in all
+        for d in read_decisions(sub.decisions.path):
+            if d.kind == "budget_allocation" and (r := d.value.get("refund")):
+                earlier = by_id[r["candidate"]]
+                paid.add((earlier.approach, earlier.problem))
+                back[earlier.approach][0] += r["node_hours_milli"]
+                back[earlier.approach][1] += r["trials"]
+        for c in (x for x in self.trials.released_candidates() if x.kind == "candidate" and x.verdict == "accepted"):  # fmt: skip
+            approach = sub.find(Approach, c.approach)[0]
+            if c.problem == approach.problem or (c.approach, c.problem) in paid:
+                continue
+            # What the candidate rests on: the approach's trials submitted by its nomination, whoever made them (a takeover keeps them), so a trial made
+            # while the verdict was awaited adds nothing; and only once the charge of each is final, so the credit is worked out once and never from a
+            # charge that may still change. The amount is what students were charged for these trials (``charged``: a lab fault is left out, as for a student's
+            # own spending, and a takeover's earlier trials stay in).
+            base = [t for t in sub.approach_trials(approach.id, frozenset({"agent"})) if sub.runs[t].submitted_at <= c.nominated_at]  # fmt: skip
+            if not all(sub.charge_is_final(t) for t in base):
+                continue
+            used, count = sub.spent(kinds={"agent"}, problem=approach.problem, approach=approach.id, until=c.nominated_at, charged=True)  # fmt: skip
+            refund = {  # a share of the charge, and with the refunds of its other problems never more than the charge
+                "candidate": c.id,
+                "node_hours_milli": max(
+                    0, min(int(share * used), used - back[c.approach][0])
+                ),
+                "trials": max(0, min(int(share * count), count - back[c.approach][1])),
+            }
+            old = sub.allocations(approach.problem).get(approach.student, {"node_hours_milli": 0, "trials": 0})  # fmt: skip
+            usable = sub.agent_state(approach.student) != "replaced" and has_work(old)
+            value = {"problem": approach.problem, **{k: old[k] + (refund[k] if usable else 0) for k in ("node_hours_milli", "trials")}, "refund": refund}  # fmt: skip
+            if (
+                refund["node_hours_milli"] or refund["trials"]
+            ):  # the news first: a crash before the decision repeats it at the next pass
+                emit(sub.events, "budget.allocated", approach.problem, f"{c.id} of {approach.id} was accepted on {c.problem}: the lab credited {refund['node_hours_milli'] / 1000:.3f} node-hours and {refund['trials']} trials back to the pool of {approach.problem}" + (f" and to {approach.student}'s share" if usable else f"; {approach.student} cannot use them, so the postdoc may give them to a student"), data={"agent": [approach.student, "postdoc"] if usable else "postdoc"})  # fmt: skip
+            append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=approach.student, value=value, reason=f"cross-problem refund: {c.id} of {approach.id} was accepted on {c.problem}")  # fmt: skip
+            paid.add((c.approach, c.problem))
+            back[c.approach][0] += refund["node_hours_milli"]
+            back[c.approach][1] += refund["trials"]
+
     def step(self) -> None:
-        """One pass of what moves by itself: objection windows, approved budgets, replaced students' unused shares and, from phase 2, the findings (:meth:`step_findings`); call under the lab's lock."""
+        """One pass of what moves by itself: objection windows, approved budgets, replaced or moved students' unused shares, from phase 3 the cross-problem refunds (:meth:`credit_refunds`), from phase 2 the findings (:meth:`step_findings`), and from phase 3 the removal of a closed problem from every ``waits_on``; call under the lab's lock."""
         self.expire_windows()
         self.apply_approved()
         self.lower_replaced_shares()
+        self.credit_refunds()
         if self.sub.lab.lab.phase >= 2:
             self.step_findings()
+        if self.sub.lab.lab.phase >= 3:
+            closed, now = self.sub.closed_problems(), waits_now(read_decisions(self.sub.decisions.path))  # fmt: skip
+            for p in list_records(self.sub.notebook, Problem):
+                if (
+                    now.get(p.id, []) != [w.model_dump() for w in p.waits_on]
+                ):  # a crash between the decision and the record: the decision is what the clock reads (R5-23)
+                    p = self.make(Problem, **{**p.model_dump(), "waits_on": now.get(p.id, [])})  # fmt: skip
+                    self.rewrite(p)
+                    self.tell_waiting(
+                        p.id, [w.problem for w in p.waits_on], "lab_manager"
+                    )  # the news of the call that died before it was told
+                if any(
+                    w.problem in closed for w in p.waits_on
+                ):  # a problem that closed no longer blocks
+                    self.set_waiting(SimpleNamespace(lab_id="lab_manager"), SetWaiting(problem=p.id, waits_on=[w for w in p.waits_on if w.problem not in closed]))  # fmt: skip

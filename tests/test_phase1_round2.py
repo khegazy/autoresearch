@@ -313,6 +313,9 @@ def test_a_retired_student_is_asked_to_wind_down_by_the_one_path_of_the_owners_r
     monkeypatch.setattr(control_module, "WIND_DOWN_POLL_S", 0.02)
     rig = make_control(lab, POSTDOC, S1)
     rig.control.finished = lambda: {S1: NOTE_PATH}
+    (rig.sessions.state / "agents" / S1 / "handoff").write_text(
+        NOTE_PATH
+    )  # what ``write_handoff`` leaves: the successor is pointed at it
     abandoned = []
     rig.control.abandon = lambda old, new: abandoned.append((old, new)) or ""
     helper = threading.Thread(target=answer, args=(rig, S1))
@@ -343,6 +346,9 @@ def test_the_retirement_waits_in_a_worker_thread_not_in_the_cycle_and_is_begun_o
     holds the usage rule, so it only begins the replacement and returns; a student whose replacement is under way is not begun again."""
     rig = make_control(lab, POSTDOC, S1)
     rig.control.finished = lambda: {S1: NOTE_PATH}
+    (rig.sessions.state / "agents" / S1 / "handoff").write_text(
+        NOTE_PATH
+    )  # what ``write_handoff`` leaves: the successor is pointed at it
     held, release = threading.Event(), threading.Event()
     rig.control.wind_down = lambda agent, seconds: (
         held.set() or release.wait(60) or True
@@ -446,6 +452,9 @@ def killed_rig(lab, request, monkeypatch, finished=None):
     rig.control.finished = lambda: (
         finished or {}
     )  # the students that wrote a handoff note
+    for student, note in (finished or {}).items():
+        (rig.sessions.state / "agents" / student).mkdir(parents=True, exist_ok=True)
+        (rig.sessions.state / "agents" / student / "handoff").write_text(note)
     return rig, Killed(request, rig)
 
 
@@ -491,7 +500,7 @@ def test_a_replace_that_a_kill_interrupted_is_finished_once_by_the_cold_start(
         if list(REPLACE_POINTS).index(point) >= 4:
             rig.control.wind_down = lambda agent, seconds: True  # the agent answered
         killed.at(owner, where[1], after=where[2])
-    killed.run(lambda: rig.control.replace(S1, note=NOTE_PATH))
+    killed.run(lambda: rig.control.replace(S1))
     if where is not None:
         assert killed.reached.wait(30), point
     else:

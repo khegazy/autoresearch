@@ -9,11 +9,11 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-25.
+updated 2026-12-30.
 
 ## Pull requests
 
-#1 to #86 are merged (#47 went in through #48), the last on 25 Dec 2026. Since 23 Dec 2026 the lead agent merges pull requests
+#1 to #155 are merged (#47 went in through #48), the last on 30 Dec 2026. Since 23 Dec 2026 the lead agent merges pull requests
 itself, with a merge commit, once each has had its adversarial review, its high-severity security
 findings are fixed and CI passes; it tells you after each merge. You may still review or merge any
 open pull request yourself. No pull request waits for you now.
@@ -54,5 +54,6 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
   `<pa>/private/owner_review/Q-TEST-1_review.md`. Q-TEST-1 (the test lab's hidden cases, D-161) is closed once you have read them;
   nothing else waits on it.
 
-- **Answer the open questions** in `docs/notes/questions/open.md` that need you (none on 23 Dec 2026). The build
+- **Answer the open questions** in `docs/notes/questions/open.md` that need you. On 30 Dec 2026 none blocks work: Q-PG-1 to Q-PG-6 each carry a decision the lead
+  made, which you may change. The build
   decides the others and records each answer in `answered.md`.

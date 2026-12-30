@@ -13,7 +13,7 @@ import re
 import pytest
 from autoresearch import console, rread
 from autoresearch.console import chart_svg, moments, summarize
-from autoresearch.lab_view import LabView
+from autoresearch.lab_view import ADDRESSED, LabView
 from autoresearch.pings import emit
 from autoresearch.records import (
     Approach,
@@ -28,7 +28,14 @@ from autoresearch.records import (
 )
 from autoresearch.show import CONSOLE_CSP
 
-from helpers import HIDDEN_SCORE, PROXY_AGENTS, plant_hidden, plant_lab, serve_threads
+from helpers import (
+    HIDDEN_SCORE,
+    PROXY_AGENTS,
+    SUBMISSION_LAB,
+    plant_hidden,
+    plant_lab,
+    serve_threads,
+)
 from test_console import EVIL, Rig
 
 LINK = re.compile(r'href="(/(?:students|experiments|trials|meetings)/[A-Za-z0-9-]+)"')
@@ -640,6 +647,75 @@ def test_the_direction_form_is_the_owners_and_the_idea_form_is_both(
     )
     assert owner.act("/idea", idea="", belongs_to="P-001").status_code == 400
     assert written(IdeaNote) == [("stand_in", "try Fourier features", [], "P-001")] and "try Fourier features" in owner.get("/").text  # fmt: skip
+
+
+def test_the_priority_forms_order_the_open_ideas_for_both_consoles_and_tell_the_postdoc(
+    tmp_path, monkeypatch
+):
+    lab = plant_lab(
+        tmp_path / "lab", lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 3}}
+    )
+    for n in ("N-0003", "N-0004"):
+        write_record(lab.notebook, IdeaNote(id=n, originator="student1-g1", created_at="2026-12-14T10:00:00Z", idea="another open idea", belongs_to="P-001"), "")  # fmt: skip
+    owner = rig_for(tmp_path, monkeypatch, lab=lab)
+    standin = rig_for(tmp_path / "s", monkeypatch, "stand_in", lab=lab)
+    postdoc, student = PROXY_AGENTS["postdoc"], PROXY_AGENTS["student"]
+
+    def board(rig):  # the ids of the open column, in the order shown
+        column = re.sub(
+            r"<form.*?</form>",
+            "",
+            rig.get("/").text.split("Idea board")[1].split("</td>")[0],
+        )
+        return re.findall(r"N-000\d", column)
+
+    def saved():
+        return [(d.by, d.target, d.value) for d in owner.decisions("priority")]
+
+    assert (
+        board(owner) == ["N-0001", "N-0003", "N-0004"] and lab.view.priorities() == []
+    )  # no order yet: the board's own
+    assert "professor_priorities" not in str(lab.call(student, "lab_state")) and lab.call(postdoc, "lab_state")["professor_priorities"] == []  # fmt: skip
+    page = owner.get("/").text
+    assert (
+        page.count('value="move up"') == 2 and page.count('value="move down"') == 2
+    )  # the first has no "up", the last no "down"
+    assert (
+        'name="order" value="N-0001,N-0004,N-0003"' in page
+    )  # "move up" on N-0004 posts the whole new order
+    assert (
+        owner.post("/priority", {"order": "N-0004,N-0003,N-0001"}).status_code == 403
+        and saved() == []
+    )  # no CSRF token
+    for bad in (
+        "N-9999",
+        "P-001",
+        "N-0001,N-0001",
+        "../x",
+        "",
+    ):  # no idea, not an idea id, listed twice, not an id, nothing
+        assert owner.act("/priority", order=bad).status_code == 400, bad
+    assert saved() == [] and owner.events("priorities.changed") == []
+    assert owner.act("/priority", order="N-0004,N-0001,N-0003").status_code == 200
+    assert saved() == [
+        ("professor", "ideas", {"order": ["N-0004", "N-0001", "N-0003"]})
+    ]
+    assert board(owner) == board(standin) == ["N-0004", "N-0001", "N-0003"] and lab.call(postdoc, "lab_state")["professor_priorities"] == ["N-0004", "N-0001", "N-0003"]  # fmt: skip
+    assert [e["data"] for e in owner.events("priorities.changed")] == [
+        {"agent": "postdoc"}
+    ] and "priorities.changed" in ADDRESSED  # told as news, once
+    assert (
+        standin.act("/priority", order="N-0003,N-0002").status_code == 200
+    )  # the stand-in too; the newest decision is the order; N-0002 is parked, so no open idea
+    assert [
+        e["summary"].split(" put")[0] for e in owner.events("priorities.changed")
+    ] == ["professor", "stand_in"]  # the news names who ordered
+    assert saved()[-1][0] == "stand_in" and lab.view.priorities() == ["N-0003"] and board(owner) == ["N-0003", "N-0001", "N-0004"]  # the unlisted follow, in the board's own order  # fmt: skip
+    early = rig_for(
+        tmp_path / "e", monkeypatch, lab=plant_lab(tmp_path / "early")
+    )  # phase 1: no buttons, no route, no key in lab_state
+    assert 'value="move up"' not in early.get("/").text and early.act("/priority", order="N-0001").status_code == 404  # fmt: skip
+    assert "professor_priorities" not in str(early.lab.call(postdoc, "lab_state"))
 
 
 # ------------------------------------------------------------------------------ filters and the problem view

@@ -73,6 +73,7 @@ SAMPLES = {
     "alert": ("AL-0001", {"scope": {"paths": ["src/*.py"]}, "reason": "r", "main_commit": COMMIT}, {}),
     "question": ("Q-0001", {"text": "why?"}, {}),
     "direction": ("DIR-01", {"title": "t", "goal": "g"}, {}),
+    "move": ("MV-0001", {"student": "student1-g1", "to_problem": "P-002", "reason": "r"}, {}),
 }  # fmt: skip
 
 
@@ -107,7 +108,7 @@ def git(root: Path, *args: str) -> str:
 
 
 def test_samples_cover_every_kind():
-    assert set(SAMPLES) == set(records.KINDS) and len(records.KINDS) == 19
+    assert set(SAMPLES) == set(records.KINDS) and len(records.KINDS) == 20
 
 
 @pytest.mark.parametrize("kind", sorted(SAMPLES))
@@ -235,6 +236,7 @@ def test_every_kind_round_trips_through_its_file_and_is_committed(nb, kind):
         ("meeting", "meetings/2026-12-14_M-0001_first-meeting.md"), ("request", "requests/R-0001.md"),
         ("question", "questions/Q-0001.md"), ("digest", "digests/D-2026-12-14.md"),
         ("handoff", "problems/P-001/handoff.md"), ("alert", "alerts/AL-0001.md"), ("direction", "directions/DIR-01.md"),
+        ("move", "moves/MV-0001.md"),
     ],
 )  # fmt: skip
 def test_notebook_paths_are_those_of_section_3_2(kind, expected):
@@ -533,6 +535,8 @@ VALID_DECISIONS = [
     {"kind": "config_reload", "by": "owner", "target": "lab"},
     {"kind": "budget_allocation", "by": "postdoc", "value": {"problem": "P-001", "node_hours_milli": 5000, "trials": 50}, "target": "student1-g1"},
     {"kind": "pool_extension", "by": "professor", "value": {"node_hours_milli": 0, "trials": 5, "days": 3}, "target": "P-001"},
+    {"kind": "priority", "by": "professor", "value": {"order": ["N-0002", "I-0001", "N-0001"]}, "target": "ideas"},
+    {"kind": "priority", "by": "stand_in", "value": {"order": []}, "target": "ideas"},
 ]  # fmt: skip
 INVALID_DECISIONS = [
     {"kind": "approval", "by": "professor", "value": "maybe", "target": "AR-0001", "request_sha256": SHA},
@@ -565,6 +569,10 @@ INVALID_DECISIONS = [
     {"kind": "digest_read", "by": "professor", "target": "../etc"},
     {"kind": "digest_read", "by": "professor", "target": "D-2026-12-14", "surprise": 1},
     {"kind": "mark", "by": "professor", "value": "approved_by_professor", "record_sha256": "xyz"},
+    {"kind": "priority", "by": "postdoc", "value": {"order": ["N-0001"]}, "target": "ideas"},  # only the professor's side orders ideas
+    {"kind": "priority", "by": "professor", "value": {"order": ["N-0001", "N-0001"]}, "target": "ideas"},  # an idea is listed once
+    {"kind": "priority", "by": "professor", "value": {"order": ["P-001"]}, "target": "ideas"},  # not an idea id
+    {"kind": "priority", "by": "professor", "value": ["N-0001"], "target": "ideas"},  # not {order}
     {"kind": "budget_allocation", "by": "postdoc", "value": "x", "target": "student1-g1"},  # a value that is not a model
     {"kind": "budget_allocation", "by": "postdoc", "target": "student1-g1"},  # no value
     {"kind": "budget_allocation", "by": "postdoc", "value": {"node_hours_milli": 5000, "trials": 50}, "target": "student1-g1"},  # no problem
@@ -585,6 +593,29 @@ def test_valid_decisions_are_accepted(entry):
 def test_invalid_decisions_are_refused(entry):
     with pytest.raises(ValidationError):
         Decision(**{**OK, **entry})
+
+
+def test_a_priority_order_holds_a_thousand_ideas_and_no_more():
+    ids = [f"N-{i:04d}" for i in range(1, 1002)]
+    assert Decision(
+        **{
+            **OK,
+            "kind": "priority",
+            "by": "professor",
+            "target": "ideas",
+            "value": {"order": ids[:1000]},
+        }
+    )
+    with pytest.raises(ValidationError):
+        Decision(
+            **{
+                **OK,
+                "kind": "priority",
+                "by": "professor",
+                "target": "ideas",
+                "value": {"order": ids},
+            }
+        )
 
 
 def test_append_decision_writes_one_line_and_one_commit_each(nb):
@@ -1340,3 +1371,30 @@ def test_read_once_reads_each_kind_and_log_once_gives_copies_and_ends_with_the_b
     assert [a.id for a in list_records(nb, Alert)] == [
         "AL-0001"
     ]  # real reads again once the block has ended
+
+
+def test_files_named_by_id_are_listed_by_the_number_in_the_name_beyond_the_id_width(
+    tmp_path,
+):
+    """A text sort puts ``AL-10000`` before ``AL-9999``; ``numeric_order`` is the one key (``glob_records``, the approvals, the alerts)."""
+    for n in (9999, 10000, 2):
+        (tmp_path / "alerts").mkdir(exist_ok=True)
+        (tmp_path / "alerts" / f"AL-{n:04d}.md").touch()
+    assert [p.stem for p in records.glob_records(tmp_path, Alert)] == ["AL-0002", "AL-9999", "AL-10000"]  # fmt: skip
+    names = [Path(f"AR-{n:04d}.json") for n in (10000, 9999, 2)]
+    assert [p.stem for p in sorted(names, key=records.numeric_order)] == [
+        "AR-0002",
+        "AR-9999",
+        "AR-10000",
+    ]
+    assert [p.stem for p in sorted(names)] == [
+        "AR-0002",
+        "AR-10000",
+        "AR-9999",
+    ]  # the text order it replaces
+
+
+def test_a_name_with_a_non_ascii_digit_is_sorted_as_text_not_refused():
+    """``"²".isdigit()`` is true and ``int("²")`` raises: only the digits 0 to 9 are numbers (the split cuts there, so a part of ``²`` alone is text)."""
+    names = [Path("²"), Path("10"), Path("9")]
+    assert [p.as_posix() for p in sorted(names, key=records.numeric_order)] == ["9", "10", "²"]  # fmt: skip

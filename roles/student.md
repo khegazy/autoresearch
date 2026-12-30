@@ -100,7 +100,12 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    it could reveal hidden material, so never wait for one. Before you nominate the same commit again, check your own
    visible trials of that commit for crashes, failures or runs much slower than the baseline, and fix those first.
    You may nominate a commit once more after a `not_judged`, not a third time, and each nomination costs one of the
-   problem's full evaluations.
+   problem's full evaluations. From phase 3 you may also give a `problem` other than your approach's own, but only one that
+   your approach's intent answered `addresses`: that problem's evaluator, acceptance rule, current best, candidate numbering and
+   full evaluations then apply, and the lab pays for the hidden runs from that problem's pool. If its acceptance rule accepts the
+   candidate there, the lab credits `budget.cross_problem_refund_share` (0.25) of what your approach was charged back to your share
+   and the pool of your own problem, once for each other problem, and tells you (`budget.allocated`). *Why:* a solution that solves
+   a second problem should not cost its author the compute of solving it.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
    `trial_ids` and `candidates` that support it, `summary`, and `body`. The `stage` says where the approach is: `screen`
@@ -160,6 +165,11 @@ news, `request.replied`, with the reply's text after "The reply:", even in a req
 postdoc closes a request, `lab_state` lists it as `answered` once the postdoc has replied. Read each new reply and act
 on it before anything else, and answer it with `reply_request` when it asks you something; a reply you have already
 acted on needs nothing more.
+From phase 3 the postdoc reads ordinary requests (`blocked`, `problem_change`, `early_kill`, `early_success`, `overlap`, `refinement`) in batches, at most once per
+`communication.postdoc_batch_minutes` (60 by default), so one may wait that long: keep working on what the request does not block. A report, an approach
+note, a budget request, an alert and a fault are read at once.
+From phase 3, while the professor has the postdoc's terminal, the answer of `request_postdoc`, `write_approach_note`, `submit_report` and `report_fault`, and `lab_state`, carry
+`postdoc_in_session`: the postdoc is in session with the professor and will answer after. Your request is filed as usual; keep working on what it does not block.
 When the postdoc holds your request (`lab_state` lists it as `held`), it has told you to wait for something: end your
 turn and wait. The lab wakes you with each reply of the postdoc; act on your work again only when `lab_state` no longer
 lists the request as `held`.
@@ -215,6 +225,7 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
    it, ask its author with `ask_finding_author`; an open question lets you submit until the author answers. Other
    students' responses stay sealed until all are in or the deadline passes, so do not wait for them. If the postdoc
    retracts a finding you relied on, you owe a new response.
+   If `lab_state` lists `waits_on` for your problem, the postdoc has stopped its day clock until the issues named there are settled: work on the open work of the problem that does not depend on them.
 9. **Answer questions on your own findings** with `answer_finding_question`, using the `msg_id` in `lab_state`. You
    cannot stop while one is open.
 
@@ -271,6 +282,10 @@ must come from the scorer.
   Keep it short enough that the next agent can read it in full (the tool refuses a note that is too long, or one
   for an approach that has not ended). Then stop: put your next ideas in the note, and do not propose another
   approach, intent or trial (the lab refuses them). *Why:* the lab replaces you with a fresh student once the note is written.
+
+## If the postdoc proposes that you move (phase 3)
+
+`lab_state` lists, under `moves`, a proposal of the postdoc that you work on another problem (`to_problem`, with its reason), and the lab tells you of it. A proposal comes when you have no approach in progress, or while a report of your approach waits for the professor's mark; you can accept only once the approach has ended, and the lab refuses your handoff note until you have answered. Call `answer_move` with `move`, `decision` (`accept` or `decline`) and a reason. If you decline, your choice stands and the postdoc is told; if you accept, the lab returns the unspent part of your share to the old problem, the postdoc gives you a share of the new problem, and your next intent and approach are on that problem (the lab refuses an intent on the one you left). Then write the handoff note for the problem you leave, as at every approach end (the answer's `next` says when one is due; until it is written the lab refuses a new intent and does not let you stop): if that problem waited on the one you move to when you accepted, `write_handoff` answers that you keep this session, and you go on there; otherwise a fresh student takes your place and the postdoc gives it the share. Answer from what you know of both problems: you are the one who knows whether the move helps. *Why:* the postdoc proposes, but the choice is yours.
 
 ## What you never do
 

@@ -154,6 +154,13 @@ recommends deferring until after graduation (Q-P3-3).
 
 ## 3. Deferred until after graduation (recommended, Q-P3-3)
 
+**Built on 29 Dec 2026.** The owner reversed the deferral ("Finish the remaining tasks you listed in 1-4 ... Then start the
+graduation run"; `answered.md`, Q-P3-3). Every item of the table below is built, each with its own adversarial review: moves and
+the kept session (D-265), waiting problems (D-266), the cross-problem refund (D-267), the postdoc's writing tools, batched reading
+and the "in session" answer (D-268), figures, the away summary and priorities (D-269), and the per-approach stop, usage and the
+student count on the console (D-264). The rows of Section 1 that say "Defer (Q-P3-3)" (3.5, 3.6, 3.8, 3.16, 4.1, 4.3, 4.8) are
+kept as the plan of 27 Dec; these entries say what was built. The table is kept as the record of what was deferred and why.
+
 None of these is named in the Phase 3 or Phase 4 acceptance row (Plan L1276-1277) or needed by a graduation check
 (Plan L1329-1335). Building them now would add, by my estimate, 12 to 16 builder hours and push the live acceptance
 run past the deadline.

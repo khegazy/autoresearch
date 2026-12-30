@@ -37,9 +37,11 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 import httpx
 import yaml
@@ -74,7 +76,7 @@ from autoresearch.control import (
     progress_times,
     serve_control,
 )
-from autoresearch.digest import run_digests
+from autoresearch.digest import run_digests, write_digest
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import (
@@ -1164,7 +1166,9 @@ async def serve(
             **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating, "over_limit": parts.flow.view.checkers.over_limit, "checking": lambda agent: parts.flow.view.checkers.assignment(agent) is not None and parts.flow.view.checkers.written(agent) is None} if parts.flow is not None else {}),
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
             **({"void_review": lambda review, reason: call_locked(loop, lock, partial(parts.flow.view.checkers.void_review, review, reason), RELOAD_WAIT_S)} if parts.flow is not None and parts.flow.view.checkers is not None else {}),
+            **({"batch_seconds": lambda: (c := parts.flow.sub.lab).communication.postdoc_batch_minutes * 60 * (c.lab.phase >= 3)} if parts.flow is not None else {}),
             **({"boundary_test": lambda problem, target, per_call: call_locked(loop, lock, partial(boundary_runs, parts.flow.view.trials, problem, target, per_call), RELOAD_WAIT_S)} if parts.flow is not None else {}),
+            **({"away_summary": lambda since: call_locked(loop, lock, partial(write_digest, submission, parts.candidates, datetime.now(ZoneInfo(lab.digest.timezone)), since), RELOAD_WAIT_S)} if parts.flow is not None else {}),
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
         await sockets_up(control_socket, [sockets / "control.sock"])
@@ -1547,7 +1551,13 @@ def _lab_tools(
         trials = TrialTools(submission)
         checkers = Checkers(submission, trials, sessions)
         submission.reference = trials.reference  # a comparison's reference arm (spec Sec. 5.5.4); ``submit_trial`` refuses a comparison without it
-        view = LabView(submission, trials, sessions, checkers)
+        view = LabView(
+            submission,
+            trials,
+            sessions,
+            checkers,
+            (lambda: False) if standin else lambda: sessions.professor_attached(),
+        )  # a stand-in lab ignores tmux clients: they are the owner's (``Sessions.professor_typed``)
         messenger = Messenger(
             submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
         )  # fmt: skip

@@ -71,10 +71,12 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "verdict.released": ("professor", False, "research"),  # a candidate's verdict, at its release time (``TrialTools.step``); news for the approach's student (``data.agent``), which wakes it
     "problem.opening_waits": ("owner", True, "allocation"),  # a problem's opening runs (or a retry of one) are refused or cannot be made (``Submission.warn_opening``); once for each cause; also news for the postdoc (``data.agent``), which cannot allocate until the problem is ready
     "problem.ready": ("journal", False, "research"),  # a problem's noise runs have ended and the release time came (``Submission.open_problems``); news for the postdoc (``data.agent``; ``lab_view.ADDRESSED``), which may now allocate budgets
-    "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it; or the lab lowered a replaced student's share to what it spent (``FlowTools.lower_replaced_shares``): news for the postdoc
+    "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it; or the lab lowered a replaced student's share to what it spent (``FlowTools.lower_replaced_shares``): news for the postdoc; or the lab credited a cross-problem refund (``FlowTools.credit_refunds``, phase 3): news for the student and the postdoc, or for the postdoc alone when the student cannot use it
     "alert.cleared": ("professor", False, "research"),
     "direction.waiting": ("journal", False, "research"),  # a direction_change request on an item was filed (``FlowTools.ask_approval``): news for the students of the approaches it touches (``data.agent``; ``lab_view.ADDRESSED``), whose trials gate 10 holds until it is decided (D-224)
     "direction.decided": ("journal", False, "research"),  # that request was closed, applied or not (``FlowTools.apply_approved``): news for the same students, whose held trials go on (D-224)
+    "move.proposed": ("journal", False, "research"),  # the postdoc proposes that a student move to another problem (``FlowTools.propose_move``, phase 3): news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it; the postdoc's reason rides in ``data.text``
+    "move.answered": ("journal", False, "research"),  # the student answered (``FlowTools.answer_move``): news for the postdoc (``data.agent``), which allocates on the new problem after an accept; the student's reason rides in ``data.text``
     "lab.paused": ("owner", True, "usage"),
     "agent.paused": ("owner", True, "security"),
     "agent.policy_refusals": ("owner", False, "security"),
@@ -150,7 +152,10 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "meeting.professor_replied": ("journal", False, "research"),  # the professor (or the stand-in) wrote in a meeting's thread or decided at a meeting with the professor: news for the invitees, the postdoc included (``data.agent``; ``Console.act``; ``lab_view.ADDRESSED``)
     "meeting.critiqued": ("journal", False, "research"),  # the critique of a round is in (the skeptic's, or the lab's "not finished"): news for the postdoc and the convener, who write the synthesis (``Meetings.write_critique``)
     "meeting.closed": ("journal", False, "research"),  # the postdoc's synthesis (or the minutes of a meeting with the professor) closed a meeting: news for the other invitees, who may hold action items (``Meetings.write_synthesis``; D-262)
+    "problem.waiting": ("journal", False, "research"),  # a problem's ``waits_on`` was set, changed or cleared (``FlowTools.set_waiting``, or the lab's own clearing when a listed problem closes, R5-23): news for the students on it, and for the postdoc when it did not make the change (``data.agent``; ``lab_view.ADDRESSED``)
+    "waiting.review": ("journal", False, "research"),  # a problem a problem waits on posted a key finding or put code on the pending branch, or a student of the waiting one answered ``use`` or ``test`` to its finding (``Submission.ask_waiting_review``): news for the postdoc, who decides whether the entry still blocks (``data.agent``; ``lab_view.ADDRESSED``)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
+    "priorities.changed": ("journal", False, "research"),  # the professor (or the stand-in) put the open ideas in a new order on the console's Home page: news for the postdoc (``data.agent``; ``lab_view.ADDRESSED``), which reads it as ``professor_priorities`` in ``lab_state`` (phase 3)
     "away.on": ("journal", False, "research"),  # the owner turned away mode on (``Control.set_away``, Phase 3): journal only; urgent pings go on as routed
     "away.off": ("journal", False, "research"),  # the owner turned away mode off; the students resume (``Control.away_cycle``)
 }  # fmt: skip
@@ -186,7 +191,11 @@ GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause
 # can last longer); ``audit_pending`` (the detail names the report and the audits owed; the same hour). Not in it: the boundary rules
 # (``bad_path``, ``route``, ``role``, ...), whose fixed text distinct probes share, the attack rules, and ``unreviewed`` (no review exists or
 # the call is not a minor change: an attempt at unreviewed code counts every time).
-POLICY_REPEAT_SECONDS = {"invalid": 60, "review_pending": 3600, "audit_pending": 3600}
+WAIT_RULES = (
+    "review_pending",
+    "audit_pending",
+)  # "not yet": the same call again is one wait, not a new mistake (the digest counts them once per hour too)
+POLICY_REPEAT_SECONDS = {"invalid": 60, **dict.fromkeys(WAIT_RULES, 3600)}
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
 CHECK_TEXT = "[ping-check] synthetic event, please ignore"  # the text of every event :meth:`Pinger.send_check` sends
 CHECK_SEQ = (
@@ -211,6 +220,8 @@ AGENT_TEXT = {
     "finding.retracted": "The reason",
     "finding.asked": "The question",
     "finding.answered": "The answer",
+    "move.proposed": "The postdoc's reason",
+    "move.answered": "The student's reason",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
 
 

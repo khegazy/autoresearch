@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +42,7 @@ from autoresearch.pings import (
 )
 from autoresearch.proxy import Agent, Json
 from autoresearch.records import (
+    OPEN_IDEA,
     Alert,
     Approach,
     ApprovalRequest,
@@ -51,15 +51,18 @@ from autoresearch.records import (
     Digest,
     Direction,
     Finding,
+    IdeaCard,
     IdeaNote,
     Intent,
     Meeting,
+    Move,
     Problem,
     Question,
     Report,
     Request,
     approach_ended,
     current_mark,
+    disowned_items,
     list_records,
     read_decisions,
     reports_awaiting_professor,
@@ -107,11 +110,14 @@ ADDRESSED = frozenset(
         "agent.folder_limit",
         "agent.stop_gate_exhausted",
         "agent.replaced",
+        "priorities.changed",
         "request.opened",
         "request.replied",
         "budget.allocated",
         "direction.waiting",
         "direction.decided",
+        "move.proposed",
+        "move.answered",
         "verdict.released",
         "checker.limit_reached",
         "audit.refused",
@@ -132,8 +138,13 @@ ADDRESSED = frozenset(
         "meeting.critiqued",
         "meeting.professor_replied",
         "meeting.closed",
+        "problem.waiting",
+        "waiting.review",
     }
 )  # with ``data.agent`` (an id, or a list of ids: ``addressed_to``); ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
+
+
+IN_SESSION = "The postdoc is in session with the professor and will answer after."  # said to a student that files a request meanwhile (``LabView.in_session``)
 
 
 def has_work(share: dict[str, Any]) -> bool:
@@ -192,7 +203,9 @@ class LabView:
         trials: TrialTools,
         sessions: Sessions,
         checkers: Checkers | None = None,
+        professor_attached: Callable[[], bool] = lambda: False,
     ) -> None:
+        self.professor_attached = professor_attached
         self.sub, self.trials, self.sessions, self.checkers = (
             sub,
             trials,
@@ -305,8 +318,8 @@ class LabView:
         return count, found, scanned
 
     def catch_up(self, agent_id: str, after: int) -> list[str]:
-        """Return the lines of a resumed session's catch-up message (``Sessions.catch_up_events``); the cursor stays where it is."""
-        return [line for _, _, line in self.items(agent_id, after)[1][-20:]]
+        """Return every line of a resumed session's catch-up message (``Sessions.catch_up_events``; ``Sessions.catch_up_text`` keeps the last 20, ``Control.wake`` reads them all); the cursor stays where it is."""
+        return [line for _, _, line in self.items(agent_id, after)[1]]
 
     def deliverable(
         self, agent_id: str
@@ -418,13 +431,16 @@ class LabView:
         """
         return next((r.id for r in list_records(self.sub.notebook, Request) if r.student == student and r.status == "held"), "")  # fmt: skip
 
-    def evaluating(self, student: str) -> bool:
-        """Say whether a candidate of ``student`` is under hidden evaluation, as the agents see it (until its verdict's release time).
+    def evaluating(self, student: str | None = None, approach: str | None = None) -> list[str]:  # fmt: skip
+        """Return the candidates of ``student`` (or of ``approach``) under hidden evaluation, as the agents see it (until the verdict's release time).
+
+        Every problem is read, not only the student's own: from phase 3 a candidate may be judged on another problem (R5-24). This is the one
+        reader of "under evaluation" for the Stop gate, the handoff note and the professor's stop of an approach.
 
         The student may rest meanwhile (the Stop gate, D-085), and no person need act, so ``Control.idle`` does not report it
         idle: in P-005 an evaluation of 2 hours raised a false urgent ``agent.idle`` (live run, 21 Dec 2026; D-113).
         """
-        return any(c["status"] == "under_evaluation" and self.sub.find(Approach, c["approach"])[0].student == student for p in self.problems_of(student) for c in self.trials.ranked(p.id))  # fmt: skip
+        return [c["candidate"] for p in list_records(self.sub.notebook, Problem) for c in self.trials.ranked(p.id) if c["status"] == "under_evaluation" and (approach is None or c["approach"] == approach) and (student is None or self.sub.find(Approach, c["approach"])[0].student == student)]  # fmt: skip
 
     def blocks_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""
@@ -478,6 +494,16 @@ class LabView:
             return {"decision": "allow", "reason": ""}
         if sub.lab.lab.phase >= 2 and (asked := [f.id for f in list_records(sub.notebook, Finding) if f.originator == me and any(not q.answered for q in f.questions)]):  # spec Sec. 5.4, Stop rule: never while a question on its own key finding is unanswered (Plan L401)  # fmt: skip
             return self.gate(me, False, f"Answer the open question on your finding {', '.join(asked)}: call answer_finding_question (lab_state lists the question).")  # fmt: skip
+        if (
+            not sub.leaving(me) and (owed := sub.owed_notes(me))
+        ):  # a moved student writes the note for the problem it left before it rests (R5-30)
+            return self.gate(me, False, f"Write the handoff note for {', '.join(owed[0].notes_due)} ({', '.join(owed[0].left)}, the problem you moved away from): call write_handoff.")  # fmt: skip
+        # An approach that ended on a problem the student left, or whose note it wrote after a move, is no reason to rest: it works on.
+        left, noted = (
+            (set(), set())
+            if sub.leaving(me)
+            else (sub.left_problems(me), sub.noted(me))
+        )
         reports = [r for r in list_records(sub.notebook, Report) if r.originator == me]
         decisions = read_decisions(sub.decisions.path)
 
@@ -486,7 +512,11 @@ class LabView:
             return (
                 mark is None
                 or mark.value == "accepted_by_postdoc"
-                or approach_ended(report, mark)
+                or (
+                    approach_ended(report, mark)
+                    and report.problem not in left
+                    and report.approach not in noted
+                )
             )
 
         holds = (
@@ -495,7 +525,7 @@ class LabView:
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
-            or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
+            or not self.working_on(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
             or self.evaluating(me)  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
             or (self.checkers is not None and sub.lab.lab.phase >= 2 and self.checkers.awaited_by(me))  # a review or audit of its work is pending; ``review.submitted`` and ``audit.submitted`` wake it (spec Sec. 5.4, finding 10)
         )  # fmt: skip
@@ -571,10 +601,11 @@ class LabView:
         if sub.lab.lab.phase >= 3 and agent.role in ("student", "postdoc"):  # spec Sec. 10, item 11: the convener and the postdoc see who has submitted, never what; the others only their own status  # fmt: skip
             out["meetings"] = [{"meeting": m.id, "round": m.round, "status": m.status, "deadline": m.position_deadline, "owes_position": m.id in sub.owed_positions(me), "positions_in": sorted(s.entries) if me in (m.convener, "postdoc") and (s := read_sealed(sub.state_dir, m.id)) and s.unsealed_at is None else None} for m in list_records(sub.notebook, Meeting) if m.status != "closed" and me in m.invitees]  # fmt: skip
         if agent.role == "student":
-            out |= self.student_view(me)
+            out |= self.student_view(me) | self.in_session(agent)
         elif agent.role == "postdoc":
             latest = max(
-                (d.id for d in list_records(sub.notebook, Digest)), default=None
+                (d.id for d in list_records(sub.notebook, Digest) if not d.away),
+                default=None,
             )
             students = sorted(
                 {
@@ -611,11 +642,7 @@ class LabView:
                 "replaced": state == "replaced",  # its share may only be lowered (D-099)
                 "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
             } for s in students]  # fmt: skip
-            direction = max(
-                list_records(sub.notebook, Direction),
-                key=lambda d: int(d.id.split("-")[1]),
-                default=None,
-            )  # by number: DIR-100 sorts before DIR-99 as text
+            direction = self.direction()
             hidden = (
                 sub.hidden_requests()
             )  # the postdoc is not told of a hidden request
@@ -634,6 +661,8 @@ class LabView:
                 },
                 "direction": direction and {"direction": direction.id, "title": show(direction.title, "text"), "goal": show(direction.goal, "text")},  # the newest one
                 "ideas": self.ideas(),
+                **({"waiting": {p.id: self.waits_view(p)["waits_on"] for p in list_records(sub.notebook, Problem) if p.waits_on}} if sub.lab.lab.phase >= 3 else {}),  # the problems that wait on others (R5-23)
+                **({"professor_priorities": self.priorities()} if sub.lab.lab.phase >= 3 else {}),  # the ids of the open ideas in the professor's order (advice, not a gate)
                 **({"key_findings_to_cross_check": [{"finding": f.id, "from": f.originator, "category": f.category, "route": f.route, "claim_released": f.claim_released} for f in self.cross_check()]} if sub.lab.lab.phase >= 2 else {}),  # a held claim is shown to no agent: only its skeptic's audit tells the postdoc what it says
                 "latest_digest": latest,
                 # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
@@ -648,6 +677,36 @@ class LabView:
                 else None
             )
         return out
+
+    def in_session(self, agent: Agent) -> dict[str, str]:
+        """Return ``{postdoc_in_session: sentence}`` for a student while the professor is attached to the postdoc's session (from phase 3), else ``{}``: the one fact that a student's answer and ``lab_state`` add (Plan L146).
+
+        Nothing is held or dropped: the request is filed as usual, and the postdoc answers when he hands the terminal back.
+        """
+        return (
+            {"postdoc_in_session": IN_SESSION}
+            if agent.role == "student"
+            and self.sub.lab.lab.phase >= 3
+            and self.professor_attached()
+            else {}
+        )
+
+    def direction(self) -> Direction | None:
+        """Return the current direction, the newest one by number (``DIR-100`` sorts before ``DIR-99`` as text) that the professor has not disowned, or ``None``.
+
+        A direction the professor disowned ("not mine", spec Sec. 3.2) is not in force: the one before it is, so a disowned record can neither stay
+        current nor make the professor's direction look replaced (``FlowTools.write_direction_tool`` asks him about the current direction).
+        """
+        disowned = disowned_items(read_decisions(self.sub.decisions.path))
+        return max(
+            (
+                d
+                for d in list_records(self.sub.notebook, Direction)
+                if d.id not in disowned
+            ),
+            key=lambda d: int(d.id.split("-")[1]),
+            default=None,
+        )
 
     def ideas(self, problems: set[str] | None = None) -> list[dict[str, Any]]:
         """Return the open idea notes (of ``problems`` only, if given), as text an agent may read (R-SHOW).
@@ -664,6 +723,15 @@ class LabView:
             for n in list_records(self.sub.notebook, IdeaNote)
             if n.status == "open" and (problems is None or n.belongs_to in problems)
         ]  # fmt: skip
+
+    def priorities(self) -> list[str]:
+        """Return the professor's order of the open ideas (phase 3): the ids of the newest ``priority`` decision (the console's "move up" and "move down" on Home) that still name an open idea note or idea card, most important first.
+
+        Advice for the postdoc and the order of the idea board's columns; nothing is refused because of it. Ids it does not list are not in the answer; the board puts them after the listed ones, in its own order.
+        """
+        order = next((d.value["order"] for d in reversed(read_decisions(self.sub.decisions.path)) if d.kind == "priority"), [])  # fmt: skip
+        open_ = {r.id for cls in (IdeaNote, IdeaCard) for r in list_records(self.sub.notebook, cls) if r.status in OPEN_IDEA}  # fmt: skip
+        return [i for i in order if i in open_]
 
     def students_on(self, problem: str) -> list[str]:
         """Return the students that work on ``problem``: those with an approach on it or a share of it that is not zero (:func:`has_work`), none of them replaced (``intent.notice`` goes to them)."""
@@ -699,7 +767,7 @@ class LabView:
         and ``ablation`` and ``closing`` only the stage a student wrote.
 
         ``task`` (what the student does or waits for): the session is not running; the approach was abandoned; the
-        approach ended (writing the handoff, or done); the approach waits for the
+        approach ended (writing the handoff, or done, or done on a problem the student moved away from); the approach waits for the
         postdoc's agreement; a large batch waits for the professor's approval; a report waits for the postdoc's
         verdict or the professor's mark; a report is being revised; a candidate is under hidden evaluation; trials
         are in flight; a request is open; else working, followed by
@@ -790,11 +858,7 @@ class LabView:
         ):  # before the rules of live work: a request or trial of the student is not this approach's task
             task = "nothing; the approach was abandoned"
         elif ended:
-            task = (
-                "done; waiting to be replaced"
-                if me in self.finished_students()
-                else "writing the handoff note"
-            )
+            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if (approach.problem not in sub.left_problems(me) and approach.id not in sub.noted(me)) or any(approach.id in m.notes_due for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
         elif approach.status == "proposed":
             task = f"waiting for the postdoc to agree to {approach.id}" + (
                 f" (request {note.id})" if note else ""
@@ -874,6 +938,10 @@ class LabView:
             "ideas": self.ideas({p.id for p in problems}),
         }  # fmt: skip
         if (
+            sub.lab.lab.phase >= 3
+        ):  # the postdoc's open proposals that this student move (``propose_move``); answer with ``answer_move``
+            out["moves"] = [{"move": m.id, "to_problem": m.to_problem, "reason": show(m.reason, "text")} for m in list_records(sub.notebook, Move) if m.student == student and m.status == "open"]  # fmt: skip
+        if (
             sub.lab.lab.phase >= 2
         ):  # key findings (spec Sec. 5.4): the claims that ask for a response are released ones; a held claim is in no view, its author's included
             findings = list_records(sub.notebook, Finding)
@@ -902,6 +970,12 @@ class LabView:
         own = {a.problem for a in list_records(sub.notebook, Approach) if a.student == student}  # fmt: skip
         return [p for p in list_records(sub.notebook, Problem) if p.id in own or has_work(sub.allocations(p.id).get(student, {}))]  # fmt: skip
 
+    def working_on(self, student: str) -> set[str]:
+        """Return the ids of the problems ``student`` works on now: :meth:`problems_of` less :meth:`~autoresearch.submission.Submission.left_problems`."""
+        return {p.id for p in self.problems_of(student)} - self.sub.left_problems(
+            student
+        )
+
     def problem_view(self, problem: Problem, student: str | None) -> dict[str, Any]:
         """Return one problem as a student sees it: question, success test, pool and allocation left, the gate that would refuse the next trial, the current best (rounded).
 
@@ -917,9 +991,7 @@ class LabView:
         mine, my_count = (
             sub.spent(student=student, problem=problem.id) if student else (0, 0)
         )
-        age = (
-            sub.clock() - datetime.fromisoformat(problem.created_at)
-        ).days  # the lab's clock, as the gate (check_budgets)
+        age = sub.problem_age(problem).days  # the day clock of the gate (check_budgets)
         try:
             sub.check_budgets("agent", problem, student, 0, 1)
             gate = None
@@ -935,4 +1007,9 @@ class LabView:
             "allocation_left": share and {"node_hours": max(share["node_hours_milli"] - mine, 0) / 1000, "trials": max(share["trials"] - my_count, 0)},
             "next_trial_blocked_by": gate,
             "current_best": best and {"candidate": best["candidate"], "full_rounded": best["full_rounded"]},
+            **self.waits_view(problem),
         }  # fmt: skip
+
+    def waits_view(self, problem: Problem) -> dict[str, Any]:
+        """Return ``{"waits_on": [{problem, issue}]}`` for a problem, from phase 3 (R5-23), else nothing: the field exists only from then. The issue is the postdoc's text, shown as data with any hidden id masked."""
+        return {"waits_on": [{"problem": w.problem, "issue": show(HIDDEN_ID.sub("<hidden>", w.issue), "text")} for w in problem.waits_on]} if self.sub.lab.lab.phase >= 3 else {}  # fmt: skip

@@ -5033,3 +5033,342 @@ quiet moment instead.
     each expected agent without an entry, so a damaged record stops the settling of findings at each step until the deadline (the
     error is logged; a meeting is caught one by one). `owed_responses` already had the same exposure.
 - **Reverse if:** a replaced student's successor should answer in its place (then put the successor in `expected` at the replacement).
+
+**D-264. The items deferred by Q-P3-3 are built before graduation; the console's three small items (lead, 29 Dec 2026; owner's instruction of 29 Dec).**
+- **Why now.** The owner answered Q-P3-3 with "yes" on 28 Dec (defer nine items past the deadline) and on 29 Dec wrote: "Finish the
+  remaining tasks you listed in 1-4. Rerun any tests and trails you need to. Then start the graduation run once there is nothing
+  left to finish building and testing." The lead reads "1-4" as Phases 1 to 4. The deferral is therefore reversed: the nine items
+  are built (this entry and D-265 to D-269), the small follow-ups from live testing are done (D-270), and the machinery proofs S1 to
+  S19 are run again on the final code (D-271). All of it lands as one pull request with one review per package.
+- **Console: stop one approach.** `FlowTools.tag_work` takes the kind `approach_stop`: the stop a refinement's reversal already
+  makes (unfinished trials cancelled, one decision with what the approach spent, the approach abandoned) without the write-off and
+  without the tags, so the approach's trials and findings keep counting. The form is on the Students page of both consoles from
+  phase 3 (`/stop_approach`, reason required). The student and the postdoc are told with the reason (`work.tagged`).
+- **Console: usage.** The owner's Agents page shows, for each agent, the share of the 5-hour and of the 7-day limit used and when it
+  was read, from the file the agent's status line writes (`control.read_usage_files`). These are figures of the whole account,
+  written by the agent and not checked by the lab; they are not tokens per session, and the page says so. The stand-in's console
+  shows none.
+- **Console: the student count is shown, not set.** `students.count` cannot change while the lab runs (`reload_config` refuses it;
+  C-59). Raising it would need a new path that creates, registers and starts an agent; lowering it means nothing beyond away mode's
+  pause. The page shows the number and says how to change it (edit `lab.yaml`, restart).
+- **Adversarial review (Opus).** No high finding.
+  - **Medium, fixed.** `tag_work` wrote the record, the decision and the news in an order that lost the news, or wrote a second
+    decision, when a crash fell between them; the order is now news, decision, record, for both stopping kinds, and a repeat tells and
+    decides once.
+  - **Medium, fixed.** An approach could be stopped while its candidate was under hidden evaluation; that is refused, as a handoff is. The
+    same refusal now holds for a refinement's reversal, which shares the code.
+  - **Low, fixed.** The memo of a stopped refinement says "Stopped by the professor." The Agents page read the agents' usage files
+    itself and shared a guard against a stuck reader with the lab's cycle; it now shows the cycle's last readings with their time
+    (`Control.last_usage`) and opens no agent file.
+- **Second review, of the fixes (Opus; one proof test).** No high finding.
+  - **Medium, fixed.** The refusal during a hidden evaluation read only the approach's own problem, so a candidate judged on another
+    problem (D-267) did not hold the stop. The handoff note had the same gap from before. `LabView.evaluating` is now the one reader
+    of "under evaluation": it reads every problem, for the Stop gate, the handoff note and the stop.
+  - **Low, fixed.** A stop cut short by a crash could be repeated with the other kind or another reason, so the news and the log could
+    differ. The decision is now written first, then the news, then the record; a repeat keeps the first decision's reason, and the
+    other kind is refused. (The first fix had the news first.)
+  - **Low, not done.** Nothing finishes a half-done stop when the lab restarts: until the professor repeats it, the approach still
+    runs. The professor's form showed the failure, so the repeat is expected; a rule in gate 1 would close the window.
+- **Reverse if:** the owner wants tokens per session (the agent CLI does not report them to the lab today) or a settable student count.
+
+**D-265. Moving a student to another problem is built, and a move to a problem the student's own waits on keeps its session (lead, 29 Dec 2026; R5-29, R5-30, D-048, D-049).**
+- **What is built.** A `move` record (`MV-id`), the postdoc's `propose_move` and the student's `answer_move` (both phase 3), the
+  events `move.proposed` and `move.answered`, and a `problem_move` decision by `lab_manager` for either answer. A decline stands and
+  the digest lists it. On an accept the record names the problems the student leaves; `Submission.left_problems` is the one rule
+  of "left", and a trial (`check_call`), a new intent, an approach note, a request and a raised share on such a problem are refused.
+  The share on a problem left is lowered to what was spent by `lower_replaced_shares`, the step that settles a replaced student's
+  share, once no trial of the student on that problem is in flight and every charge is final (D-256). No budget moves between
+  pools: the postdoc gives a share of the new problem with `allocate_budget`. Reasons are stored with hidden-run ids masked.
+- **The join with waiting problems (owner, Q-PLAN-10 (c)).** The accept records two facts in the move: `keeps_session`, whether a
+  problem the student leaves waits on the one it moves to at that moment (D-266), and `notes_due`, its approaches on the problems
+  it leaves for which a handoff note is owed (one note for each problem). While a note is due the Stop gate blocks the student,
+  its new intent, approach note, amendment and trial are refused, and the postdoc can propose no further move
+  (`Submission.owed_notes`, the one rule). A note that is written moves its approaches to `noted`; an approach noted once is never
+  owed again and is no reason to rest (`Submission.noted`). `write_handoff` settles it once: with `keeps_session` the note is written, no
+  replacement marker is left and the answer says "you keep this session"; otherwise the marker is written and a fresh agent takes
+  the slot, as at every approach end (D-049). A second note for a problem left is refused. An approach that ended on a problem
+  the student left no longer lets it rest (the Stop gate), so a student that kept its session works on.
+- **Lead's decisions, which the owner may change.**
+  - *A proposal may be made once a report of the approach waits for the professor's mark.* The spec row said "no approach in
+    progress". Under D-049 a student between approaches writes its handoff note and is replaced within seconds, so a proposal made
+    after the end would reach a student that is already leaving, and the owner's exception could never apply. The switch itself
+    still happens only between approaches: an accept is refused until the approach has ended, and `write_handoff` is refused
+    while a proposal waits for an answer, so the student answers first.
+  - *After a move that is not to a waited-on problem the student is replaced as usual.* The handoff note and the freed share are then
+    what the move leaves behind; the postdoc gives the successor its share of the other problem. A fresh agent has nothing to agree
+    to, so `propose_move` is refused for a student that has written its note.
+  - *Whether the session is kept is settled when the student accepts.* A wait set after the accept keeps no session, and one cleared
+    after it takes none away. (The first version read it when the note was written; the second review showed the postdoc could
+    then set a wait after the accept and clear it after the note.) The postdoc can still set the wait before it proposes; that is
+    its judgment to make, and each wait is a `waiting` decision the professor sees.
+- **Tests.** `tests/test_move.py` (25 cases). Of the 8 cases added with the join and the first review's fixes, 7 failed with that
+  source change reverted (the commit message of the join says "9 new cases"; 8 is right). After the second review's fixes, 8 of the
+  25 fail with those reverted. The third review's two scenarios are one case, which fails with the Stop gate's new rule taken out.
+- **Security review (automated) of the first commit.** Three findings, all real and fixed by the builder: reasons were not masked;
+  an approach note on a problem left was accepted; the share was lowered before charges were final. A fourth, found while fixing
+  them: a trial on a problem left kept the student busy, so the share never settled; `check_call` now refuses it.
+- **Adversarial review (Opus; two proof tests).** No high finding.
+  - **Medium, fixed.** Trials in flight were counted for each student, so the share of a problem left stayed held while the student
+    ran trials on the new one; they are counted for each (student, problem).
+  - **Medium, fixed.** `answer_move` wrote the record, then the decision, then the news, and a crash after the first lost the other
+    two for good. The order is now news, decision, record; the proposal stays open after a crash and the repeated answer writes
+    what is missing; an answer that differs from a decision already written is refused.
+  - **Medium, fixed.** `propose_move` accepted a student that does not exist or was leaving, and `answer_move` let a leaving student
+    answer.
+  - **Low, not done.** `to_problem` is not checked for finished opening runs (trials there are gated on it anyway). `propose_move`
+    writes the record and then the event, so a crash between them leaves a proposal the student is not woken for; it sees it in
+    `lab_state`, and `write_handoff` names it when refused. `left_problems` reads every move record at each allocation (a cost,
+    not an error). Key-finding answers and meeting positions the student owes on the problem it left still hold back its trials
+    on the new one; it can still give them. A proposal to a student the owner then replaces stays open; it is keyed by the old
+    student's id and blocks nothing.
+- **Second adversarial review (Opus; one proof test), of the join and the fixes.** No high finding.
+  - **Medium, fixed.** A wait set after the accept kept the session (above). A kept-session student could write the note for the
+    problem it left a second time and overwrite what its students had written since.
+  - **Low, fixed.** With the news written before the decision, a crash between them let a different answer follow, so the postdoc
+    could be told two answers; the decision is now first. Found while fixing: a report that ended an approach let the Stop gate
+    allow rest for ever, also for a student that kept its session.
+  - **Low, not done.** A proposal to a student the owner then replaces stays open (above).
+- **Third adversarial review (Opus; one proof test), of the second review's fixes.** No high finding.
+  - **Medium, fixed.** A student that kept its session and then moved back to its old problem could rest for ever on the old report
+    that had ended its approach. A second move away made the old problem's note owed again, which would have overwritten what the
+    students there had written since. The one flag `handoff_due` became the two lists above.
+  - **Low, fixed.** An approach note from an intent posted before the move was not refused while a note was owed (the refusal is now
+    in `Submission.refuse_if_leaving`, which every tool that starts work calls). Two owed moves could name the same problem (a
+    proposal is now refused while a note is owed). With two problems left, the replacement marker is written with the last note.
+- **Fourth adversarial review (Opus; one proof test), of the third review's fixes.** No high or medium finding. It checked that no
+  student can be blocked for ever (every owed note can always be written), that "note first" and "answer first" cannot deadlock,
+  and that every crash point is safe to repeat. **Low, fixed:** the student's own view named an approach whose note was written
+  as "writing the handoff note" after a move back. **Low, noted:** a move record written before this change (with the old flag)
+  would not load; no lab has one.
+- **Known limit, not new.** That a handoff note is due before a new intent is said in the student's role file and held by the Stop
+  gate; `post_intent` itself does not refuse a student whose approach has ended and who has written no note.
+- **Reverse if:** the owner wants a proposal only after the approach has ended (then the lab must hold the replacement while a
+  proposal can still come, which needs a waiting time the owner would set).
+
+**D-266. Problems that wait on each other are built (lead, 29 Dec 2026; R5-23, D-040, Q-PLAN-6).**
+- **What is built.** `problem.waits_on` (a list of `{problem, issue}`, owned by the postdoc, outside the record's hash) and the tool
+  `set_waiting` (the postdoc; the professor through a form on both consoles). Each listed problem is open, is not the problem itself
+  and adds no cycle. While the list is not empty the problem's day clock stops: `Submission.problem_age` is the days since the
+  problem opened less the periods that `records.waiting_spans` reads from the `waiting` decisions, and gate 7 and the pages read
+  that one function. The lab removes an entry itself when the listed problem closes. The students on the problem and the postdoc
+  are told of every change (`problem.waiting`).
+- **The review prompt.** The lab asks the postdoc to look at an entry again (`waiting.review`) when the listed problem releases a key
+  finding or puts code on the pending branch, and when a student of the waiting problem answers `use` or `test` to a finding from it.
+  The prompt for an answer comes only once the finding's responses are unsealed, so it never tells an answer early. A completion
+  summary needs no prompt: the listed problem closes with it and the lab removes the entry.
+- **Automated security review of the first commit.** Two findings, both real and fixed: the prompt named a student's sealed answer,
+  and the console's text box was not in the list of boxes checked for hidden ids and numbers.
+- **Adversarial review (Opus).** One high finding.
+  - **High, fixed.** `set_waiting` wrote the record and then the decision. A crash between them left a clock that the decisions said
+    was stopped while the record said the problem waited on nothing, for ever. The decision is now first, a repeat writes no second
+    one, and the lab's cycle repairs a record that differs from the newest decision (`records.waits_now`).
+  - **Medium, fixed.** The prompt for code on the pending branch was sent again after each restart; it is now told once per cause,
+    read from the journal.
+  - **Medium, the owner's question (Q-PG-1).** A stopped clock has no upper limit: a postdoc can keep a problem's days from running
+    out by keeping a wait in place. Lead's ruling while unanswered: leave it; every wait is a `waiting` decision the professor sees,
+    and the digest lists each waiting problem.
+  - **Low, fixed.** A closed waiting problem was accepted; prompts for `use` and `test` answers could be lost in a crash after the
+    unsealing.
+- **Second review, of the fixes.** No high finding. **Medium, fixed:** the journal was read again for each finding, answer and source
+  while the lab's lock was held (now read once per step). **Low, fixed:** the silent repair of a record told nobody.
+- **Third review, of those fixes.** No high or medium finding. **Low, fixed:** a prompt was remembered as told before it was written to
+  the journal, so a failed write lost it until the next restart.
+- **Reverse if:** the owner sets a limit for Q-PG-1 (then `problem_age` caps the waited time, one line).
+
+**D-267. A candidate can be judged on another problem, and an acceptance there refunds part of the approach's cost (lead, 29 Dec 2026; R5-24, D-041).**
+- **What is built.** From phase 3 `nominate_candidate` takes an optional `problem`. It must be one the approach's intent answered
+  `addresses`, be ready (its opening runs finished) and not be closed. The same nomination path then runs with that problem's
+  candidate numbering, full evaluations, pool, current best and acceptance rule. When the rule accepts and the verdict is released,
+  `FlowTools.credit_refunds` writes one `budget_allocation` decision by the lab for each (approach, other problem), carrying
+  `budget.cross_problem_refund_share` (default 0.25) of what the approach was charged, cut down to whole units. The decision log is
+  the only record of a refund; `Submission.pool` adds it to the approach's own problem, and the student's share grows by it unless
+  the student was replaced or has no share.
+- **Readings chosen by the lead.** The amount is worked out from the approach's agent trials submitted by the time of the nomination,
+  and only once every one of their charges is final, so trials made while the verdict is awaited add nothing and a charge that may
+  still change is never credited. The postdoc hears of a cross-problem candidate at the refund, not at the nomination (the owner's
+  Q-PLAN-7 (a) asks for the postdoc's agreement; that agreement step is not built, Q-PG-4).
+- **Adversarial review (Opus).** One high finding.
+  - **High, fixed.** A student could nominate on another problem again and again and so use up that problem's full evaluations and
+    pool. An approach now has one nomination on each problem that is not its own; a candidate released as `not_judged` does not
+    count, and two of them end it (the second part is the builder's addition, kept).
+  - **Medium, fixed.** With five or more other problems the refunds could add up to more than the approach spent; together they are
+    now capped at what it was charged, node-hours and trials each on their own.
+  - **Medium, documented.** A later absolute `allocate_budget` overwrites the share part of a refund (the pool part stays).
+  - **Low, accepted.** After a crash the news of a refund may be sent twice (the decision is written once).
+- **Second review, of the fixes.** No high finding. **Medium, fixed:** trials that failed through the lab's fault, which are not
+  charged, were counted in the amount. A third review of that fix found nothing.
+- **Reverse if:** the owner wants the postdoc's agreement before a cross-problem nomination (Q-PG-4), or another limit than one.
+
+**D-268. The postdoc writes directions and idea cards through tools, reads ordinary requests in batches, and students are told when it is in session with the professor (lead, 29 Dec 2026; spec Sec. 5.2, Plan L146).**
+- **Writing tools.** `write_direction` and `write_idea_card` exist for the postdoc from phase 3, with the originator and
+  `professor_words` handling of `write_problem_statement`. A direction from the postdoc's own words never replaces the professor's
+  current direction: the tool files a `direction_change` request on it. An idea card linked to a direction of the professor's is
+  written unlinked and the link is asked through `amend_item`. `LabView.direction` is the one place that finds the current
+  direction, and it skips a direction the professor disowned. The text fields of an idea card are checked in the record model, as a
+  direction's are.
+- **Batching.** `communication.postdoc_batch_minutes` (default 60, at most 1440; 0 is no batching) is the shortest time between two
+  wakes of an idle postdoc for news that is only ordinary student requests (`request.opened` with the reason `blocked`,
+  `problem_change`, `early_kill`, `early_success`, `overlap` or `refinement`). Everything else wakes it at once: alerts, budget
+  requests, reports, approach notes, faults, replies, approvals, meeting steps, check results and anything from the professor. A
+  wake carries all the news that waits.
+- **In session.** While a terminal is attached to the postdoc's session, the answers of `request_postdoc`, `write_approach_note`,
+  `submit_report` and `report_fault`, and a student's `lab_state`, carry `postdoc_in_session` with one sentence. Nothing is held.
+- **Adversarial review (Opus).** No high finding.
+  - **Medium, fixed.** A refused `write_idea_card` had already written the card; the one limit that can refuse is now checked first.
+  - **Medium, fixed.** The test for "only ordinary requests" matched text anywhere in a line, so text an agent wrote could make an
+    urgent line look ordinary; it is matched at the start of the line.
+  - **Medium, fixed.** The wake decision read only the newest 20 lines, so an urgent line could hide behind 20 ordinary ones; it now
+    reads every pending line.
+  - **Low, fixed.** The upper limit of the setting; a wait of at most 2 seconds for tmux; comments and docstrings.
+  - **Low, documented (Q-PG-5).** `write_direction` asks the professor about a new title while `amend_item` changes a direction's
+    title at once.
+- **Reverse if:** the owner wants a batched request to wake the postdoc sooner when a student is blocked (then take `blocked` out of
+  the batched reasons, one line).
+
+**D-269. Figures in meeting requests, one summary of a time away, and the professor's order of the open ideas (lead, 29 Dec 2026; spec Sec. 10 items 4 and 10; C-67 item 9).**
+- **Figures.** `request_professor_meeting` takes up to 3 figures, each of 1 to 5 visible trials and one `measure`, the name of a column
+  of their `train_log.jsonl`. `Meetings.draw_figures` reads the logs through the same reading rule as an agent's own read (R-READ,
+  the `series` mode), so a figure shows nothing the postdoc could not read itself, and never a hidden run. Each figure is one SVG
+  drawn by the console's `chart_svg`, written to `meetings/figures/<M-id>_<n>.svg`; the record lists the paths. **Lead's decision:**
+  SVG, where the spec said PNG, because the lab's environment has no plotting library and the console already draws SVG.
+- **Away summary.** At `away off` the lab writes one summary of the period with the digest's own code (`write_digest(..., since)`), as
+  a Digest record whose id is built from the start of the period (`D-<date>-away-<HHMMSS>`). The day's digests ignore it. It is
+  written before the lab stops being away, so a crash leaves the lab away and the repeated command finishes.
+- **Priorities (lead's reading; Q-PG-2).** The plan's Home page lets the professor "reorder priorities", but no record had a priority.
+  Built: "move up" and "move down" beside each open idea on Home; each writes one decision of the new kind `priority` with the full
+  order; the newest is the order. The postdoc sees it as `professor_priorities` in its lab state and is told when it changes
+  (`priorities.changed`). It is advice: no tool refuses because of it, and the postdoc's role file says to say why when it departs
+  from the order.
+- **Adversarial review (Opus).** No high finding.
+  - **Medium, fixed.** The pattern of a figure's `measure` was not anchored, so text after a valid name passed. The away summary's id
+    came from the time of the return, so two returns within a minute collided, and a crash after the lab stopped being away lost
+    the summary.
+  - **Low, fixed.** The size limit named in the Figures text now comes from the one constant; the order holds up to 1000 ideas; the
+    news says who set the order (the professor or the stand-in).
+  - **Low, documented.** Reading the logs for a figure happens under the lab's lock and counts in its stall measure, as every read
+    through that rule does (at most 3 figures of 5 trials each).
+- **Second review, of the fixes (Opus).** No high or medium finding. A failed summary still does not keep the owner away, and every
+  reader of digests skips a summary by the one test `Digest.away`. **Low, not done:** two away periods that start in the same second
+  share an id, so the second summary replaces the first; this needs a scripted on, off, on, off within one second.
+- **Reverse if:** the owner wants PNG (then add a plotting library to the lab's environment), or a binding order (Q-PG-2 (b)).
+
+**D-270. The follow-ups from live testing: one gate for every start, and ten small fixes (lead, 29 Dec 2026; seen in the live test lab).**
+- **The stop race (items 1 and 2).** On 29 Dec a lab-wide stop twice left a freshly started student running with no lab. The first
+  time a replacement was waiting for the student's lock while the stop ended the old session; it then started the successor after
+  the stop, and the stop did not know of it. The second time `serve` was restarting: the cold start had read the records as
+  "running" and went on starting agents after the owner's stop arrived.
+- **What is built.** A lab-wide pause or stop writes `pause.json` first and clears the owner's per-agent exemptions in the same locked
+  step. Every start then passes a check: `Control.start_blocked` (a lab-wide pause or away mode) for the queue and for a
+  replacement, and `Sessions.paused` with the record read again under the agent's lock for the cold start and the checkers. A
+  replacement made during a pause queues its successor. `Control.stop_if_paused` ends an agent that still runs through a pause,
+  right after a start and at every watchdog cycle, and reads the record under the agent's lock so that it never overwrites a pause
+  of that one agent (for example a security pause). A lab-wide resume starts the successors a pause left unstarted.
+- **The other items.**
+  - *Item 4.* `Submission.in_job` leaves out a trial that was cancelled in an earlier attempt of the job (D-256's low finding).
+  - *Item 5.* A test sets a module value with pytest's `monkeypatch` instead of by hand.
+  - *Item 7.* The digest writes "1 finding", not "1 findings".
+  - *Item 8.* Ids in file names are sorted by number (`records.numeric_order`), so `AR-10000` follows `AR-9999`.
+  - *Item 9.* The digest counts a tool that answers "not yet" to a polling agent once for each agent and hour, not once per call
+    (D-260's low finding).
+  - *Item 10.* One key finding whose settling fails is logged and no longer stops the settling of the others (D-263).
+  - *Item 11.* A replaced student's late answer to a key finding, or its position in a meeting, is refused (D-263).
+  - *Item 12.* The decision on an approval request that was handed to a successor is addressed to the successor (D-259).
+  - *Item 6, not found.* The console makes no deep copy on each page load; the only copy is the guard of a shared cache.
+  - *Item 3, the owner's question (Q-PG-6).* Whether the lab should cancel a queued job whose trials are all cancelled. Not built.
+- **Automated security review.** Eight findings over three commits, all on the stop race, all real and fixed: the cold start read the
+  pause once; the checker queue was not gated; a window between check and start in `replace` and `drain`; the owner's exemption was
+  never cleared, then cleared too late; a record that said "running" was started through a pause at a cold start; and the watchdog
+  acted on a record it had read earlier.
+- **Adversarial review (Opus; two proof tests), of the first nine commits.** No high finding.
+  - **Medium, fixed.** A successor queued during a pause was dropped by a later stop or restart, and the lab-wide resume never started it.
+  - **Low, fixed.** More places sorted ids as text.
+  - **Low, kept.** `refuse_if_replaced` (item 11) tests the same state as half of `Submission.leaving`. They are two rules with two
+    messages: a student that only wrote its handoff note may still answer what it owes, but may start nothing new.
+- **Second adversarial review (Opus; three proof tests), of the stop-race fixes.** No high finding.
+  - **Medium, fixed.** How a pause ends agents, and which agents the owner had resumed by name, lived only in the lab manager's
+    memory. After a restart the watchdog stopped agents under the wrong reason and undid the owner's resume, and the lab never
+    started that agent again. `pause.json` now holds the reason and the resumed agents (`PauseRecord.ends_as`), so a restart keeps
+    both. `read_pause` is the one reader of "is the lab paused?" (it moved to `records.py`; `Sessions.paused` is gone).
+  - **Medium, fixed.** The lab-wide resume could start a successor a second time while the cycle was starting it; `replace` now
+    checks and starts the successor under the successor's lock.
+  - **Low, fixed.** A stop reported a failure when the agent had already been ended; a successor started from the queue got no pointer
+    to its predecessor's handoff note (`Sessions.start` now finds the marker); `numeric_order` raised on a digit that is not 0 to 9.
+  - **Behaviour that changed.** An unreadable `pause.json` used to count as "paused" because it only had to exist. It now raises an
+    error that names the file, and nothing starts until the owner's lab-wide resume removes it.
+- **Third adversarial review (Opus; two proof tests), of the second review's fixes.** No high finding.
+  - **Medium, fixed.** The cold start ignored the agents the owner had resumed by name, so after a restart such an agent was
+    reported as died and started again by the watchdog. "May this agent start during a pause" is now one rule,
+    `records.pause_holds`, for the lab manager's commands and the cold start.
+  - **Medium, fixed (older than this package).** A usage pause that the lab decided while the owner's lab-wide stop arrived replaced
+    the owner's record, and ended the owner's stop when the usage fell. The lab's own pauses now change nothing while a pause is
+    in force.
+  - **Medium, fixed.** The first message that points a successor at its predecessor's handoff note was built in two places;
+    `Sessions.start` is now the only one, and `Control.replace` takes no note.
+  - **Low, fixed.** A successor whose first start failed got no pointer at the retry; an unreadable `pause.json` produced one
+    death report for each agent at each cycle (it is now one report that names the cure, and nothing starts); a stop is not
+    reported as done while the agent's session still runs.
+  - **Low, cannot be fixed in code.** A `pause.json` written before this change does not say whether it was a pause or a stop; it
+    is read as a pause. A lab-wide resume starts the agents either way.
+- **Fourth adversarial review (Opus; five proof tests), of the third review's fixes.** One high finding, in the newest fix itself.
+  - **High, fixed.** With an unreadable `pause.json` the watchdog took "could not end this agent" for "not paused" and started an
+    agent whose session had died, against the rule that nothing starts. The watchdog now asks the one rule
+    (`Control.held_by_pause`) before it revives.
+  - **Low, fixed.** The usage rule, the checkers' start, the replacement at an approach end and the idle report failed with a
+    traceback at every pass while the file was unreadable; they now wait. The owner is told once (`lab.io_stalled`, source
+    `pause`), and the lab-wide `resume` or `stop` replaces the file. Until then the usage rule pauses nobody.
+  - It found the rest sound: an owner's pause always wins over the lab's own; no caller still passes a note; only the next
+    student on the same slot is pointed at a handoff note.
+- **Automated security check of the fourth review's fix.** One finding, verified and fixed. A `pause.json` that the file system
+  could not read at all (any error other than "no such file") was not counted as unreadable, so one such error skipped the whole
+  pass of the lab manager. `records.read_pause` now reports every such error the same way as a file that is not a record, and
+  the pass guards its own check.
+- **Fifth adversarial review (Opus; two proof tests), of those two fixes.** No high finding.
+  - **Medium, fixed.** While the file was unreadable the watchdog skipped everything for every agent, also for agents that were
+    alive, so refused lab tool calls and the no-progress check went unreported. It now skips only the restart.
+  - **Low, fixed.** The owner's message now also says that the usage rule and the stall pause are off until `resume`; a test
+    reaches the guard around the pass's own check.
+  - **Low, not done.** A pause of one agent during a passing file-system error can leave that agent in the record's list of agents
+    resumed by name. It only matters if the owner later queues that agent during the same lab-wide pause.
+  - It found the rest sound: with a readable file, an agent resumed by name and an agent paused alone are still restarted and
+    watched; no caller deletes or overwrites a file that is only unreadable; a lab-wide `resume` whose removal of the file fails
+    tells the owner and can be retried.
+- **Sixth adversarial review (Opus), of the fifth review's fix.** No high or medium finding. **Low, not done:** if the journal
+  cannot be written at the moment the pause record becomes unreadable, the owner's message is lost and not sent again until a
+  read has worked; and a session that dies while the record is unreadable is reported only after `resume`, when the watchdog
+  starts the agent again. Both need two failures of the file system at once, and each further change to this code has so far been
+  the place of the next finding.
+- **Known limit.** At a cold start an agent can run for at most one watchdog cycle after a stop that arrived in the same second.
+- **Reverse if:** nothing here changes a rule of the owner's; item 9's hourly count can go back to a raw count in one line.
+
+**D-271. The machinery proofs are rerun with a runner, and the proofs table says what each run shows (lead, 29 Dec 2026; graduation check G1).**
+- **Why.** Graduation check G1 asks that the proofs S1 to S19 hold on the current code. The first rerun of the site tests on 29 Dec
+  failed in five files, none because of the lab's code.
+- **What the failures were.**
+  - *The test harness killed podman's image mount.* Each test worker adopts orphaned processes and ends the leftovers when it
+    finishes. A container start leaves the helper that serves the image's layer (`squashfuse_ll`); the worker ended it, the
+    mount stayed behind dead, and the later containers of that image on the node failed to start. The leak check now spares that
+    one program, by its own name.
+  - *Two site tests were older than D-185* and never committed the references of their case set, so every hidden scoring in them
+    failed. *One was older than D-250* and did not put its base branch in the mirror.
+  - *No environment had what the tests need.* The runner now keeps its own, built from the lock file with torch.
+- **What is built.** `scripts/site_proofs.sh` runs the site test files one at a time, each with the environment it needs, and
+  writes a summary with counts and test ids only (never a failure's reason, which can quote a test's private input). It holds a
+  lock file for the whole run and refuses while the test lab's `state/serve.lock` exists or a lab manager of the user runs on
+  the node. Two new checks: S4 with a real session (the Stop hook is asked three times and the agent's turn is held until the
+  lab allows it), and an attach in a terminal for S10. `docs/graduation/proofs.md` gives, for each proof, the run that showed it
+  and which parts were not shown.
+- **Result of the rerun (main at `89969d0` plus this package).** Sixteen site files passed; the W&B file is skipped because no key
+  is set. By proof: S6, S7, S14 and S17 passed. S4, S11, S12, S13, S16 and S19 passed with a caveat named in the table. S1, S8,
+  S9, S10, S15 and S18 are shown partly. S2 (an hour of a real session) was not rerun, S3 is withdrawn, and S5 is a week of use,
+  not a test. The site files are run once more on the merged code before graduation.
+- **Adversarial review (Opus).** No high finding. It answered, change by change, the owner's earlier question "is this weakening
+  the test?": the fixture repairs and the new assertions weaken nothing, and the S4 change made that test stricter.
+  - **Medium, fixed.** The runner looked for a running lab only on its own node and nothing stopped two runs at once (the lock file
+    and the lock-file check above).
+  - **Medium, fixed.** The exemption matched the helper's name anywhere in a command line, so a leaked process with that word as
+    an argument escaped the leak check.
+  - **Low, fixed.** Two rows of the table claimed more than the page's own definitions allow (S8, S12), S10 said more than the
+    attach check shows, and one paragraph was out of date. The runner now kills a test that ignores its time limit.
+- **Not known.** Why one `git` process is left as a zombie under a long site test (the builder's guess, not confirmed: the job
+  interface's own repository runs automatic maintenance). It disappears when the test ends and does not occur under `serve`.
+- **Reverse if:** nothing here changes the lab's code.

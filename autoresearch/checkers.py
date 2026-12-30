@@ -80,6 +80,7 @@ from autoresearch.records import (
     list_records,
     next_id,
     next_state_id,
+    numeric_order,
     read_decisions,
     read_state_json,
     tool_input,
@@ -638,7 +639,7 @@ class Checkers:
         sub, repo = self.sub, self.sub.root / "project"
         baseline = sub.find(Problem, approach.problem)[0].baseline_commit
         agents = sub.state_dir / "agents"
-        assigned = {p.parent.name.removeprefix("reviewer-"): self.assignment(p.parent.name) for p in sorted(agents.glob("reviewer-*/assignment.json"))}  # fmt: skip
+        assigned = {p.parent.name.removeprefix("reviewer-"): self.assignment(p.parent.name) for p in sorted(agents.glob("reviewer-*/assignment.json"), key=numeric_order)}  # fmt: skip
         siblings = {x.id for x in list_records(sub.notebook, Approach) if x.problem == approach.problem}  # fmt: skip
         if (
             self.order is None
@@ -1029,7 +1030,7 @@ class Checkers:
         if found[2] == "pending":
             raise not_covered(*found)
         agents = sub.state_dir / "agents"
-        open_ = [p.parent.name for p in sorted(agents.glob("reviewer-*/assignment.json")) if (a := self.assignment(p.parent.name)) and a.kind == "first_batch" and a.detail.get("approach") == approach.id and self.written(p.parent.name) is None]  # fmt: skip
+        open_ = [p.parent.name for p in sorted(agents.glob("reviewer-*/assignment.json"), key=numeric_order) if (a := self.assignment(p.parent.name)) and a.kind == "first_batch" and a.detail.get("approach") == approach.id and self.written(p.parent.name) is None]  # fmt: skip
         if open_:
             raise Refusal("review_pending", f"commit {commit[:12]} is new code, and {open_[0].removeprefix('reviewer-')}, the early review of {approach.id}, is still open: a submit_trial call at another new commit waits for it. Try again after it is submitted (you are told with review.submitted)")  # fmt: skip
         found = self.review_of(approach, [commit], {"kind": "first_batch", "requested_by": "lab_manager", "purpose": f"The first batch of {approach.id} at {commit[:12]}, code the lab has not reviewed yet."})  # fmt: skip
@@ -1590,7 +1591,7 @@ class Checkers:
         ):  # a retry after a crash finishes what is missing and checks nothing again
             if HIDDEN_ID.search(reason):
                 raise ValueError("the reason names a hidden run, and the author and the postdoc read it")  # fmt: skip
-            if pending := [p.parent.name for p in sorted((sub.state_dir / "agents").glob("reviewer-*/assignment.json")) if review_id in self.assignment(p.parent.name).detail.get("recheck_of", []) and self.written(p.parent.name) is None]:  # fmt: skip
+            if pending := [p.parent.name for p in sorted((sub.state_dir / "agents").glob("reviewer-*/assignment.json"), key=numeric_order) if review_id in self.assignment(p.parent.name).detail.get("recheck_of", []) and self.written(p.parent.name) is None]:  # fmt: skip
                 raise ValueError(f"{pending[0].removeprefix('reviewer-')}, the recheck of {review_id}, is not submitted yet: void {review_id} after it is (and void the recheck too if it fails through the lab)")  # fmt: skip
             if passed := [r.id for r in list_records(sub.notebook, Review) if r.verdict == "pass" and review_id in r.recheck_of]:  # fmt: skip
                 raise ValueError(f"its recheck {passed[0]} passed: the failure is resolved, and nothing builds on a voided failed head, so there is nothing to void")  # fmt: skip

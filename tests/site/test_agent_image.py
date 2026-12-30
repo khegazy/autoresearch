@@ -2,7 +2,7 @@
 is walled as designed (WP3b-1). Needs podman-hpc and the pinned the_lab.api clone
 (``scripts/install_the_lab_api.sh``); needs no Claude token (the token is a dummy).
 
-Run with ``uv run pytest -m site tests/site`` after ``source scripts/dev_env.sh``. Findings
+Run with ``scripts/site_proofs.sh test_agent_image.py`` after ``source scripts/dev_env.sh`` (one site file at a time). Findings
 are written up in ``docs/design/agent_image.qmd`` and ``docs/sites/perlmutter.qmd``.
 """
 
@@ -60,6 +60,15 @@ class FakeProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         def do_GET(self):
             self.server.requests.append((self.path, dict(self.headers)))
             answer = {"ok": True, "tools": [{"name": "lab_state", "description": "View.", "input_schema": {"type": "object", "properties": {}}}]} if self.path == "/lab/v1/tools" else {"status": "ok", "label": "x", "done": False}  # fmt: skip
+            if (
+                self.path == "/lab/v1/hooks/stop"
+                and getattr(self.server, "stops", None) is not None
+            ):  # S4: the lab's Stop verdicts, in turn
+                answer = (
+                    self.server.stops.pop(0)
+                    if self.server.stops
+                    else {"decision": "allow"}
+                )
             if self.path.startswith("/api/v1/wait") and getattr(self.server, "release", None):  # fmt: skip
                 self.server.release.wait()  # S2: the long poll of ``the-lab wait`` is held until the test releases it
                 answer = {"experiment": {"status": "completed", "label": "x"}}

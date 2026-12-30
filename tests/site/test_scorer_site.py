@@ -8,7 +8,9 @@ runs the test problem's baseline through the trial template, whose output is the
 Run, from the repository root::
 
     source scripts/dev_env.sh
-    uv run pytest -m site tests/site/test_scorer_site.py -s
+    scripts/site_proofs.sh test_scorer_site.py
+
+(the runner's environment has torch, which the S15 test and the private evaluator's test import here).
 
 Every refusal below is shown with an evaluator that raises ``RuntimeError`` if it is ever
 called: the record is ``invalid`` when the scorer refused the output first, and ``failed``

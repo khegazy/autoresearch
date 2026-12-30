@@ -245,7 +245,7 @@ class Investigator:
         request = flow.open_request(
             agent, "fault", problem, fields, [], a.suspected_fault, body
         )
-        return {"request": request.id}
+        return {"request": request.id, **flow.view.in_session(agent)}
 
     def open_study(self, problem: str) -> str | None:
         """Return the id of the problem's open study (an investigator whose record is not yet written), or ``None``."""
