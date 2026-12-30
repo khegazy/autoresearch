@@ -877,6 +877,21 @@ def test_a_pause_file_that_cannot_be_read_holds_every_start_with_one_report_and_
     assert not two.control.held_by_pause(S1) and not two.control._pause_unreadable
 
 
+def test_an_agent_whose_session_died_is_not_started_again_while_the_pause_file_cannot_be_read(lab, two, caplog):  # fmt: skip
+    """Fourth review, high: the watchdog took "could not end it" for "not paused" and revived the agent; and the rules that read the record failed at every pass."""
+    two.sessions.end(S1)  # its session died; the record still says running
+    assert states(two)[S1][0] == "running" and not two.sessions.is_running(S1)
+    (two.sessions.state / "pause.json").write_text("{")
+    two.control.watchdog_cycle()
+    assert not two.sessions.is_running(S1) and not two.events("agent.died")
+    assert two.sessions.is_running(POSTDOC)  # an agent that runs keeps running
+    caplog.clear()
+    two.control.cycle()
+    two.control.cycle()
+    assert "failed" not in caplog.text and "Traceback" not in caplog.text, caplog.text
+    assert len(two.events("lab.io_stalled")) == 1 and not two.sessions.is_running(S1)
+
+
 def test_the_cold_start_starts_the_agent_the_owner_resumed_during_a_pause(lab, two):
     """Third review, medium a: ``start_in_order`` and ``Control.held_by_pause`` share one rule (``records.pause_holds``), so the resumed agent is not left for the watchdog to revive as a death."""
     two.control.pause()

@@ -859,7 +859,9 @@ class Control:
 
         A ``state/pause.json`` that cannot be read holds every start, and the owner is told once, not once for each agent and cycle: ``lab.io_stalled`` (source
         ``pause``) names the file and the cure (the lab-wide ``resume`` removes it), and is raised again only after a read has worked. Agents that run keep
-        running (:meth:`stop_if_paused` cannot tell how to end them), and the cold start (:meth:`Sessions.start_in_order`) logs one line and starts nothing.
+        running (:meth:`stop_if_paused` cannot tell how to end them) but one whose session died is not started again (:meth:`watchdog_cycle`), the rules
+        that read the record (usage, the checkers' start, the replacement at an approach end, the idle report) wait (:meth:`cycle`), and the cold start
+        (:meth:`Sessions.start_in_order`) logs one line and starts nothing. The usage rule therefore pauses nobody until the owner's ``resume`` or ``stop``.
         """
         try:
             held = pause_holds(self.state, agent)
@@ -2018,8 +2020,8 @@ class Control:
         for agent, record in records.items():
             if record.state != "running":
                 continue
-            try:  # a lab-wide pause or stop that this agent runs through (a cold start that began before it, a crash in the middle of it) ends it here, not restarts it
-                if self.stop_if_paused(agent):
+            try:  # a lab-wide pause or stop that this agent runs through (a cold start that began before it, a crash in the middle of it) ends it here, not restarts it; one it could not end (an unreadable pause.json) is not restarted either
+                if self.stop_if_paused(agent) or self.held_by_pause(agent):
                     continue
             except Exception:
                 logger.exception("%s: ending it for the lab-wide pause failed", agent)
@@ -2207,7 +2209,12 @@ class Control:
             self.idle,
             self.heartbeat,  # last: a pass that hangs earlier sends none, which is what the outside check is for
         )
+        # An unreadable pause.json (told once by ``held_by_pause``): the rules that read the record wait for the owner's ``resume`` or ``stop``,
+        # which replace it, and do not fail at every pass. The watchdog, the queue (which holds every start) and the heartbeat go on.
+        waits = {"usage_cycle", "start_checkers", "retire", "idle"} if self.held_by_pause("") and self._pause_unreadable else set()  # fmt: skip
         for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):
+            if part.__name__ in waits:
+                continue
             try:
                 part()
             except Exception:
