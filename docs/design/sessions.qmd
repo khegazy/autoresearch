@@ -166,9 +166,8 @@ What `nudge` requires, all of it, else it returns `False` and changes nothing:
    that came after the postdoc's turn waited 14 minutes for it (D-104).
 
    **Batching (phase 3).** `Control.wake` (not `Sessions.nudge`) lets the postdoc wait longer for news that is only ordinary student requests
-   (`control.BATCHED_NEWS`: `request.opened` with the reason `blocked`, `problem_change`, `early_kill`, `early_success`, `overlap` or
-   `refinement`): it is woken for them no more often than every `communication.postdoc_batch_minutes` (60; 0 is no batching; read live). Any other
-   news (an alert, a report or approach note, a budget request, a fault, a reply, an approval, a meeting step, a check's result, the professor's
+   (`control.BATCHED_NEWS`: `request.opened` with the reason `problem_change`, `early_success`, `overlap` or `refinement`): it is woken for them no more often than every `communication.postdoc_batch_minutes` (60; 0 is no batching; read live). Any other
+   news (an alert, a report or approach note, a budget request, a fault, a `blocked` or `early_kill` request, on which a student waits (D-273), a reply, an approval, a meeting step, a check's result, the professor's
    message) wakes it as above, and a nudge carries all the news that waits (Plan L428).
 
 **The stand-in** has no lab socket, so its Stop hook never reaches the lab: it is never in `idle_since`, and it has no journal events (its

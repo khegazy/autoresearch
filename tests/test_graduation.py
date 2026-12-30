@@ -121,7 +121,10 @@ def test_the_summary_holds_the_rate_the_spread_and_the_power_is_deterministic_an
     tmp_path,
 ):
     path, grid = write_pool(tmp_path)
-    result = boundary_summary(path, resamples=5)
+    assert (
+        boundary_summary(path, resamples=1, pairs=40)["comparisons"] == 40
+    )  # the summary's own number of comparisons, not the rate's default
+    result = boundary_summary(path, resamples=5, pairs=400)
     assert result["rate"] == boundary_rate(grid, 0.05, 0.05, 4)[0] and result[
         "level"
     ] == candidate_level(0.05, 1)
@@ -132,7 +135,7 @@ def test_the_summary_holds_the_rate_the_spread_and_the_power_is_deterministic_an
         <= result["pool_spread"]["p90"]
     )
     assert list(result["power"]) == [2.0, 3.0, 4.0] and result["runs"] == 40
-    assert result == boundary_summary(path, resamples=5)
+    assert result == boundary_summary(path, resamples=5, pairs=400)
     assert (
         json.loads((path.parent / "boundary_P-001.json").read_text())["rate"]
         == result["rate"]
@@ -253,7 +256,7 @@ def test_the_report_has_every_section_and_holds_no_hidden_id_even_when_hidden_ev
     (state / "graduation" / "noise_P-001.json").write_text(
         (tmp_path / "state" / "graduation" / "noise_P-001.json").read_text()
     )
-    boundary_summary(state / "graduation" / "noise_P-001.json", resamples=3)
+    boundary_summary(state / "graduation" / "noise_P-001.json", resamples=3, pairs=400)
     reports = tmp_path / "experience_reports"
     reports.mkdir()
     (reports / "2026-12-28_phase3.md").write_text(

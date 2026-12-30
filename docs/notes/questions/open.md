@@ -176,3 +176,21 @@ never collide.
 - **Lead's ruling while unanswered (30 Dec):** (a), built in D-273. The first graduation run keeps the code it started with; the
   change goes live before the second run.
 - **Your answer:**
+
+## Q-GRAD-5. Does the boundary test's reading from 4000 comparisons decide check G3?
+
+- **Asked by:** the lead, 30 Dec 2026 (D-273).
+- **Why it is asked.** Check G3 passes when the share accepted at the boundary "matches the stated rate to about one point". The
+  first reading, from the plan's "about 400 comparisons", was 0.0100 against the stated 0.0304: fewer false wins than stated, and
+  not within one point. I looked into it because the same summary's resamples disagreed with it. With 400 comparisons the share
+  has a chance error of 0.85 points, so that number of comparisons cannot decide "about one point". From the same 200 baseline
+  runs, 4000 comparisons give 0.0280 and 20000 give 0.0271, both within one point. I changed the summary to 4000 comparisons
+  after seeing the first reading, which is why you are asked.
+- **Options.**
+  - (a) The reading from 4000 comparisons decides: G3 is met (0.0280 against 0.0304).
+  - (b) The first reading stands: G3 is not met by the letter, although the rule accepts fewer false wins than it states.
+  - (c) A second, independent pool of 200 baseline runs (about 2 node-hours) and both pools read with 4000 comparisons.
+- **Recommendation:** (a). The pool and the acceptance rule are unchanged; more comparisons from the same runs measure the same
+  rate with less chance error.
+- **Lead's ruling while unanswered (30 Dec):** (a), with both readings in D-273 and in the graduation report's notes.
+- **Your answer:**
