@@ -1,7 +1,8 @@
 #!/bin/bash
 # Run the site test files behind the machinery proofs S1 to S19 (graduation check G1, docs/graduation/proofs.md), one file
-# at a time and never two at once, each with the environment it needs. Run it on a login node with no lab running (the
-# script refuses if a `lab_manager serve` of this user runs here), and no other site test of the account running anywhere.
+# at a time and never two at once, each with the environment it needs. Run it on a login node with no lab running: the
+# script refuses if the test lab's state/serve.lock exists (a lab manager on any node), if a `lab_manager serve` of this
+# user runs here, or if another run of this script holds its lock file. A site test started by hand elsewhere it cannot see.
 #
 # Usage: source scripts/dev_env.sh && scripts/site_proofs.sh [file ...]     (default: every file, cheapest first)
 #   A file is named relative to tests/site; ../the_lab_api/test_slurm_site.py (S15's submit part) runs under the pinned
@@ -37,7 +38,10 @@ UV_PROJECT_ENVIRONMENT="${venv}" uv sync --frozen --extra examples --quiet || { 
 export AUTORESEARCH_SCORER_PYTHON="${venv}/bin/python"  # test_trial_site.py scores on the login node with it (torch)
 podman=(env -i PATH=/usr/bin:/bin HOME="${AUTORESEARCH_SCRATCH}/podman" SCRATCH="${AUTORESEARCH_SCRATCH}/podman" USER="${USER}" podman-hpc)
 out="${AUTORESEARCH_PROOFS_OUT:-${AUTORESEARCH_SCRATCH}/acceptance/site_proofs/$(date -u +%Y%m%dT%H%M%SZ)}"
-mkdir -p "${out}" && chmod 700 "${out}"
+mkdir -p "${out}" && chmod 700 "${out}" || { echo "site_proofs.sh: cannot make ${out}" >&2; exit 1; }
+# One run at a time, on every node that shares the scratch folder; pytest does not inherit the lock (9>&-).
+exec 9> "${AUTORESEARCH_SCRATCH}/acceptance/site_proofs.lock"
+flock -n 9 || { echo "site_proofs.sh: another run holds ${AUTORESEARCH_SCRATCH}/acceptance/site_proofs.lock" >&2; exit 3; }
 files=("$@")
 [[ ${#files[@]} -gt 0 ]] || files=(test_container_wall.py test_fetch_site.py test_control_site.py test_agent_image.py test_sessions_site.py
     test_walls_site.py test_review_test_site.py test_scorer_site.py test_trial_site.py ../the_lab_api/test_slurm_site.py test_submission_site.py test_candidates_site.py
@@ -48,8 +52,8 @@ for f in "${files[@]}"; do
     [[ -f "tests/site/${f}" ]] || { echo "site_proofs.sh: no tests/site/${f}" >&2; exit 2; }
     log="${out}/${f##*/}.log"
     # A real lab's private repository is never under /tmp; the unit tests of other worktrees start fake labs there.
-    if pgrep -u "${USER}" -af "autoresearch.lab_manager serve" | grep -v -q " /tmp/"; then
-        echo "site_proofs.sh: a lab manager of ${USER} runs on this node; stop it first" | tee -a "${out}/summary.txt" >&2; exit 3
+    if [[ -e "${AUTORESEARCH_PRIVATE_TEST_LAB}/state/serve.lock" ]] || pgrep -u "${USER}" -af "autoresearch.lab_manager serve" | grep -v -q " /tmp/"; then
+        echo "site_proofs.sh: a lab manager runs (the test lab's state/serve.lock exists, or a serve of ${USER} runs on this node); stop it first" | tee -a "${out}/summary.txt" >&2; exit 3
     fi
     k=""; [[ "${f}" == test_claude_site.py && -z "${AUTORESEARCH_RUN_S2:-}" ]] && k="not s2"
     python=("${venv}/bin/python") path="${PWD}" extra=()
@@ -57,7 +61,7 @@ for f in "${files[@]}"; do
     # The patched the_lab.api's own tests run, as in CI, under its Python, which cannot import the lab (CLAUDE.md).
     [[ "${f}" == ../the_lab_api/* ]] && python=("${AUTORESEARCH_SCRATCH}/venvs/the_lab/bin/python") path="" extra=(--confcutdir tests/the_lab_api)
     t0=$(date +%s)
-    PYTHONPATH="${path}" timeout 7200 "${python[@]}" -m pytest "tests/site/${f}" "${extra[@]}" -m site -k "${k}" -s -q -rfEs -p no:cacheprovider > "${log}" 2>&1
+    PYTHONPATH="${path}" timeout --kill-after=120 7200 "${python[@]}" -m pytest "tests/site/${f}" "${extra[@]}" -m site -k "${k}" -s -q -rfEs -p no:cacheprovider > "${log}" 2>&1 9>&-
     rc=$?
     [[ ${rc} -eq 0 ]] || failed=1
     echo "${f} exit ${rc} $(( $(date +%s) - t0 ))s | $(tail -n 1 "${log}" | tr -d '=' | cut -c1-120) | zombies $(ps -u "${USER}" -o stat= | grep -c Z) | containers $("${podman[@]}" ps -a -q 2> /dev/null | wc -l)" >> "${out}/summary.txt"

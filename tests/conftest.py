@@ -58,9 +58,9 @@ os.environ.update(
 # Not a test's: Python's helpers of this worker, and podman-hpc's mount of a squashed image layer. ``squash_mount.sh``
 # (D-218) starts ``squashfuse_ll`` to serve the layer for the life of podman's namespace; the worker adopts it only because
 # it is a child subreaper. Killed at the end of a site test file, it left the layer's mount dead ("transport endpoint is
-# not connected"), and every later container of that image on the node failed to start (first site proof run, 29 Dec 2026).
+# not connected"), and the later containers of that image on the node failed to start (first site proof run, 29 Dec 2026).
 INFRASTRUCTURE = re.compile(
-    r"multiprocessing\.(resource_tracker|forkserver)|(^|/)squashfuse_ll "
+    r"multiprocessing\.(resource_tracker|forkserver)|^(\S*/)?squashfuse_ll "  # the program's own name, not an argument
 )
 
 

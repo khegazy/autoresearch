@@ -53,8 +53,8 @@ container tool on Perlmutter that hides the shared filesystems; Shifter does not
   and reuses it, on a login node only: a trial's Slurm step keeps the site's, whose mounts end with the step.
 - *Measured* (29 Dec 2026, first rerun of the site proofs): that one `squashfuse_ll` must live as long as podman's
   namespace. Started under a process that is a child subreaper (a pytest worker, `tests/conftest.py`), it is adopted
-  by that process; the run's leftover-process check killed it, the layer's mount stayed behind dead, and every later
-  container of the image on that node failed with `creating container storage: ... Stat .../overlay/<layer>/diff:
+  by that process; the run's leftover-process check killed it, the layer's mount stayed behind dead, and the later
+  containers of the image on that node (two test files in that run) failed with `creating container storage: ... Stat .../overlay/<layer>/diff:
   transport endpoint is not connected`. podman checks the layer before it calls the mount program, so
   `squash_mount.sh` never gets to replace the dead mount (reasoning from the error; not tested further). To clear it
   with no container of the image running: `podman-hpc unshare umount <scratch>/podman/storage/overlay/<layer>/diff`

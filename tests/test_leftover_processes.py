@@ -196,3 +196,11 @@ def test_a_pane_started_after_its_worker_has_ended_is_killed_with_all_its_proces
         for pid, _ in processes_under(tmp_path):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+
+
+def test_only_a_program_named_squashfuse_ll_is_spared_not_one_with_that_word_as_an_argument():
+    from conftest import INFRASTRUCTURE  # the leak check's own pattern
+
+    assert INFRASTRUCTURE.search("squashfuse_ll -o ro /a /b") and INFRASTRUCTURE.search("/usr/bin/squashfuse_ll /a /b")  # fmt: skip
+    for leak in ("sleep 600 /tmp/x/squashfuse_ll z", "python -m autoresearch.lab_manager serve /x/squashfuse_ll y", "squashfuse_ll2 /a"):  # fmt: skip
+        assert not INFRASTRUCTURE.search(leak), leak
