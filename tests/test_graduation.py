@@ -272,6 +272,7 @@ def test_the_report_has_every_section_and_holds_no_hidden_id_even_when_hidden_ev
     for heading in ("## 1. Results against the thresholds", "## 2. Measurements", "## 3. Lab measures", "## 4. Experience reports", "## 5. Changes made"):  # fmt: skip
         assert heading in text
     assert "1 passed, 1 failed" in text and "Boundary test on P-001" in text and "pr.merged PR-7" in text and "config_reload by owner" in text  # fmt: skip
+    assert " over 400 comparisons against level 0.0304" in text and "Owner to judge: the share has a chance error" in text  # the G3 row (D-273)  # fmt: skip
     assert "<hidden>" in text and "> \\<b>bold" in text and "\n## A heading" not in text  # the stand-in's text is quoted, its heading cannot pass for a section  # fmt: skip
     assert "noise:" in text and "L-000001" not in text
 

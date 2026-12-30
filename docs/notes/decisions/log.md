@@ -5440,7 +5440,8 @@ quiet moment instead.
     would be read as "not within one point" about one time in four. On the same 200 runs: 4000 comparisons give 0.0280, 20000 give
     0.0271, and 200 other orders of the runs with 400 comparisons each give a mean of 0.0256 with a spread of 0.0078, of which 2 in
     100 are at or below 0.0100. The first reading was a low draw. The 200 orders together are 80000 comparisons, so 0.0256 is the
-    most precise of these figures (chance error 0.06 points): about half a point under the level.
+    most precise of these figures (chance error from drawing the comparisons 0.06 points; the pool-to-pool part, about 0.15
+    points on made-up data, comes on top): about half a point under the level.
   - **Checked on made-up data** (lognormal scores, no lab data): resampling the pool with replacement does not shift the rate
     (0.0297 against 0.0310 on the pools themselves, level 0.0304), so the resamples were not the faulty part.
   - **The change.** `graduation.BOUNDARY_PAIRS = 4000`: the summary's rate, its resamples and its power are each read from 4000
@@ -5451,8 +5452,8 @@ quiet moment instead.
     0.0308. Power at 2, 3 and 4 times delta: 0.845, 0.998, 1.000. All the larger readings (0.0256 to 0.0280) are consistent
     with the stated level to within one point; whether the rule is truly a little on the safe side cannot be told from one pool.
   - **The owner judges** (Q-GRAD-5). The report's G3 row now gives the number of comparisons and says "owner to judge" with a
-    pointer here. The first reading is recorded only in this entry and in Q-GRAD-5: the summary file was written again with 4000
-    comparisons, so the report cannot show it. Both readings are given because the number of comparisons was changed after the
+    pointer here. The first reading is not in the report: the summary file was written again with 4000 comparisons. It is
+    recorded in this entry, in Q-GRAD-5 and in the comment on `BOUNDARY_PAIRS`. Both readings are given because the number of comparisons was changed after the
     first one was seen.
 - **Reviews (Opus).** Of the batching change: no high finding; two medium (the design page of the sessions still listed six
   batched reasons; this entry did not exist yet) and two low (the example lab file's list of what wakes the postdoc; no
@@ -5462,5 +5463,6 @@ quiet moment instead.
   comparisons is 0.248 by the exact binomial, and 0.0003 from 4000; the pool-to-pool part is about 0.15 points). One medium:
   this entry and Q-GRAD-5 said the report carried both readings, which it did not; the row and the texts are corrected. Three
   low, fixed: "on the safe side" overstated; the test pinned the number of comparisons for one of the three calls; a sentence
-  of the summary's docstring.
+  of the summary's docstring. Third pass, on those fixes: no high or medium finding; five low (the row's new text was not
+  asserted; the rate was printed unrounded; three wordings), fixed.
 - **Reverse if:** the owner answers Q-GRAD-4 or Q-GRAD-5 otherwise.
