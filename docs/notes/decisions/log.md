@@ -5466,3 +5466,40 @@ quiet moment instead.
   of the summary's docstring. Third pass, on those fixes: no high or medium finding; five low (the row's new text was not
   asserted; the rate was printed unrounded; three wordings), fixed.
 - **Reverse if:** the owner answers Q-GRAD-4 or Q-GRAD-5 otherwise.
+
+**D-274. Where the test's node-hours went, and why the first graduation run is paused (lead, 30 Dec 2026; the owner's question of 30 Dec, Q-GRAD-2, Q-GRAD-6).**
+- **The owner asked** why graduation would pass 50 node-hours and how the hours were used. The figures below are sums over the
+  lab's run records, checked against Slurm's accounting (elapsed time times the share of a node's GPUs each job held).
+- **Totals on 30 Dec, 12:10 UTC.** The old test lab 43.06 node-hours (Slurm: 42.69); the first graduation run 4.73. Together
+  47.79 of the owner's 50.
+- **The old test lab, by kind of run** (2,925 runs with a result, 21 problems, 18 to 30 Dec):
+
+  | Kind | Runs | Node-hours |
+  | --- | --- | --- |
+  | Students' trials | 1,287 | 22.02 |
+  | Full evaluations of candidates on the hidden cases | 960 | 13.12 |
+  | Noise runs of the baseline at a problem's opening | 320 | 3.76 |
+  | Boundary test (check G3) | 180 | 2.23 |
+  | Skeptic reruns | 86 | 1.00 |
+  | Planted and known-answer checks | 45 | 0.82 |
+  | Review tests | 47 | 0.10 |
+
+  The busiest days were 20 and 21 Dec (17.5 node-hours, the first Phase 2 live runs), 25 Dec (6.1) and 29 Dec (4.3).
+- **What one run costs.** A training run holds one A100 GPU for about 2.5 minutes: 0.012 to 0.017 node-hours with the job's
+  start-up. A problem cost about 2 node-hours in the old lab. In the first graduation run the one candidate's full evaluation
+  was 80 runs (40 for the candidate and 40 for a rerun of the baseline), 0.88 node-hours; by that pattern the old lab's 960
+  runs are 12 evaluations (the lead's inference, not counted from the records).
+- **Was it wasted?** Little by idle GPUs: a run was going in 93% of the held GPU time of the one-GPU jobs, 90% of the
+  whole-node jobs of students' trials, 98% of the whole-node jobs of full evaluations, and 65% of the two-GPU jobs (about 2
+  node-hours idle). Five jobs that timed out cost about 1 node-hour. The larger lever is the lab's rule of one trial for one
+  GPU: the test problem is a small network, and several trials could probably share a GPU. How much of a GPU a trial uses has
+  not been measured (the lead's conjecture), and sharing is not built.
+- **Why graduation needs more than was left.** About 7 node-hours were left when graduation started; the criterion gives each
+  of three discovery runs a pool of 10. Capped at 6 each the total would be about 61; at 10 and the lab's own checks, about 80.
+- **Not counted until now.** The build's site tests run as their own instance and used 2.69 node-hours of the same
+  allocation. With them the total is 50.48. Whether they belong under the ceiling is Q-GRAD-6.
+- **The pause.** At 12:03 UTC the count with the site tests passed 50 and the owner had not said which reading holds, so the
+  lead ran the lab-wide `stop` on the first graduation run (all five agents stopped by 12:13; the lab manager runs on; no job
+  was left in the queue). The run had used 4.73 of its 6 node-hours, had 24 reports and one accepted candidate, which the
+  judge had read as not the known improvement. `resume` continues it.
+- **Reverse if:** the owner answers Q-GRAD-6 (a) (then `resume`), or sets another ceiling in Q-GRAD-2.
