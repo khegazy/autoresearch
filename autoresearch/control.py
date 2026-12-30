@@ -1291,21 +1291,26 @@ class Control:
                 emit(self.events, "agent.died", new, text, data={"agent": new})
                 raise RuntimeError(text) from error
             try:
-                blocked = self.start_blocked(
+                with self.sessions._lock(
                     new
-                )  # a lab-wide pause or stop, or away mode (the kept students may continue): ``resume`` or ``away off`` starts it
-                if (
-                    not blocked
-                    and self.sessions.read_record(new).stop_reason == "created"
-                ):  # not started by a nested retry
-                    self.sessions.start(
-                        new,
-                        note
-                        and HANDOFF_PROMPT.format(notebook=NOTEBOOK_MOUNT, note=note),
-                    )
-                    blocked = self.stop_if_paused(
+                ):  # the check and the start are one step: a ``drain`` that starts the queued successor meanwhile (the lab-wide ``resume`` then ``replace``) is not followed by a second start
+                    blocked = self.start_blocked(
                         new
-                    )  # a lab-wide stop that came while it started
+                    )  # a lab-wide pause or stop, or away mode (the kept students may continue): ``resume`` or ``away off`` starts it
+                    if (
+                        not blocked
+                        and self.sessions.read_record(new).stop_reason == "created"
+                    ):  # not started by a nested retry
+                        self.sessions.start(
+                            new,
+                            note
+                            and HANDOFF_PROMPT.format(
+                                notebook=NOTEBOOK_MOUNT, note=note
+                            ),
+                        )
+                        blocked = self.stop_if_paused(
+                            new
+                        )  # a lab-wide stop that came while it started
                 if blocked:
                     with self._lock:
                         self.queue.append(

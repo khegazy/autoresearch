@@ -896,6 +896,43 @@ def test_a_restart_of_serve_keeps_the_owners_resume_of_one_agent_and_ends_a_runa
     assert {a: s for a, (s, _) in states(two).items()} == {POSTDOC: "running", S1: "running"}  # fmt: skip
 
 
+def test_the_lab_wide_resume_and_the_queue_start_a_queued_successor_once(
+    lab, two, monkeypatch
+):
+    """Second review, medium 2: ``replace`` checks that the successor is ``created`` and starts it in one step under its lock, so a ``drain`` that starts it meanwhile is not followed by a second start."""
+    two.control.pause()
+    two.control.replace(S1)  # the successor waits in the queue
+    (
+        two.sessions.state / "pause.json"
+    ).unlink()  # the lab-wide resume has removed the file
+    new, starts = "student1-g2", []
+    inside, release = threading.Event(), threading.Event()
+    real = two.sessions.start
+
+    def start(agent_id, *args, **kwargs):
+        starts.append(threading.current_thread().name)
+        if (
+            agent_id == new and len(starts) == 1
+        ):  # the cycle's ``drain`` holds the successor's lock and is about to start it
+            inside.set()
+            assert release.wait(30)
+        return real(agent_id, *args, **kwargs)
+
+    monkeypatch.setattr(two.sessions, "start", start)
+    cycle = threading.Thread(target=two.control.drain, name="cycle")
+    cycle.start()
+    assert inside.wait(30)
+    command = threading.Thread(target=lambda: two.control.replace(S1), name="command")
+    command.start()
+    command.join(
+        1.5
+    )  # without the lock the command is in its second start within milliseconds; with it, it waits for the cycle: 1.5 s is far above the first on a slow runner and the whole cost of the second
+    release.set()
+    cycle.join(60)
+    command.join(60)
+    assert starts == ["cycle"] and states(two)[new][0] == "running"
+
+
 @pytest.mark.parametrize("lost", ["a later stop", "a restart of serve"])
 def test_a_successor_made_during_a_pause_is_started_by_the_lab_wide_resume_even_if_its_queue_entry_is_lost(
     lab, two, lost
