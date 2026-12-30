@@ -60,7 +60,6 @@ from starlette.routing import Route
 from autoresearch import rread
 from autoresearch.agent import (
     FIRST_PROMPT,
-    HANDOFF_PROMPT,
     STANDIN_PROMPT,
     check_private,
     lab_name,
@@ -83,7 +82,6 @@ from autoresearch.sessions import (
     CHECKER_ROLES,
     CHECKER_WAITING,
     FUTURE_SKEW_S,
-    NOTEBOOK_MOUNT,
     STALL_PAUSE_HOURS,
     AdmissionDelayed,
     Sessions,
@@ -1271,7 +1269,7 @@ class Control:
             f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
         )
 
-    def replace(self, agent: str, *, note: str | None = None) -> str:
+    def replace(self, agent: str) -> str:
         """Replace a student for good (the owner's ``replace``; students only, pending Q-SESS-1): wind it down, deregister it, make its successor, give the successor its proxy socket, start it.
 
         The student is asked to wind down first, and has ``stop_grace_minutes`` to answer (:meth:`wind_down`,
@@ -1279,8 +1277,8 @@ class Control:
         else is done for the old student: its trials run on and stay charged to it and its approach (the successor owns those of a handed approach, :meth:`~autoresearch.submission.Submission.owners`); its open
         requests are closed with the reason "agent replaced" and the postdoc is told, once
         (``abandon``, :meth:`~autoresearch.flow_tools.FlowTools.close_replaced`; Q-FLOW-2, D-073); the successor starts with none
-        of them. With ``note`` (the path of the problem's handoff note in the notebook) the
-        successor's first prompt points at the note (:data:`~autoresearch.agent.HANDOFF_PROMPT`).
+        of them. The successor's first prompt points at the handoff note its predecessor wrote, if it wrote one (:meth:`Sessions.start`, from
+        ``state/agents/<old>/handoff``; the owner's command has no note of its own to give).
 
         If the successor's socket cannot be made, only this command fails: the owner is told
         (``agent.died`` about the successor), the successor stays ``stopped`` as ``created`` and
@@ -1319,12 +1317,8 @@ class Control:
                         and self.sessions.read_record(new).stop_reason == "created"
                     ):  # not started by a nested retry
                         self.sessions.start(
-                            new,
-                            note
-                            and HANDOFF_PROMPT.format(
-                                notebook=NOTEBOOK_MOUNT, note=note
-                            ),
-                        )
+                            new
+                        )  # its first message points at the predecessor's handoff note, if one wrote it (:meth:`Sessions.start`)
                         blocked = self.stop_if_paused(
                             new
                         )  # a lab-wide stop that came while it started
@@ -1675,7 +1669,7 @@ class Control:
         crash left its replacement unfinished (the record says ``replaced`` and the successor is missing or
         ``stopped`` as ``created``); a student already replaced and its successor started is left alone, so the
         replacement happens once. Not while the lab is paused: a successor would start through the pause. The
-        replacement is :meth:`replace`, the owner's command, with the note: it asks the student to wind down and
+        replacement is :meth:`replace`, the owner's command: it asks the student to wind down and
         waits up to ``stop_grace_minutes``, and then waits for sockets and memory, so it runs in a worker thread, never
         in the cycle's (a usage pause must not wait for it); a student whose replacement is under way is not started
         again. Returns the futures of the replacements begun by this call (each ends with its error, or ``None``).
@@ -1684,7 +1678,7 @@ class Control:
             return []
         records, _ = self.sessions.load()
         begun = []
-        for student, note in self.finished().items():
+        for student in self.finished():
             record = records.get(student)
             if record is None or record.state not in ("running", "replaced"):
                 continue
@@ -1699,7 +1693,7 @@ class Control:
             with self._lock:
                 if student in self._retiring:
                     continue
-                self._retiring[student] = future = self._retire_pool.submit(self._try, self.replace, student, note=note)  # fmt: skip
+                self._retiring[student] = future = self._retire_pool.submit(self._try, self.replace, student)  # fmt: skip
             future.add_done_callback(lambda _, s=student: self._retiring.pop(s, None))
             begun.append(future)
         return begun
@@ -1755,8 +1749,7 @@ class Control:
         wind-down kept in ``state/agents/<id>/wind_down`` (the deadline); the cold start did not end it
         (:meth:`Sessions.resume_all` leaves such agents alone). An agent that is still there is asked again, for
         the time that is left, and its ``wound_down`` call is accepted (the question is registered again); then its
-        session is ended and a ``replaced`` student is replaced for good (:meth:`replace`, with its handoff
-        note if it wrote one), which finishes whatever the crash left. Each step is repeatable, so a crash in
+        session is ended and a ``replaced`` student is replaced for good (:meth:`replace`), which finishes whatever the crash left. Each step is repeatable, so a crash in
         here is finished by the next cold start. The agents are handled in parallel.
         """
         pending = self.sessions.pending_wind_downs()
@@ -1764,7 +1757,7 @@ class Control:
         def finish(agent: str) -> None:
             record = self.sessions.read_record(agent)
             if record.state == "replaced":
-                self.replace(agent, note=self.finished().get(agent))
+                self.replace(agent)
             else:
                 self.sessions.stop(agent, reason=record.stop_reason or "owner_stop", state=record.state, wind_down=self.wind_down)  # fmt: skip
 

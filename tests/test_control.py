@@ -40,6 +40,7 @@ from autoresearch.lab_view import LabView
 from autoresearch.records import RunRecord, append_decision, write_record
 from autoresearch.sessions import (
     LabManagerConfig,
+    SessionStartError,
     admission_order,
 )
 
@@ -908,6 +909,36 @@ def test_a_usage_pause_does_not_replace_an_owners_stop_that_came_while_the_usage
     assert (pause.cause, pause.hold_queue, pause.ends_as) == ("command", True, ("stopped", "owner_stop"))  # fmt: skip
     assert "paused already" in rig.control.pause(reason="stalled") and read_pause(rig.sessions.state) == pause  # fmt: skip
     assert not rig.events("lab.paused")[1:]  # only the owner's stop announced a pause
+
+
+def test_replace_has_no_note_of_its_own_the_pointer_comes_from_the_handoff_marker_only(
+    lab, two
+):
+    """Third review, medium c: ``Sessions.start`` is the one place that builds the first message of a successor."""
+    with pytest.raises(TypeError):
+        two.control.replace(S1, note="problems/P-001/handoff.md")
+    (two.sessions.state / "agents" / S1 / "handoff").write_text("problems/P-001/handoff.md")  # fmt: skip
+    two.control.finished = lambda: {
+        S1: "problems/P-009/other.md"
+    }  # not read by ``replace``
+    two.control.replace(S1)
+    assert "P-001/handoff.md" in lab.container("test-lab--student1-g2")["command"][-1]
+
+
+def test_a_successor_whose_first_start_failed_is_pointed_at_the_note_when_it_is_retried(
+    lab, two
+):
+    """Third review, low a: a record ``start_failed`` is not ``created`` but its conversation has not begun; the pointer goes by "no transcript yet"."""
+    two.control.pause()
+    (two.sessions.state / "agents" / S1 / "handoff").write_text("problems/P-001/handoff.md")  # fmt: skip
+    two.control.replace(S1)
+    (two.sessions.state / "pause.json").unlink()
+    lab.control("fail_next", "3")
+    with pytest.raises(SessionStartError):
+        two.sessions.start("student1-g2")
+    assert states(two)["student1-g2"] == ("stopped", "start_failed")
+    two.sessions.start("student1-g2")
+    assert "P-001/handoff.md" in lab.container("test-lab--student1-g2")["command"][-1]
 
 
 def test_a_stop_is_not_done_while_the_session_of_the_agent_still_runs(lab, two):
