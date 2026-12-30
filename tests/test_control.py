@@ -890,6 +890,26 @@ def test_the_cold_start_starts_the_agent_the_owner_resumed_during_a_pause(lab, t
     assert two.sessions.is_running(S1) and not two.events("agent.died")
 
 
+def test_a_usage_pause_does_not_replace_an_owners_stop_that_came_while_the_usage_files_were_read(
+    lab, monkeypatch
+):
+    """Third review, medium b: ``usage_cycle`` checks that no pause is in force before it reads the files; ``_stop_agents`` checks again under the lock."""
+    rig = make_control(lab, POSTDOC, S1)
+    rig.write_usage(S1, 97, 5)
+    real = control_module.read_usage_files
+
+    def read_while_the_owner_stops(homes):
+        assert rig.control.command("stop", {"hold_queue": True})["ok"]
+        return real(homes)
+
+    monkeypatch.setattr(control_module, "read_usage_files", read_while_the_owner_stops)
+    rig.control.usage_cycle()
+    pause = read_pause(rig.sessions.state)
+    assert (pause.cause, pause.hold_queue, pause.ends_as) == ("command", True, ("stopped", "owner_stop"))  # fmt: skip
+    assert "paused already" in rig.control.pause(reason="stalled") and read_pause(rig.sessions.state) == pause  # fmt: skip
+    assert not rig.events("lab.paused")[1:]  # only the owner's stop announced a pause
+
+
 def restarted(rig):
     """A new ``Control`` over the same state folder, as ``serve`` after a restart or a crash: nothing of the old one's memory is kept."""
     from autoresearch.control import Control, UsageConfig

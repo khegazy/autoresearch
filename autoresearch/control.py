@@ -1013,6 +1013,10 @@ class Control:
             agent is None
         ):  # first, so that a crash in the middle still leaves the lab paused, and before the records are read: an agent whose start began earlier is then in them, or ends itself (:meth:`stop_if_paused`)
             with self._lock:
+                if (
+                    cause != "command" and read_pause(self.state) is not None
+                ):  # the lab's own pause (usage, stall): the check of its caller was made before the usage files were read, and the owner's ``pause`` or ``stop`` that came meanwhile stands
+                    return f"the lab is paused already; {reason} changed nothing"
                 if reason != "usage":
                     end_probe(
                         self.sessions
