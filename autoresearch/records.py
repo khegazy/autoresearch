@@ -1206,7 +1206,9 @@ def cited_by(notebook: Path) -> dict[str, list[tuple[str, str]]]:
     """
     out: dict[str, list[tuple[str, str]]] = {}
     for who, rid, ids in [(a.student, a.id, a.builds_on) for a in list_records(notebook, Approach)] + [(i.author, i.id, i.links) for i in list_records(notebook, Intent)]:  # fmt: skip
-        for cited in ids:
+        for cited in dict.fromkeys(
+            ids
+        ):  # a record that names an id twice cites it once
             out.setdefault(cited, []).append((who, rid))
     return out
 

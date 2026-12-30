@@ -30,6 +30,7 @@ from autoresearch.records import (
     Intent,
     Response,
     append_decision,
+    cited_by,
     write_record,
 )
 from autoresearch.sealed import Entry, Sealed, write_sealed
@@ -327,6 +328,13 @@ def test_the_g5_list_leaves_out_ordinary_findings_and_says_what_it_cannot_count(
     assert "- F-0002 from student1-g1 (retracted): 0 of 1 students asked answered (round 2, opened again by a retraction" in text  # fmt: skip
     assert "- F-0003 from student1-g1 (tentative): sealed file unreadable;" in text and "- F-0004 from student1-g1 (tentative): no sealed file;" in text  # fmt: skip
     assert "- F-0005 from lab_manager (tentative): 0 of 1 students asked answered; not read for the lab's own finding." in text  # fmt: skip
+    # Second review: a record that names a note twice cites it once, and a damaged record costs this row only, not the report.
+    write_record(lab.notebook, IdeaNote(id="N-0001", originator="student1-g1", idea="i", belongs_to="P-001", created_at=at))  # fmt: skip
+    write_record(lab.notebook, Intent(id="IN-0001", originator="student2-g1", author="student2-g1", problem="P-001", text="t", method_family="m", component_changed="c", data_used="none", links=["N-0001", "N-0001"], created_at=at))  # fmt: skip
+    assert cited_by(lab.notebook)["N-0001"] == [("student2-g1", "IN-0001")]
+    (lab.notebook / "board" / "intents" / "IN-0009.md").write_text("no frontmatter\n")
+    text = graduation_report(lab.notebook, state, None, "test-lab").read_text()
+    assert "idea notes not counted" in text and "the facts of this row are not shown" in text and "## " in text  # fmt: skip
 
 
 def test_a_report_that_would_name_a_hidden_id_is_not_written(tmp_path, monkeypatch):
