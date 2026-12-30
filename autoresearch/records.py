@@ -2204,7 +2204,7 @@ def read_pause(state: Path) -> PauseRecord | None:
     Raises
     ------
     ValueError
-        If the file exists but is not a valid record.
+        If the file exists but is not a valid record, or cannot be read at all (any other ``OSError``): the callers hold one rule for both.
     """
     try:
         return PauseRecord.model_validate_json(
@@ -2212,3 +2212,5 @@ def read_pause(state: Path) -> PauseRecord | None:
         )
     except FileNotFoundError:
         return None
+    except OSError as error:
+        raise ValueError(f"{state / 'pause.json'} cannot be read: {error}") from error

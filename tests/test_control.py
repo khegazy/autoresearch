@@ -877,6 +877,40 @@ def test_a_pause_file_that_cannot_be_read_holds_every_start_with_one_report_and_
     assert not two.control.held_by_pause(S1) and not two.control._pause_unreadable
 
 
+@pytest.mark.parametrize("how", ["not a record", "an error of the file system"])
+def test_an_agent_whose_session_died_is_not_started_again_while_the_pause_file_cannot_be_read(lab, two, caplog, how):  # fmt: skip
+    """Fourth review, high: the watchdog took "could not end it" for "not paused" and revived the agent; and the rules that read the record failed at every pass."""
+    two.sessions.end(S1)  # its session died; the record still says running
+    assert states(two)[S1][0] == "running" and not two.sessions.is_running(S1)
+    if how == "not a record":
+        (two.sessions.state / "pause.json").write_text("{")
+    else:  # any OSError but "no such file" reads as unreadable too (here: it is a folder)
+        (two.sessions.state / "pause.json").mkdir()
+    two.control.watchdog_cycle()
+    assert not two.sessions.is_running(S1) and not two.events("agent.died")
+    assert two.sessions.is_running(POSTDOC)  # an agent that runs keeps running
+    caplog.clear()
+    two.control.cycle()
+    two.control.cycle()
+    assert "failed" not in caplog.text and "Traceback" not in caplog.text, caplog.text
+    assert len(two.events("lab.io_stalled")) == 1 and not two.sessions.is_running(S1)
+
+
+def test_an_agent_that_runs_is_still_watched_while_the_pause_file_cannot_be_read(lab, two, monkeypatch, caplog):  # fmt: skip
+    """Fifth review, medium: the watchdog skips only the restart, not the report of refused calls; low: the cycle's own check of the record is guarded."""
+    monkeypatch.setattr(two.sessions, "refusals", lambda agent, session, now: [(now - 1, "submit_trial")] if agent == POSTDOC else [])  # fmt: skip
+    (two.sessions.state / "pause.json").write_text("{")
+    two.control.watchdog_cycle()
+    assert two.sessions.is_running(POSTDOC) and len(two.events("agent.tool_refused")) == 1  # fmt: skip
+    assert "usage and stall rules are off" in two.events("lab.io_stalled")[0]["summary"]
+    two.control._pause_unreadable = (
+        False  # the owner is to be told again, and the journal refuses the write
+    )
+    monkeypatch.setattr(control_module, "emit", lambda *a, **k: (_ for _ in ()).throw(OSError("journal")))  # fmt: skip
+    two.control.cycle()  # does not raise
+    assert "reading the pause record failed" in caplog.text
+
+
 def test_the_cold_start_starts_the_agent_the_owner_resumed_during_a_pause(lab, two):
     """Third review, medium a: ``start_in_order`` and ``Control.held_by_pause`` share one rule (``records.pause_holds``), so the resumed agent is not left for the watchdog to revive as a death."""
     two.control.pause()

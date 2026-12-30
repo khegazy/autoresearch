@@ -1718,7 +1718,7 @@ class Sessions:
         if records is not None:
             try:
                 read_pause(self.state)
-            except ValueError as error:  # one report, not one failure per agent: nothing starts; ``Control`` raises ``lab.pause_unreadable`` once
+            except ValueError as error:  # one report, not one failure per agent: nothing starts; ``Control.held_by_pause`` raises ``lab.io_stalled`` (source ``pause``) once
                 logger.error(
                     "state/pause.json cannot be read (%s); no agent is started (the owner's lab-wide `resume` removes the file)",
                     error,
