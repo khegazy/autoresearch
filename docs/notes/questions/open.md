@@ -101,3 +101,59 @@ never collide.
 - **Recommendation:** (a), after graduation, with the under-count bounded by a test against the real scheduler.
 - **Lead's ruling while unanswered (29 Dec):** (c). It over-counts for a time and never under-counts.
 - **Your answer:**
+
+## Q-GRAD-1. Who fixes "the error that counts as having found the improvement", and who judges check G2?
+
+- **Asked by:** the lead, at the start of graduation, 30 Dec 2026 (D-272).
+- **Why it is asked.** The plan says the stand-in professor writes four thresholds into the private repository before the
+  graduation run. Three existed. The fourth, the error that counts as having found the known improvement, was written nowhere.
+  It rests on the hidden measurement of the known improvement, which neither the stand-in (Q-TEST-1) nor the lead may see, and no
+  code decides G2: the graduation report counts acceptances and says "owner to judge".
+- **Options.**
+  - (a) An independent agent, not the lead, fixes the threshold from the private measurements before the runs start, by a rule it
+    writes down; after each run a second independent agent compares the run's accepted candidate with it and reports only "yes" or
+    "no" and the budget used. This is how the hidden cases were chosen (D-161).
+  - (b) You set the number yourself and judge each run from the hidden page of your console.
+  - (c) The stand-in sets it. It would then hold a hidden number while it types into the postdoc.
+- **Recommendation:** (a); you can read the file and overrule it before the first run ends.
+- **Lead's ruling while unanswered (30 Dec):** (a). The file is `graduation/thresholds.yaml` in the test lab's private repository,
+  committed on 30 Dec at about 01:25 UTC, before any graduation run existed. The agent found no earlier bound for the known improvement
+  and chose its own rule; it says it is unsure because the measured spread rests on three seeds.
+- **Your answer:**
+
+## Q-GRAD-2. Your 50 node-hour ceiling for the test is nearly used: may the graduation runs go beyond it?
+
+- **Asked by:** the lead, 30 Dec 2026 (D-272). **This one holds up the second and third graduation runs.**
+- **Why it is asked.** You set the test's total at 50 GPU node-hours (Q-PLAN-5, 14 Dec: "The test total gpu node hours is
+  50"). The test lab's runs have been charged about 40.9 node-hours (the sum of Slurm's accounting over all its runs, read on
+  30 Dec at 02:20 UTC). The boundary test of check G3 needs about 2.2 more. That leaves about 6 node-hours for three
+  discovery runs, each of which is a new lab instance with its own budget gate and, by the criterion, a pool of 10 node-hours.
+- **Options.**
+  - (a) Raise the ceiling for graduation. The upper bound is 12 node-hours a run (the pool and the lab's own checks), 36 for
+    three runs, so a total of about 80. The likely use is far lower: the old lab's first problem reached its first accepted
+    candidate with about 1.3 node-hours of student trials.
+  - (b) Keep 50. The first run gets what is left, about 6 node-hours; the second and third cannot run, and check G2 ("at
+    least 2 of 3 runs") cannot be decided.
+  - (c) Keep 50 and give each run about 2 node-hours. This changes the criterion's budget.
+- **Recommendation:** (a).
+- **Lead's ruling while unanswered (30 Dec):** (b) until you answer. The first run starts with what is left as its project
+  budget, so nothing is charged beyond 50; the second and third wait for your answer.
+- **Your answer:**
+
+## Q-GRAD-3. Is a new lab instance with two students, no scripted student and no GitHub the right "fresh start"?
+
+- **Asked by:** the lead, 30 Dec 2026 (D-272).
+- **Why it is asked.** Check G2 asks for three independent runs "from a fresh start". The test lab's notebook holds 21 problems,
+  its postdoc has a kept session and its own memory notes, and the stand-in has read all of it, so a new problem in that lab is
+  not independent of the earlier ones.
+- **Options.**
+  - (a) A new instance for each run: an empty notebook, library and state, new agents, and a project repository that holds only
+    the baseline. The private settings, the hidden case set and the thresholds are the same in all three. Two students; the
+    scripted student of the acceptance runs is left out, because one of its planted items is close to the known answer; no GitHub
+    pull requests, so the three runs need no three base branches.
+  - (b) As (a), with pull requests on GitHub against one base branch per run.
+  - (c) A new problem in the existing lab (not independent).
+- **Recommendation:** (a).
+- **Lead's ruling while unanswered (30 Dec):** (a). The runs go one after another. A run ends when its G2 outcome is settled or its
+  budget or its seven days end; the professor's day (G6) is held in the first run after its outcome is settled.
+- **Your answer:**

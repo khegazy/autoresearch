@@ -13,7 +13,7 @@ updated 2026-12-30.
 
 ## Pull requests
 
-#1 to #155 are merged (#47 went in through #48), the last on 30 Dec 2026. Since 23 Dec 2026 the lead agent merges pull requests
+#1 to #156 are merged (#47 went in through #48), the last on 30 Dec 2026. Since 23 Dec 2026 the lead agent merges pull requests
 itself, with a merge commit, once each has had its adversarial review, its high-severity security
 findings are fixed and CI passes; it tells you after each merge. You may still review or merge any
 open pull request yourself. No pull request waits for you now.
@@ -54,6 +54,7 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
   `<pa>/private/owner_review/Q-TEST-1_review.md`. Q-TEST-1 (the test lab's hidden cases, D-161) is closed once you have read them;
   nothing else waits on it.
 
-- **Answer the open questions** in `docs/notes/questions/open.md` that need you. On 30 Dec 2026 none blocks work: Q-PG-1 to Q-PG-6 each carry a decision the lead
-  made, which you may change. The build
+- **Answer the open questions** in `docs/notes/questions/open.md` that need you. On 30 Dec 2026 one holds up work: **Q-GRAD-2**, whether the graduation runs may go
+  beyond your 50 node-hour ceiling for the test (about 41 are used; the second and third runs wait for your answer).
+  Q-GRAD-1, Q-GRAD-3 and Q-PG-1 to Q-PG-6 each carry a decision the lead made, which you may change. The build
   decides the others and records each answer in `answered.md`.

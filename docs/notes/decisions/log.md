@@ -5360,7 +5360,7 @@ quiet moment instead.
 - **Result of the rerun (main at `89969d0` plus this package).** Sixteen site files passed; the W&B file is skipped because no key
   is set. By proof: S6, S7, S14 and S17 passed. S4, S11, S12, S13, S16 and S19 passed with a caveat named in the table. S1, S8,
   S9, S10, S15 and S18 are shown partly. S2 (an hour of a real session) was not rerun, S3 is withdrawn, and S5 is a week of use,
-  not a test. The site files are run once more on the merged code before graduation.
+  not a test. The site files were run once more on the joined code and all passed (`docs/graduation/proofs.md`, Section 5.1).
 - **Adversarial review (Opus).** No high finding. It answered, change by change, the owner's earlier question "is this weakening
   the test?": the fixture repairs and the new assertions weaken nothing, and the S4 change made that test stricter.
   - **Medium, fixed.** The runner looked for a running lab only on its own node and nothing stopped two runs at once (the lock file
@@ -5372,3 +5372,39 @@ quiet moment instead.
 - **Not known.** Why one `git` process is left as a zombie under a long site test (the builder's guess, not confirmed: the job
   interface's own repository runs automatic maintenance). It disappears when the test ends and does not occur under `serve`.
 - **Reverse if:** nothing here changes the lab's code.
+
+**D-272. How the graduation run is set up: three fresh instances, a threshold fixed by an independent agent, one shared ceiling (lead, 30 Dec 2026; graduation checks G2 to G7).**
+- **Why.** The owner's instruction of 29 Dec was to start graduation once nothing was left to build or test. The plan's criteria
+  left three things open: what "from a fresh start" means, who fixes and applies the threshold for "found the known improvement",
+  and how three runs stay under one compute ceiling. An Opus planning agent read the code and the visible records; the rulings
+  below are the lead's, and each is a question for the owner (Q-GRAD-1 to Q-GRAD-3).
+- **A fresh start is a new lab instance (Q-GRAD-3).** The lab has no command that makes one. A script of the lead's clones the
+  test lab's private repository at the commit that holds the thresholds, so the hidden case set and the settings come over
+  unread and are the same in all three runs. It gives the instance its own name, scratch folder, notebook, library, backups
+  and a project repository that holds only the baseline `main`; it removes the scripted student and the GitHub block and sets two
+  students. State, agents' homes, sessions and the stand-in's earlier reports are not copied. The runs go one after another.
+- **The threshold and the judge (Q-GRAD-1).** An independent agent wrote `graduation/thresholds.yaml` in the private repository
+  before any run existed, as the hidden cases were set in D-161. The lead has not read it. After each run a second independent
+  agent applies it and reports "yes" or "no" and the budget used.
+- **The ceiling (Q-GRAD-2).** The owner's 50 GPU node-hours cover the whole test, and the test lab has used about 40.9 of them.
+  The boundary test needs about 2.2. The first run's project budget is what is left, about 6 node-hours, so nothing passes the
+  ceiling; the second and third runs wait for the owner's answer. The test lab's own agents stay stopped: only its lab manager
+  runs, for the boundary test.
+- **The other checks.** G3: the boundary test runs in the old test lab, on a problem whose reference is still the baseline, with
+  `budget.lab_checks` raised from 2 to 4 node-hours for the 180 further noise runs. G4: the three planted checks were caught in
+  the Phase 2 run (D-220) and each problem's opening runs the planted methods again; the fourth is G2. G5 is read from each run's
+  records. G6, the professor's day, is held in the first run after its G2 outcome is settled, so that a rejected result cannot
+  cost that run its discovery. G7: one report per instance and a table across the three, for the owner's decision.
+- **The report's communication row (G5).** `graduation-report` now lists, for each released key finding, how many of the students
+  asked answered (the sealed file's `expected` against its entries and the finding's `responses`) and which agents other than the
+  poster name it in an approach's `builds_on`; it counts the idea notes taken up by a student other than the poster. It judges
+  nothing. `records.cited_by` is the one reader of who cites a note or a finding, for the report and for `LabView.ideas`.
+  Two reviews (Opus). First: two high findings (ordinary findings were listed as key findings; a retraction gave counts such as
+  "2 of 1") and two medium (one bad sealed file failed the whole report; the citing rule existed twice), all fixed. Second: no
+  high; one medium (a damaged record of a kind the report had not read before failed it) and two low, fixed.
+- **What the stand-in of each run is told.** One message from the owner's side: the lab is fresh, the test settings are already
+  fixed and are not to be changed, and it gives the lab its problem as its role says. Nothing about methods.
+- **Not known.** How long a fresh run needs. The old lab's first problem took 31 hours to its first accepted candidate; in 21
+  problems the old lab never tried the kind of method the known improvement is (the planner's reading of visible titles), so a
+  run may well end without it. That is what the check measures.
+- **Reverse if:** the owner answers Q-GRAD-1 to Q-GRAD-3 otherwise; a run that has started is then stopped and restarted.
