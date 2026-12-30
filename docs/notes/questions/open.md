@@ -138,6 +138,14 @@ never collide.
 - **Recommendation:** (a).
 - **Lead's ruling while unanswered (30 Dec):** (b) until you answer. The first run starts with what is left as its project
   budget, so nothing is charged beyond 50; the second and third wait for your answer.
+- **Update, 30 Dec 12:10 UTC (D-274).** You asked why graduation would pass 50 and how the hours were used. The old test lab
+  used 43.1 node-hours on 21 problems before and beside graduation (students' trials 22.0, full evaluations of candidates 13.1,
+  noise runs 3.8, the boundary test 2.2, reruns and planted checks 1.9); the first graduation run has used 4.7. One training
+  run holds one GPU for about 2.5 minutes. A further option came out of that:
+  - (d) Cap every graduation run at 6 node-hours: about 61 in total. This is now my recommendation instead of (a).
+  - (e) First build and measure GPU sharing for the test problem (several trials on one GPU), then run the second and third
+    runs at a fraction of the cost. It delays graduation and makes those runs differ from the first.
+  The first run is paused since 12:05 UTC at 4.7 of its 6 node-hours, because of Q-GRAD-6.
 - **Your answer:**
 
 ## Q-GRAD-3. Is a new lab instance with two students, no scripted student and no GitHub the right "fresh start"?
@@ -194,4 +202,19 @@ never collide.
   rate with less chance error.
 - **Lead's ruling while unanswered (30 Dec):** (a). Both readings are in D-273; the graduation report's G3 row gives the number of
   comparisons and says "owner to judge", and it cannot show the first reading, because the summary file was written again.
+- **Your answer:**
+
+## Q-GRAD-6. Do the build's own site tests count under your 50 node-hour ceiling?
+
+- **Asked by:** the lead, 30 Dec 2026 (D-274). **This one holds the first graduation run, which is paused.**
+- **Why it is asked.** Your answer of 14 Dec was "The test total gpu node hours is 50", to a question about "the test's total",
+  which fixed the test lab's budgets and the graduation run's length. I counted the test lab and the graduation instances under
+  it: 47.8 node-hours on 30 Dec at 12:10 UTC. The build's site tests (the machinery proofs, which run as a separate instance)
+  used another 2.7 node-hours on the same allocation, which I had not counted. With them the total is 50.5.
+- **Options.**
+  - (a) They do not count: the ceiling is for the test lab and graduation. The first run may use the 1.3 node-hours left of its 6.
+  - (b) They count: the ceiling is reached, and the first run stays stopped unless you raise the ceiling (Q-GRAD-2).
+- **Recommendation:** (a), by the wording of the question you answered; but it is your allocation.
+- **Lead's ruling while unanswered (30 Dec):** (b) in effect: the first run's agents are stopped and nothing more is charged
+  until you answer. The run keeps its state and resumes where it was.
 - **Your answer:**
