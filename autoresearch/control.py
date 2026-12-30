@@ -859,7 +859,7 @@ class Control:
 
         A ``state/pause.json`` that cannot be read holds every start, and the owner is told once, not once for each agent and cycle: ``lab.io_stalled`` (source
         ``pause``) names the file and the cure (the lab-wide ``resume`` removes it), and is raised again only after a read has worked. Agents that run keep
-        running (:meth:`stop_if_paused` cannot tell how to end them) but one whose session died is not started again (:meth:`watchdog_cycle`), the rules
+        running (:meth:`stop_if_paused` cannot tell how to end them) and are still watched (refused calls, no progress), but one whose session died is not started again (:meth:`watchdog_cycle`), the rules
         that read the record (usage, the checkers' start, the replacement at an approach end, the idle report) wait (:meth:`cycle`), and the cold start
         (:meth:`Sessions.start_in_order`) logs one line and starts nothing. The usage rule therefore pauses nobody until the owner's ``resume`` or ``stop``.
         """
@@ -868,7 +868,7 @@ class Control:
         except ValueError as error:
             if not self._pause_unreadable:
                 self._pause_unreadable = True
-                emit(self.events, "lab.io_stalled", "pause", f"state/pause.json cannot be read, so no agent starts until you run `resume`, which removes it: {error}", data={"source": "pause"})  # fmt: skip
+                emit(self.events, "lab.io_stalled", "pause", f"state/pause.json cannot be read: no agent starts, and the usage and stall rules are off, until you run `resume` (it removes the file): {error}", data={"source": "pause"})  # fmt: skip
             return True
         self._pause_unreadable = False
         return held
@@ -2020,14 +2020,15 @@ class Control:
         for agent, record in records.items():
             if record.state != "running":
                 continue
-            try:  # a lab-wide pause or stop that this agent runs through (a cold start that began before it, a crash in the middle of it) ends it here, not restarts it; one it could not end (an unreadable pause.json) is not restarted either
-                if self.stop_if_paused(agent) or self.held_by_pause(agent):
+            try:  # a lab-wide pause or stop that this agent runs through (a cold start that began before it, a crash in the middle of it) ends it here, not restarts it; one it could not end (an unreadable pause.json) is not restarted either, but is still watched below
+                if self.stop_if_paused(agent):
                     continue
+                held = self.held_by_pause(agent)
             except Exception:
                 logger.exception("%s: ending it for the lab-wide pause failed", agent)
                 continue
             try:
-                text = self.sessions.revive(agent)
+                text = None if held else self.sessions.revive(agent)
             except AdmissionDelayed:
                 logger.warning("%s is dead and waits for memory", agent)
                 continue
