@@ -487,7 +487,7 @@ def test_no_review_prompt_shows_a_sealed_answer_and_each_answer_is_told_once_whe
 
 
 def test_a_crash_after_the_unsealing_loses_no_answer_prompt_and_a_repeat_sends_none_twice(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     lab = lab3(tmp_path, clock=Clock())
     lab.sessions.load = lambda: ({a: None for a in ("postdoc", "student1-g1", "student2-g1", "student3-g1")}, {})  # fmt: skip
@@ -505,8 +505,8 @@ def test_a_crash_after_the_unsealing_loses_no_answer_prompt_and_a_repeat_sends_n
         return real(self, *args)
 
     monkeypatch.setattr(ft.FlowTools, "review_answers", dies)
-    with pytest.raises(RuntimeError):
-        lab.flow.step()  # unsealed and told, then died before the prompts
+    lab.flow.step()  # unsealed and told, then failed before the prompts; the pass logs one finding's failure and goes on (D-270)
+    assert hit and "settling its responses failed" in caplog.text
     for _ in range(2):
         lab.flow.step()
     assert (

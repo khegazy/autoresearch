@@ -198,9 +198,10 @@ def test_a_pane_started_after_its_worker_has_ended_is_killed_with_all_its_proces
                 os.kill(pid, signal.SIGKILL)
 
 
-def test_only_a_program_named_squashfuse_ll_is_spared_not_one_with_that_word_as_an_argument():
-    from conftest import INFRASTRUCTURE  # the leak check's own pattern
+def test_only_a_program_named_squashfuse_ll_is_spared_not_one_with_that_word_as_an_argument(request):  # fmt: skip
+    # The leak check's own pattern, from this folder's conftest.py as pytest loaded it: ``import conftest`` gives whichever conftest.py was loaded last.
+    (conftest,) = [p for p in request.config.pluginmanager.get_plugins() if getattr(p, "__file__", None) and os.path.samefile(p.__file__, os.path.join(os.path.dirname(__file__), "conftest.py"))]  # fmt: skip
 
-    assert INFRASTRUCTURE.search("squashfuse_ll -o ro /a /b") and INFRASTRUCTURE.search("/usr/bin/squashfuse_ll /a /b")  # fmt: skip
+    assert conftest.INFRASTRUCTURE.search("squashfuse_ll -o ro /a /b") and conftest.INFRASTRUCTURE.search("/usr/bin/squashfuse_ll /a /b")  # fmt: skip
     for leak in ("sleep 600 /tmp/x/squashfuse_ll z", "python -m autoresearch.lab_manager serve /x/squashfuse_ll y", "squashfuse_ll2 /a"):  # fmt: skip
-        assert not INFRASTRUCTURE.search(leak), leak
+        assert not conftest.INFRASTRUCTURE.search(leak), leak

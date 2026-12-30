@@ -5332,6 +5332,11 @@ quiet moment instead.
   - It found the rest sound: with a readable file, an agent resumed by name and an agent paused alone are still restarted and
     watched; no caller deletes or overwrites a file that is only unreadable; a lab-wide `resume` whose removal of the file fails
     tells the owner and can be retried.
+- **Sixth adversarial review (Opus), of the fifth review's fix.** No high or medium finding. **Low, not done:** if the journal
+  cannot be written at the moment the pause record becomes unreadable, the owner's message is lost and not sent again until a
+  read has worked; and a session that dies while the record is unreadable is reported only after `resume`, when the watchdog
+  starts the agent again. Both need two failures of the file system at once, and each further change to this code has so far been
+  the place of the next finding.
 - **Known limit.** At a cold start an agent can run for at most one watchdog cycle after a stop that arrived in the same second.
 - **Reverse if:** nothing here changes a rule of the owner's; item 9's hourly count can go back to a raw count in one line.
 
