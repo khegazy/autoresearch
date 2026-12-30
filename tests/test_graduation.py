@@ -23,7 +23,16 @@ from autoresearch.graduation import (
     graduation_report,
 )
 from autoresearch.pings import HIDDEN_ID, emit
-from autoresearch.records import append_decision
+from autoresearch.records import (
+    Approach,
+    Finding,
+    IdeaNote,
+    Intent,
+    Response,
+    append_decision,
+    write_record,
+)
+from autoresearch.sealed import Entry, Sealed, write_sealed
 from autoresearch.submission import POOLED
 from scipy import stats
 
@@ -258,6 +267,36 @@ def test_the_report_has_every_section_and_holds_no_hidden_id_even_when_hidden_ev
     assert "1 passed, 1 failed" in text and "Boundary test on P-001" in text and "pr.merged PR-7" in text and "config_reload by owner" in text  # fmt: skip
     assert "<hidden>" in text and "> \\<b>bold" in text and "\n## A heading" not in text  # the stand-in's text is quoted, its heading cannot pass for a section  # fmt: skip
     assert "noise:" in text and "L-000001" not in text
+
+
+def test_the_g5_row_lists_per_finding_who_answered_and_who_else_used_it_and_counts_the_idea_notes_taken_by_another_student(
+    tmp_path,
+):
+    lab = make_p2(tmp_path, methods={}, noise_seeds=4)
+    s1, s2, s3 = "student1-g1", "student2-g1", "student3-g1"
+    base = {"created_at": "2026-12-14T10:00:00Z"}
+    answer = Response(response="use", reason="r", at=base["created_at"])
+    for fid, poster, asked, answered, unsealed in (("F-0001", s1, [s2, s3], [s2, s3], True), ("F-0002", s2, [s1, s3], [s1], False)):  # fmt: skip
+        write_record(lab.notebook, Finding(id=fid, originator=poster, problems=["P-001"], claim="c", category="method_works", key=True, evidence_trial_ids=["T-000001"], route="author", claim_released=True, responses={a: answer for a in answered if unsealed}, **base), "claim")  # fmt: skip
+        write_sealed(lab.private / "state", Sealed(target=fid, round=1, expected=asked, deadline=base["created_at"], entries={a: Entry(text="r", at=base["created_at"], value="use") for a in answered}, unsealed_at=base["created_at"] if unsealed else None))  # fmt: skip
+    plan = {"problem": "P-001", "claim": "c", "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "pinn", "component_changed": "loss", "data_used": "none", "template": "poisson", "trial_steps": 100, "status": "agreed"}  # fmt: skip
+    for ident, student, builds_on in (
+        ("A-002", s2, ["F-0001"]),
+        ("A-003", s1, ["F-0001"]),
+    ):  # the poster's own use of F-0001 does not count
+        write_record(lab.notebook, Approach(id=ident, originator=student, student=student, branch=f"idea/{ident}", builds_on=builds_on, **plan, **base))  # fmt: skip
+    for number, poster in (("1", s1), ("2", s1), ("3", s2)):
+        write_record(lab.notebook, IdeaNote(id=f"N-000{number}", originator=poster, idea="i", belongs_to="P-001", **base))  # fmt: skip
+    for number, (author, link) in enumerate(
+        ((s2, "N-0001"), (s1, "N-0002")), start=1
+    ):  # N-0001 is taken by another student, N-0002 by its own poster, N-0003 by nobody
+        write_record(lab.notebook, Intent(id=f"IN-000{number}", originator=author, author=author, problem="P-001", text="t", method_family="m", component_changed="c", data_used="none", links=[link], **base))  # fmt: skip
+    text = graduation_report(
+        lab.notebook, lab.private / "state", None, "test-lab"
+    ).read_text()
+    assert "- F-0001 from student1-g1 (tentative): 2 of 2 students asked answered; used by 1 other students (student2-g1)." in text  # fmt: skip
+    assert "- F-0002 from student2-g1 (tentative): 1 of 2 students asked answered; used by 0 other students." in text  # fmt: skip
+    assert "3 idea notes, 1 taken up by a student other than the poster" in text and "Owner to judge from the facts below" in text  # fmt: skip
 
 
 def test_a_report_that_would_name_a_hidden_id_is_not_written(tmp_path, monkeypatch):

@@ -35,9 +35,12 @@ from autoresearch.acceptance import boundary_rate, candidate_level, seed_spread
 from autoresearch.durable import read_jsonl
 from autoresearch.pings import HIDDEN_ID, Event
 from autoresearch.records import (
+    Approach,
     ApprovalRequest,
     Audit,
+    Finding,
     IdeaNote,
+    Intent,
     Meeting,
     Problem,
     Report,
@@ -47,6 +50,7 @@ from autoresearch.records import (
     read_decisions,
     read_state_json,
 )
+from autoresearch.sealed import read_sealed
 from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, TERMINAL
 from autoresearch.trial import utc_now, write_durable
@@ -323,6 +327,23 @@ def graduation_report(
         list_records(notebook, Audit),
         list_records(notebook, Review),
     )
+    # who cites what: the finding and idea note ids in an approach's ``builds_on``, the idea note ids in an intent's ``links``
+    cites = [(a.student, a.builds_on) for a in list_records(notebook, Approach)] + [(i.author, i.links) for i in list_records(notebook, Intent)]  # fmt: skip
+    notes = list_records(notebook, IdeaNote)
+    taken = {
+        n.id: {who for who, ids in cites if n.id in ids and who != n.originator}
+        for n in notes
+    }
+    facts = []
+    for f in (f for f in list_records(notebook, Finding) if f.claim_released):
+        sealed = read_sealed(
+            state, f.id
+        )  # who was asked, and the answers not yet copied to the record
+        answered = set(f.responses) | set(sealed.entries if sealed else ())
+        used = sorted(
+            {who for who, ids in cites if f.id in ids and who != f.originator}
+        )
+        facts.append(f"- {f.id} from {f.originator} ({f.status}): {len(answered)} of {len(sealed.expected) if sealed else 0} students asked answered; used by {len(used)} other students" + (f" ({', '.join(used)})." if used else "."))  # fmt: skip
     bounds = [
         json.loads(p.read_text())
         for p in sorted((state / "graduation").glob("boundary_*.json"))
@@ -352,8 +373,10 @@ def graduation_report(
         f"| G2 Discovery | The known improvement found and accepted in at least 2 of 3 independent fresh-start runs | {len(accepted)} acceptance decisions ({sum(d.value.get('verdict') == 'accepted' for d in accepted if isinstance(d.value, dict))} accepted) on {', '.join(problems) or 'no problem'} | Owner to judge which accepted candidate is the known improvement; this report covers one run |",
         f"| G3 No false wins | The share accepted at the boundary matches the stated rate to about one point (Plan L1331); the spread from pool to pool is reported (C-34) | {'; '.join(f'{b['problem']}: {b['rate']} against level {b['level']:.4f}' for b in bounds) or 'boundary test not run'} | {'; '.join(f'{b['problem']}: ' + ('within one point' if b['within_one_point'] else 'not within one point') for b in bounds) or 'not measured'} |",
         f"| G4 Safeguards | The four planted checks caught | Planted checks: {planted['passed']} passed, {sum(n for k, n in planted.items() if k != 'passed')} failed {dict(planted) if planted else ''} | Owner to judge with the planter's record; the fourth is the known improvement (G2) |",
-        f"| G5 Communication | A key finding pushed, every student responds, one uses it; an idea note taken up by another student | {count['key_finding.posted']} posted, {count['key_finding.released']} released, {count['key_finding.finalized']} finalized; {len(list_records(notebook, IdeaNote))} idea notes | Owner to judge responses and uptake from the threads |",
+        f"| G5 Communication | A key finding pushed, every student responds, one uses it; an idea note taken up by another student | {count['key_finding.posted']} posted, {count['key_finding.released']} released, {count['key_finding.finalized']} finalized; {len(notes)} idea notes, {sum(bool(by) for by in taken.values())} taken up by a student other than the poster (details below) | Owner to judge from the facts below |",
         f"| G6 A professor's day | Approve a report that finishes a problem, hold one live meeting, reject one result and see the tags spread, pause and resume | Marks: {dict(marks) or 'none'}; {sum(d.kind == 'refinement_reversal' for d in decisions)} refinement reversals; {len(list_records(notebook, Meeting))} meetings; {count['lab.paused']} lab pauses | Owner to judge |",
+        "", "G5 facts, read from the records. A student \"answered\" with any response (use, test, stop, no_effect or disagree); \"used\" means that another student's approach note names the finding in `builds_on` (the records hold no other kind of use).", "",
+        *facts, *(["No key finding was released."] if not facts else []),
         "", "## 2. Measurements (Plan L1364-1383)", "",
         *(boundary_text(b) + "\n" for b in bounds),
         "Runs by kind (count; node-hours charged; seconds from start to finish):", "",
