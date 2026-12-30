@@ -54,6 +54,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from autoresearch.agent import (
     AGENT_HOME,
     FIRST_PROMPT,
+    HANDOFF_PROMPT,
     HOOK_SECONDS,
     LAB_NAME,
     READ_DIRS,
@@ -1062,8 +1063,8 @@ class Sessions:
         Parameters
         ----------
         prompt : str or None
-            The first message (``claude``'s positional argument, G24); ``None``: the default of
-            :func:`autoresearch.agent.agent_run_command`.
+            The first message (``claude``'s positional argument, G24); ``None``: the pointer to the handoff note of the student's predecessor if this is
+            its first start and the predecessor wrote one (``state/agents/<predecessor>/handoff``), else the default of :func:`autoresearch.agent.agent_run_command`.
         restart_reason : str or None
             Given by :meth:`nudge` for a restart of a session that ended its turn (a record that says
             ``running`` is otherwise a crash of the lab manager: ``lab_restart``, mid-turn).
@@ -1087,6 +1088,10 @@ class Sessions:
             record = self.read_record(agent_id)
             if not keep_record and "running" not in TRANSITIONS[record.state]:
                 raise ValueError(f"{agent_id} is {record.state} and cannot start")
+            if (
+                prompt is None and record.stop_reason == "created"
+            ):  # a successor never started, whoever starts it (``replace``, the queue, the cold start): its predecessor's handoff note, if one wrote it (``FlowTools.write_handoff``)
+                prompt = next((HANDOFF_PROMPT.format(notebook=NOTEBOOK_MOUNT, note=m.read_text()) for m in (self.state / "agents").glob("*/handoff") if self.successor(m.parent.name) == agent_id), None)  # fmt: skip
             free = free_memory_gib()
             if free < self.config.admission_min_free_gib:
                 raise AdmissionDelayed(

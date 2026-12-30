@@ -933,6 +933,27 @@ def test_the_lab_wide_resume_and_the_queue_start_a_queued_successor_once(
     assert starts == ["cycle"] and states(two)[new][0] == "running"
 
 
+@pytest.mark.parametrize("by", ["the queue", "the lab-wide resume", "the cold start"])
+def test_a_successor_started_without_a_note_is_still_pointed_at_the_note_its_predecessor_wrote(
+    lab, two, by
+):
+    """Second review, low 4: the marker ``state/agents/<old>/handoff`` is read by ``Sessions.start``, whoever starts the successor."""
+    two.control.pause()
+    marker = two.sessions.state / "agents" / S1 / "handoff"
+    marker.write_text("problems/P-001/handoff.md")
+    two.control.replace(S1)  # no note given; the successor waits for the resume
+    if by == "the lab-wide resume":
+        two.control.resume()
+    else:
+        (two.sessions.state / "pause.json").unlink()
+        if by == "the queue":
+            two.control.drain()
+        else:
+            two.sessions.resume_all(two.sessions.load()[0])
+    argv = lab.container("test-lab--student1-g2")["command"]
+    assert argv[-1] == "Read the handoff note /lab/notebook/problems/P-001/handoff.md, then call mcp__lab__lab_state and continue."  # fmt: skip
+
+
 def test_a_stop_whose_agent_was_started_and_ended_again_meanwhile_is_not_reported_as_failed(
     lab, two, monkeypatch
 ):
