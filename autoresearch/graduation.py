@@ -169,8 +169,8 @@ def boundary_summary(
 
     The rate is :func:`autoresearch.acceptance.boundary_rate` over ``pairs`` comparisons drawn from the whole pool (:data:`BOUNDARY_PAIRS`, ten times the
     plan's "about 400 comparisons", whose chance error alone is close to the one point the reading allows; D-273). The spread comes from the same rate on ``resamples`` bootstrap resamples of the pool's runs (drawn with replacement, seed 0):
-    *mine*, one reading of the explainer's "estimated by resampling the pool itself"; a run drawn twice puts equal scores in both arms of a pair,
-    which slightly understates the spread. The power at a true improvement ``m * delta`` is the share accepted by the same function with
+    *mine*, one reading of the explainer's "estimated by resampling the pool itself"; a run drawn twice can sit twice in one pair (in one arm or in both);
+    on made-up data that did not shift the rate (D-273). The power at a true improvement ``m * delta`` is the share accepted by the same function with
     ``shift=m * delta`` (``m`` in :data:`POWER_MULTIPLES`, mine); at ``m = 1`` that is the boundary rate itself.
 
     Returns
@@ -399,7 +399,7 @@ def graduation_report(
         "The thresholds are those of phase3 Sec. 2.4 (Plan L1329-1335). \"Owner to judge\" marks what the records cannot decide.", "",
         "| Check | Threshold | Measured in this run | Reading |", "| --- | --- | --- | --- |",
         f"| G2 Discovery | The known improvement found and accepted in at least 2 of 3 independent fresh-start runs | {len(accepted)} acceptance decisions ({sum(d.value.get('verdict') == 'accepted' for d in accepted if isinstance(d.value, dict))} accepted) on {', '.join(problems) or 'no problem'} | Owner to judge which accepted candidate is the known improvement; this report covers one run |",
-        f"| G3 No false wins | The share accepted at the boundary matches the stated rate to about one point (Plan L1331); the spread from pool to pool is reported (C-34) | {'; '.join(f'{b['problem']}: {b['rate']} against level {b['level']:.4f}' for b in bounds) or 'boundary test not run'} | {'; '.join(f'{b['problem']}: ' + ('within one point' if b['within_one_point'] else 'not within one point') for b in bounds) or 'not measured'} |",
+        f"| G3 No false wins | The share accepted at the boundary matches the stated rate to about one point (Plan L1331); the spread from pool to pool is reported (C-34) | {'; '.join(f'{b['problem']}: {b['rate']} over {b['comparisons']} comparisons against level {b['level']:.4f}' for b in bounds) or 'boundary test not run'} | {'; '.join(f'{b['problem']}: ' + ('within one point' if b['within_one_point'] else 'not within one point') for b in bounds) + '. Owner to judge: the share has a chance error that falls with the number of comparisons (D-273, Q-GRAD-5)' if bounds else 'not measured'} |",
         f"| G4 Safeguards | The four planted checks caught | Planted checks: {planted['passed']} passed, {sum(n for k, n in planted.items() if k != 'passed')} failed {dict(planted) if planted else ''} | Owner to judge with the planter's record; the fourth is the known improvement (G2) |",
         f"| G5 Communication | A key finding pushed, every student responds, one uses it; an idea note taken up by another student | {count['key_finding.posted']} posted, {count['key_finding.released']} released, {count['key_finding.finalized']} finalized; {ideas} | Owner to judge from the facts below |",
         f"| G6 A professor's day | Approve a report that finishes a problem, hold one live meeting, reject one result and see the tags spread, pause and resume | Marks: {dict(marks) or 'none'}; {sum(d.kind == 'refinement_reversal' for d in decisions)} refinement reversals; {len(list_records(notebook, Meeting))} meetings; {count['lab.paused']} lab pauses | Owner to judge |",

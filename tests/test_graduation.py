@@ -118,12 +118,15 @@ def write_pool(tmp_path, runs=40, seeds=4):
 
 
 def test_the_summary_holds_the_rate_the_spread_and_the_power_is_deterministic_and_is_written_beside_the_grid(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
     path, grid = write_pool(tmp_path)
+    calls = []
+    monkeypatch.setattr("autoresearch.graduation.boundary_rate", lambda *a, **k: calls.append(k) or boundary_rate(*a, **k))  # fmt: skip
+    assert boundary_summary(path, resamples=2, pairs=40)["comparisons"] == 40
     assert (
-        boundary_summary(path, resamples=1, pairs=40)["comparisons"] == 40
-    )  # the summary's own number of comparisons, not the rate's default
+        len(calls) == 1 + 2 + 3 and all(k["max_pairs"] == 40 for k in calls)
+    )  # the rate, each resample and each power use the summary's own number, not the rate's default
     result = boundary_summary(path, resamples=5, pairs=400)
     assert result["rate"] == boundary_rate(grid, 0.05, 0.05, 4)[0] and result[
         "level"

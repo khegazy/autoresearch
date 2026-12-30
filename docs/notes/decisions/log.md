@@ -5439,7 +5439,8 @@ quiet moment instead.
     the plan's "about 400 comparisons" cannot decide "to about one point" (Plan L1331) at this level; a rule that is exactly right
     would be read as "not within one point" about one time in four. On the same 200 runs: 4000 comparisons give 0.0280, 20000 give
     0.0271, and 200 other orders of the runs with 400 comparisons each give a mean of 0.0256 with a spread of 0.0078, of which 2 in
-    100 are at or below 0.0100. The first reading was a low draw.
+    100 are at or below 0.0100. The first reading was a low draw. The 200 orders together are 80000 comparisons, so 0.0256 is the
+    most precise of these figures (chance error 0.06 points): about half a point under the level.
   - **Checked on made-up data** (lognormal scores, no lab data): resampling the pool with replacement does not shift the rate
     (0.0297 against 0.0310 on the pools themselves, level 0.0304), so the resamples were not the faulty part.
   - **The change.** `graduation.BOUNDARY_PAIRS = 4000`: the summary's rate, its resamples and its power are each read from 4000
@@ -5447,11 +5448,19 @@ quiet moment instead.
     default of 400, which `what_if` uses on a problem's few noise runs, are unchanged. Neither the acceptance rule nor the pool
     changes: only the number of comparisons drawn from the pool.
   - **Result with it.** 0.0280 over 4000 comparisons against the level 0.0304: within one point. Pool to pool: 0.0225, 0.0269,
-    0.0308. Power at 2, 3 and 4 times delta: 0.845, 0.998, 1.000. The rule is slightly on the safe side on this problem.
-  - **The owner judges** (Q-GRAD-5): the report says "owner to judge" for G3, and both readings are given here because the number
-    of comparisons was changed after the first reading was seen.
+    0.0308. Power at 2, 3 and 4 times delta: 0.845, 0.998, 1.000. All the larger readings (0.0256 to 0.0280) are consistent
+    with the stated level to within one point; whether the rule is truly a little on the safe side cannot be told from one pool.
+  - **The owner judges** (Q-GRAD-5). The report's G3 row now gives the number of comparisons and says "owner to judge" with a
+    pointer here. The first reading is recorded only in this entry and in Q-GRAD-5: the summary file was written again with 4000
+    comparisons, so the report cannot show it. Both readings are given because the number of comparisons was changed after the
+    first one was seen.
 - **Reviews (Opus).** Of the batching change: no high finding; two medium (the design page of the sessions still listed six
   batched reasons; this entry did not exist yet) and two low (the example lab file's list of what wakes the postdoc; no
   wake test for `early_kill` beyond the test of the split). Fixed, except the last: an `early_kill` request needs a trial, whose
-  approach note already wakes the postdoc in a test, so the split's own test stays the one check.
+  approach note already wakes the postdoc in a test, so the split's own test stays the one check. Of the boundary change: no
+  high finding; the statistics were checked again on made-up data (the chance of a wrong "not within one point" from 400
+  comparisons is 0.248 by the exact binomial, and 0.0003 from 4000; the pool-to-pool part is about 0.15 points). One medium:
+  this entry and Q-GRAD-5 said the report carried both readings, which it did not; the row and the texts are corrected. Three
+  low, fixed: "on the safe side" overstated; the test pinned the number of comparisons for one of the three calls; a sentence
+  of the summary's docstring.
 - **Reverse if:** the owner answers Q-GRAD-4 or Q-GRAD-5 otherwise.

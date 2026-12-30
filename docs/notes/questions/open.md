@@ -184,7 +184,7 @@ never collide.
   first reading, from the plan's "about 400 comparisons", was 0.0100 against the stated 0.0304: fewer false wins than stated, and
   not within one point. I looked into it because the same summary's resamples disagreed with it. With 400 comparisons the share
   has a chance error of 0.85 points, so that number of comparisons cannot decide "about one point". From the same 200 baseline
-  runs, 4000 comparisons give 0.0280 and 20000 give 0.0271, both within one point. I changed the summary to 4000 comparisons
+  runs, 4000 comparisons give 0.0280, 20000 give 0.0271 and 80000 give 0.0256, all within one point. I changed the summary to 4000 comparisons
   after seeing the first reading, which is why you are asked.
 - **Options.**
   - (a) The reading from 4000 comparisons decides: G3 is met (0.0280 against 0.0304).
@@ -192,5 +192,6 @@ never collide.
   - (c) A second, independent pool of 200 baseline runs (about 2 node-hours) and both pools read with 4000 comparisons.
 - **Recommendation:** (a). The pool and the acceptance rule are unchanged; more comparisons from the same runs measure the same
   rate with less chance error.
-- **Lead's ruling while unanswered (30 Dec):** (a), with both readings in D-273 and in the graduation report's notes.
+- **Lead's ruling while unanswered (30 Dec):** (a). Both readings are in D-273; the graduation report's G3 row gives the number of
+  comparisons and says "owner to judge", and it cannot show the first reading, because the summary file was written again.
 - **Your answer:**
