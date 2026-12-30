@@ -53,7 +53,6 @@ from autoresearch.records import (
     Finding,
     IdeaCard,
     IdeaNote,
-    Intent,
     Meeting,
     Move,
     Problem,
@@ -61,6 +60,7 @@ from autoresearch.records import (
     Report,
     Request,
     approach_ended,
+    cited_by,
     current_mark,
     disowned_items,
     list_records,
@@ -715,10 +715,10 @@ class LabView:
         name it: derived, not stored (console plan 3.1; spec Sec. 3.3). ``comments`` (``comment_idea_note``) appears only
         on a note that has some.
         """
-        taken = [(a.id, a.builds_on) for a in list_records(self.sub.notebook, Approach)] + [(i.id, i.links) for i in list_records(self.sub.notebook, Intent)]  # fmt: skip
+        cites = cited_by(self.sub.notebook)
         return [
             {"note": n.id, "idea": show(n.idea, "text"), "belongs_to": n.belongs_to, "originator": n.originator, "prompted_by": n.prompted_by,
-             "taken_by": [i for i, cited in taken if n.id in cited],
+             "taken_by": [rid for _, rid in cites.get(n.id, [])],
              **({"comments": [{"by": c.by, "at": c.at, "text": show(c.text, "text"), "link": c.link} for c in n.comments]} if n.comments else {})}
             for n in list_records(self.sub.notebook, IdeaNote)
             if n.status == "open" and (problems is None or n.belongs_to in problems)

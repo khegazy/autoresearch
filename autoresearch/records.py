@@ -1198,6 +1198,21 @@ def list_records[R: Record](root: Path, cls: type[R]) -> list[R]:
     )  # type: ignore[return-value]
 
 
+def cited_by(notebook: Path) -> dict[str, list[tuple[str, str]]]:
+    """Return, for each id an approach's ``builds_on`` or an intent's ``links`` names, the ``(agent, record id)`` of every citing record.
+
+    The one place that says who cites an idea note, idea card or finding (``LabView.ideas``' ``taken_by``, the graduation report's G5 facts): approaches
+    first (``student``), then intents (``author``), each in path order. Every status counts; a caller filters by status and by agent.
+    """
+    out: dict[str, list[tuple[str, str]]] = {}
+    for who, rid, ids in [(a.student, a.id, a.builds_on) for a in list_records(notebook, Approach)] + [(i.author, i.id, i.links) for i in list_records(notebook, Intent)]:  # fmt: skip
+        for cited in dict.fromkeys(
+            ids
+        ):  # a record that names an id twice cites it once
+            out.setdefault(cited, []).append((who, rid))
+    return out
+
+
 def next_state_id(prefix: str, names: Iterable[str]) -> str:
     """Return ``<prefix>-<n>`` with ``n`` one more than the largest ``<prefix>-<digits>`` in ``names``.
 

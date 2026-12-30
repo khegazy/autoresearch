@@ -200,6 +200,36 @@ the owner has not supplied). The hour-long S2 test of `test_claude_site.py` was 
 - *The trial image was not missing.* `wp5` and `phase1` are migrated, read-only images in `<scratch>/podman/storage`,
   listed only by `podman-hpc` in the lab's cleaned environment (`docs/sites/perlmutter.qmd`, Section 2).
 
+### 5.1 The rerun on the joined code (30 December 2026)
+
+After the packages of D-264 to D-271 were joined on one branch, the runner ran every site file again, on commit `660cfb8`
+(output folder `final1`): 17 files, 115 tests passed, 0 failed, 1 skipped (the W&B file, as before);
+the hour-long S2 test was left out as before. Four of the files test code that changed after that commit (the lab
+manager's control loop, the sessions and the two real-Claude files); they ran once more on `61b25ee`, the last commit before
+the merge that changes code or tests (output folder `final2`): 24 passed, 0 failed. No file left a container or a lasting leftover process.
+
+| File | Passed on `660cfb8` | Failed | Time (s) | Again on `61b25ee` |
+| --- | --- | --- | --- | --- |
+| `test_container_wall.py` | 5 | 0 | 65 |  |
+| `test_fetch_site.py` | 2 | 0 | 11 |  |
+| `test_control_site.py` | 3 | 0 | 10 | 3 passed, 0 failed |
+| `test_agent_image.py` | 13 | 0 | 57 |  |
+| `test_sessions_site.py` | 8 | 0 | 83 | 8 passed, 0 failed |
+| `test_walls_site.py` | 19 | 0 | 119 |  |
+| `test_review_test_site.py` | 2 | 0 | 44 |  |
+| `test_scorer_site.py` | 28 | 0 | 442 |  |
+| `test_trial_site.py` | 11 | 0 | 1772 |  |
+| `tests/the_lab_api/test_slurm_site.py` | 2 | 0 | 200 |  |
+| `test_submission_site.py` | 4 | 0 | 962 |  |
+| `test_candidates_site.py` | 1 | 0 | 554 |  |
+| `test_baseline_site.py` | 3 | 0 | 652 |  |
+| `test_pulls_site.py` | 1 | 0 | 23 |  |
+| `test_wandb_site.py` | 0 | 0 | 3 |  |
+| `test_checkers_claude_site.py` | 5 | 0 | 299 | 5 passed, 0 failed |
+| `test_claude_site.py` | 8 | 0 | 183 | 8 passed, 0 failed |
+
+The rows of Section 1 are unchanged by this rerun: it shows the same tests passing on the code that graduation runs on.
+
 ## Confidence
 
 - **Confident.** The definitions of the nineteen proofs (read from the plan's table), the existence and dates of each
