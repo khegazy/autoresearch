@@ -38,7 +38,10 @@ from autoresearch.durable import JsonlLog
 from autoresearch.lab_tools import make_handler
 from autoresearch.lab_view import LabView
 from autoresearch.records import RunRecord, append_decision, write_record
-from autoresearch.sessions import LabManagerConfig, admission_order
+from autoresearch.sessions import (
+    LabManagerConfig,
+    admission_order,
+)
 
 from helpers import make_agent, make_control, wait_for
 from test_sessions2 import SCRIPTED
@@ -850,16 +853,41 @@ def test_the_owners_resume_of_one_agent_is_kept_in_the_pause_record_until_that_a
     assert read_pause(two.sessions.state).resumed == [] and two.control.held_by_pause(S1)  # fmt: skip
 
 
-def test_a_pause_file_that_cannot_be_read_stops_every_start_loudly_and_does_not_stop_a_security_pause(
-    lab, two
+def test_a_pause_file_that_cannot_be_read_holds_every_start_with_one_report_and_does_not_stop_a_security_pause(
+    lab, two, caplog
 ):
+    """Third review, low c: nothing starts, the owner hears once (not one death per agent and cycle), running agents run on, the cold start logs one line."""
     (two.sessions.state / "pause.json").write_text("{")
-    with pytest.raises(ValueError, match=r"valid JSON|EOF"):
-        two.control.held_by_pause(S1)
     two.control.pause(
-        S1, reason="security"
-    )  # a pause of one agent does not read the file's exemptions strictly
-    assert states(two)[S1] == ("paused", "security")
+        POSTDOC, reason="security"
+    )  # a pause of one agent does not read the file's exemptions
+    assert states(two)[POSTDOC] == ("paused", "security")
+    two.control.pause(S1)
+    two.control.queue.append((two.clock(), S1))
+    for _ in range(3):
+        assert two.control.drain() == ([], []) and two.control.held_by_pause(S1)  # fmt: skip
+        two.control.watchdog_cycle()
+    assert len(two.control.queue) == 1 and not two.control._start_failed
+    assert [e["data"] for e in two.events("lab.io_stalled")] == [{"source": "pause"}] and not two.events("agent.died")  # fmt: skip
+    assert "resume" in two.events("lab.io_stalled")[0]["summary"]  # fmt: skip
+    assert two.sessions.resume_all(two.sessions.load()[0]) == {} and "cannot be read" in caplog.text  # fmt: skip
+    two.control.resume()  # removes the file
+    assert not (two.sessions.state / "pause.json").exists() and states(two)[S1][0] == "running"  # fmt: skip
+    assert not two.control.held_by_pause(S1) and not two.control._pause_unreadable
+
+
+def test_the_cold_start_starts_the_agent_the_owner_resumed_during_a_pause(lab, two):
+    """Third review, medium a: ``start_in_order`` and ``Control.held_by_pause`` share one rule (``records.pause_holds``), so the resumed agent is not left for the watchdog to revive as a death."""
+    two.control.pause()
+    two.control.resume(S1)
+    two.sessions.end(
+        S1
+    )  # serve and its sessions went down (a new host); the record still says running
+    again = restarted(two)
+    assert two.sessions.resume_all(two.sessions.load()[0]) == {}
+    assert two.sessions.is_running(S1) and states(two)[POSTDOC] == ("paused", "owner_pause")  # fmt: skip
+    again.watchdog_cycle()
+    assert two.sessions.is_running(S1) and not two.events("agent.died")
 
 
 def restarted(rig):

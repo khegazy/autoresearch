@@ -75,6 +75,7 @@ from autoresearch.records import (
     PauseRecord,
     RunRecord,
     Time,
+    pause_holds,
     read_pause,
     read_record,
 )
@@ -733,6 +734,7 @@ class Control:
             set()
         )  # agents the backstop paused; still marked, told again once restarted
         self._starting: set[str] = set()  # agents :meth:`drain` is starting now
+        self._pause_unreadable = False  # ``lab.io_stalled`` (source ``pause``) was raised and ``state/pause.json`` has not been read since
         # Agent -> ``stopped_at`` of the HELD pause the owner's ``resume <agent>`` ended; a later pause is not ended by it. (What lets
         # an agent run through a lab-wide pause is in the pause record, ``PauseRecord.resumed``: a restart of ``serve`` keeps it.)
         self._owner_resumed: dict[str, str | None] = {}
@@ -848,21 +850,28 @@ class Control:
         """Whether ``agent`` may not start now: a lab-wide pause or stop is in force (``state/pause.json``), or away mode keeps it back (:meth:`away_blocks`).
 
         The one test of every start that is not the owner's ``resume <agent>``: :meth:`drain` (the queue) and :meth:`replace` (and so
-        :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``_owner_resumed`` (it stays there, so the watchdog leaves it running) until the next lab-wide pause or stop
-        (:meth:`_stop_agents`). A file that cannot be read counts as a pause, so nothing starts by mistake.
+        :meth:`retire`). The owner's ``resume <agent>`` may bring one agent back during a lab-wide pause; it is in ``PauseRecord.resumed``
+        (it stays there, so the watchdog leaves it running) until the next pause of that agent or lab-wide pause or stop (:meth:`_stop_agents`).
+        A file that cannot be read counts as a pause (:meth:`held_by_pause`), so nothing starts by mistake.
         """
         return self.held_by_pause(agent) or self.away_blocks(agent)
 
     def held_by_pause(self, agent: str) -> bool:
-        """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began (``PauseRecord.resumed``).
+        """Whether a lab-wide pause or stop is in force and the owner has not resumed ``agent`` by name since it began (:func:`~autoresearch.records.pause_holds`).
 
-        Raises
-        ------
-        ValueError
-            If ``state/pause.json`` cannot be read: nothing starts (the owner's lab-wide ``resume`` removes the file).
+        A ``state/pause.json`` that cannot be read holds every start, and the owner is told once, not once for each agent and cycle: ``lab.io_stalled`` (source
+        ``pause``) names the file and the cure (the lab-wide ``resume`` removes it), and is raised again only after a read has worked. Agents that run keep
+        running (:meth:`stop_if_paused` cannot tell how to end them), and the cold start (:meth:`Sessions.start_in_order`) logs one line and starts nothing.
         """
-        pause = read_pause(self.state)
-        return pause is not None and agent not in pause.resumed
+        try:
+            held = pause_holds(self.state, agent)
+        except ValueError as error:
+            if not self._pause_unreadable:
+                self._pause_unreadable = True
+                emit(self.events, "lab.io_stalled", "pause", f"state/pause.json cannot be read, so no agent starts until you run `resume`, which removes it: {error}", data={"source": "pause"})  # fmt: skip
+            return True
+        self._pause_unreadable = False
+        return held
 
     def _set_resumed(self, agent: str, resumed: bool) -> None:
         """Add ``agent`` to ``PauseRecord.resumed`` (the owner's ``resume <agent>``) or take it out (a later pause or stop of it); nothing if the lab is not paused as a whole."""
@@ -894,7 +903,10 @@ class Control:
             with self._lock:  # the lab-wide ``resume`` removes the file under it
                 if not self.held_by_pause(agent):
                     return False
-                state, reason = read_pause(self.state).ends_as
+                try:
+                    state, reason = read_pause(self.state).ends_as
+                except ValueError:  # unreadable, and reported by ``held_by_pause``: how to end the agent is unknown, so it runs on; nothing starts
+                    return False
             self.sessions.stop(agent, reason=reason, state=state)
         logger.warning("%s started as the lab was paused; ended again", agent)
         return True
