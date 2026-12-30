@@ -162,11 +162,14 @@ env -i PATH=/usr/bin:/bin HOME=$P SCRATCH=$P \
 ```
 
 - `build` stores the image in the login node's local storage. `migrate` squashes it into
-  `$AUTORESEARCH_SCRATCH/podman/squash`, which every compute node reads; no pull is needed on
-  the compute node. (Measured: the 5.8 GB image builds in a few minutes and migrates in
-  15 seconds.)
+  `$AUTORESEARCH_SCRATCH/podman/storage` (podman-hpc's `$SCRATCH/storage`; each layer is a `.squash` file in
+  `overlay/l/`), which every login and compute node reads; no pull is needed on the compute node. (Measured: the
+  5.8 GB image builds in a few minutes and migrates in 15 seconds. Checked again on 29 Dec 2026: the `squash` folder
+  beside it holds no trial image.)
 - Every podman-hpc call uses the cleaned environment of `docs/sites/perlmutter.qmd` Sec. 2,
-  so nothing is written outside the lab's folders.
+  so nothing is written outside the lab's folders. A plain `podman-hpc images` in a login shell reads the shell's own
+  `$SCRATCH/storage` and does not list the image; with the cleaned environment it is listed with `R/O true` on a login
+  node that did not build it (29 Dec 2026).
 - Reference the image in `lab.yaml` as `localhost/autoresearch-trial:<tag>`; the specification
   asks for a digest (`image: <name>@sha256:<digest>`). podman-hpc accepts a digest
   reference for a locally built image on a login node (`docs/sites/perlmutter.qmd`, Section 13); on a compute

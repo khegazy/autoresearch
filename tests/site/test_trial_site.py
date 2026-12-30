@@ -6,14 +6,8 @@ wraps it, submits it and watches it, and each trial runs as an ``srun`` step tha
 ``podman-hpc run``. Needs a Slurm site with GPU nodes, the trial image (``podman-hpc build``
 and ``migrate``, see ``docs/design/trials.qmd``), the pinned install's Python, and the name
 of the allocation in ``AUTORESEARCH_GPU_ALLOCATION`` (never written into the repository).
-Run, from the repository root::
-
-    source scripts/dev_env.sh
-    PYTHONPATH=$PWD:$AUTORESEARCH_SCRATCH/vendor/the_lab.api-pinned:$AUTORESEARCH_SCRATCH/venvs/the_lab/lib/python3.12/site-packages \\
-    AUTORESEARCH_GPU_ALLOCATION=<gpu-allocation> AUTORESEARCH_TRIAL_IMAGE=<trial image> \\
-      uv run --no-sync python -m pytest -m site tests/site/test_trial_site.py -s
-
-(the lab's environment first, for ``tests/conftest.py``; the pinned the_lab.api and its packages after it).
+Run, from the repository root, ``source scripts/dev_env.sh`` and then ``scripts/site_proofs.sh test_trial_site.py``, which puts
+the pinned the_lab.api and its environment's packages on ``PYTHONPATH`` after the lab's own folder (for ``tests/conftest.py``).
 
 ``test_s14`` submits one debug job of 4 trials (two probes, the test problem's baseline,
 and a trial that is cancelled while it runs) and checks, one test per claim, what a trial
@@ -21,8 +15,8 @@ can reach. ``test_packed_vs_alone`` (S17; set ``AUTORESEARCH_RUN_PACKING=1``, it
 more jobs of up to 15 minutes) runs 4 baseline seeds packed on one node and 2 of them alone.
 ``test_s17_a_trial_past_its_memory_share...`` (set ``AUTORESEARCH_RUN_MEMORY=1``, one debug job of
 10 minutes) checks that ``srun --mem`` kills a trial past its share and spares its sibling.
-Scoring runs on the login node with ``AUTORESEARCH_SCORER_PYTHON`` (default: the lab's
-development environment, which has torch) because the pinned install has no torch.
+Scoring runs on the login node with ``AUTORESEARCH_SCORER_PYTHON``, an environment with torch (the runner passes its own;
+the default below is an older one), because the pinned install has no torch.
 """
 
 from __future__ import annotations

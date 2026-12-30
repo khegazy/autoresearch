@@ -1,6 +1,6 @@
 """Site test: what an agent or trial container can see and reach on an HPC login node.
 
-Run on a Perlmutter login node with ``uv run pytest -m site tests/site``. It starts small
+Run on a Perlmutter login node with ``scripts/site_proofs.sh test_container_wall.py`` (one site file at a time). It starts small
 servers on the host (loopback TCP and a Unix socket), runs a probe inside podman-hpc
 containers with the lab's flags, and asserts the wall holds. Findings and their meaning
 are written up in ``docs/sites/perlmutter.qmd``; rerun this after any podman-hpc update,
