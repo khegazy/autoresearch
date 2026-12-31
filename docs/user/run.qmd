@@ -181,6 +181,12 @@ how results are judged until you decide.
 6. If the lab has nothing in flight and no student takes a turn for 30 minutes, you get `lab.idle`. While that lasts,
    the same message comes again every hour (`lab_manager.idle_repeat_minutes`) with the total idle time and what happens
    next. A student with no turn for 2 hours gets `agent.idle`, and that message is repeated every hour in the same way.
+   If Claude Code's own safety check refuses an agent's call to a lab tool that acts (for example a nomination), you
+   get `agent.tool_refused`, which names the tool. The student asks the postdoc, who may let it try the call once
+   more. If the call is refused a second time the postdoc asks you, quoting the refusal, and the student waits: the
+   check then wants the decision of the person at the agent's terminal. To allow the call, attach to the agent's
+   session (`uv run autoresearch attach <private repository> <agent>`) and tell it to try the call again; to refuse it,
+   answer the postdoc. (Allowing a call this way has not been exercised yet; see Q-PERM-2.)
 7. If, in addition, nothing is in flight (a reviewer, skeptic or investigator at work counts as in flight until its own time
    limit) and no running student has produced a trial, checkpoint, finding, report or request for half of
    `lab_manager.stall_pause_hours`, you get `lab.stalled` (urgent), and again every hour while it lasts. A student that was

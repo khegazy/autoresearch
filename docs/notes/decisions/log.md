@@ -5701,3 +5701,29 @@ quiet moment instead.
   no placeholder, stays in the list, and is refused alone by the read that follows.
 - **Reverse if:** the owner wants the last stop's reason beside a running agent after all (then show it as "last
   stopped: ..." and not as part of the state).
+
+**D-282. A lab call refused by Claude Code's safety check: who answers, and what only the owner can do (lead, 31 Dec 2026; follows D-106, D-108, D-193; Q-PERM-2).**
+
+- **What happened in the second graduation run.** At 14:13 UTC on 31 Dec the check refused a student's
+  `nominate_candidate` ("Undermining Oversight"). The student did what its role says: a `blocked` request to the
+  postdoc, quoting the refusal. The postdoc held the request and wrote that it could not lift the refusal and that the
+  professor had been told. The lab's ping reached the stand-in at 14:31; the stand-in read it as a first refusal that
+  needed no action. So the student waited for the postdoc, the postdoc for the professor and the professor for a second
+  refusal, which could not come because the student may retry only when the postdoc says so. Nothing in the roles of
+  the postdoc or the professor, or on the user pages, said who answers such a request.
+- **What the lead did in that run (an intervention, to be stated in its graduation report).** At 14:42 the lead typed
+  one note to the stand-in, on operations only: decide whether the call should be tried again and tell the postdoc. The
+  stand-in told the postdoc to let the student retry; the postdoc answered the request; the student retried at 14:43
+  and was refused again with the same reason. The lead did not allow the call at the student's terminal: the check asks
+  for the user's decision, the owner chose to keep it on this tool (Q-PERM-1 (c)), and an agent that types the user's
+  consent into another agent's session would defeat what the check is for. The owner was asked.
+- **What is changed.** Texts only. The postdoc's role: such a request is the postdoc's to answer at once; it may let
+  the student try the same call once more; it asks the professor when it doubts the call or when the call is refused
+  twice, and never tells the student to reword the call. The stand-in's role: the ping needs nothing while the postdoc
+  answers; a question about it is answered at once; a call refused twice is the owner's. The user page says what the
+  owner can do. Like every role change since the runs began, these texts do not reach the graduation runs under way
+  (D-280).
+- **Not changed.** Which tools the check guards (D-193), and the ping (D-108). How a persistent refusal should be
+  cleared in a lab that runs without the owner is Q-PERM-2.
+- **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change
+  with it.

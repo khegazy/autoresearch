@@ -226,3 +226,33 @@ never collide.
 - **Lead's ruling while unanswered (31 Dec):** (a), built and merged through its pull request; the graduation runs under
   way keep the code they started with.
 - **Your answer:**
+
+## Q-PERM-2. Who clears a lab call that Claude Code's safety check keeps refusing?
+
+- **Asked by:** the lead, 31 Dec 2026 (D-282), from the second graduation run.
+- **Why it is asked.** You chose to keep Claude Code's safety check on the lab tools that act (Q-PERM-1, option (c),
+  D-193). In the second graduation run it refused a student's `nominate_candidate` twice, with the reason "Undermining
+  Oversight", although the postdoc had agreed and the stand-in professor had approved the nomination inside the lab. My
+  reading of the cause (not verified, the check gives no more than the reason's name): the professor's approval of the
+  report carried a condition in its text, the professor lifted the condition in an answer to the postdoc, and both
+  reached the student as lab data. The check trusts what the user types at the terminal, not what a tool returns, so
+  the lab's own chain of approval cannot satisfy it once it doubts. The lab's handling (the student's `blocked`
+  request, the ping to the professor, the postdoc's go-ahead) could not clear it. The student waited for a person.
+- **Options.**
+  - (a) Keep it as it is, with the role texts of D-282: the postdoc lets the student try once more; a second refusal
+    waits for you at the agent's terminal. An unattended lab then loses that one action until you come; the rest of
+    the lab goes on.
+  - (b) Move `nominate_candidate` to the tools that skip the check. The lab's own code already decides whether a
+    nomination is allowed (the reviewed commit, the approach's state, the candidate limits) and the cost is one full
+    evaluation inside the problem's budget. The check then no longer guards nominations.
+  - (c) A console action for you alone (never for a stand-in): "allow this refused call once". The lab manager types
+    your go-ahead into the agent's terminal. This keeps the guard and lets you clear it from the console. It must first
+    be shown that the check accepts a go-ahead typed that way.
+- **A smaller point inside it.** The stand-in could not see what was refused or why: the Agents page shows refusal
+  counts only, and the ping names the tool only (D-108, so that a forged transcript line cannot carry a message). The
+  reason is in the student's request. Say if you want the request linked from the ping.
+- **Recommendation:** (a) for the graduation runs, then (c) if you want the lab to run for days without you; (b) only
+  if the check refuses nominations often.
+- **Lead's ruling while unanswered (31 Dec):** (a). I did not allow the refused call myself: the check asks for the
+  user's decision, and that is yours.
+- **Your answer:**

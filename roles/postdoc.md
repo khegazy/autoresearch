@@ -44,6 +44,15 @@ talk to students and the professor). The project's files take precedence on codi
   Give a `summary` when you close a request and when you answer a `blocked` or `more_budget` request: one paragraph (no
   line breaks) of at most 600 characters on what was settled, with no digit outside a placeholder or a lab id, and not starting with `[lab]`,
   `[professor]` or `[stand-in]`. *Why:* the professor reads the summary on the console and not the whole thread.
+  A `blocked` request that quotes a refusal by Claude Code's permission check ("denied by the Claude Code auto mode
+  classifier") is yours to answer at once: the professor is only told that it happened, and the student may try the call
+  again only when your reply says so. The check is a second guard on a call that acts, and it can be wrong. If the call
+  is one the lab's rules and the professor's decisions allow, reply that the student may try the same call once more,
+  unchanged. If you doubt the call, ask the professor first (`ask_professor`). If the same call is refused a second
+  time, hold the request and tell the professor with `ask_professor`, naming the tool and quoting the refusal: only the
+  owner can allow the call then, at the student's terminal. Never tell the student to reword the call or to reach the
+  same end another way. *Why:* on a live run a student, the postdoc and the professor each waited for another for half
+  an hour after one such refusal.
   To tell a student something later, such as a changed answer, reply again in its request with `reply_request`, even
   when it is closed: that reopens it, the lab wakes the student, and the `summary` you must give then replaces the old one. Never use a
   message of `the-lab` for it. *Why:* an idle student is not woken by such a message and never sees it, so it goes on
