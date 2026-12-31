@@ -941,13 +941,13 @@ def test_the_loop_backs_up_when_due_then_waits_and_stops_when_told(roots, backup
         stop.set()
         await asyncio.wait_for(task, 30)
 
+    began = dt.datetime.now(dt.UTC).date().isoformat()
     asyncio.run(go())
-    (date,) = list_backups(backups)
-    assert date in {
-        dt.datetime.now(dt.UTC).date().isoformat(),
-        (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=5)).date().isoformat(),
-    }
-    read_backup(backups / date)
+    # One backup, named for the day the loop started. Across midnight UTC the name may be either day, and the new day's
+    # slot may come due before the loop stops, so both days are allowed and nothing else (D-277).
+    dates = list_backups(backups)
+    assert dates and set(dates) <= {began, dt.datetime.now(dt.UTC).date().isoformat()}
+    read_backup(backups / dates[0])
 
 
 def test_a_failing_backup_is_logged_and_does_not_end_the_loop(

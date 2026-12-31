@@ -5526,11 +5526,39 @@ quiet moment instead.
 **D-276. A test that named 31 Dec 2026 as "later than now" failed when that day came (lead, 31 Dec 2026).**
 - **What happened.** CI failed on a documents-only pull request (#159). The test of `Sessions.last_turn` in
   `tests/test_hunt_review.py` wrote a transcript entry stamped `2026-12-31T00:00:00Z` and expected it to be the newest
-  entry, "later than any entry the fake agent writes". The fake agent stamps its entries from the real clock, so from
-  31 Dec 2026, 00:00 UTC the fake agent's entry was the newer one. The code is right; the test held a date.
+  entry, "later than any entry the fake agent writes". The fake agent's transcript has no timestamped entry, so
+  `last_turn` takes that file's time, which is the real time of the test; from 31 Dec 2026, 00:00 UTC that file time was
+  the newer one. The code is right; the test held a date. (Wording corrected in D-277 after the review of the fix: an
+  earlier version said the fake agent stamps its entries from the clock.)
 - **Decision.** The test stamps its entry from the clock: half of `FUTURE_SKEW_S` after the present, which `last_turn`
   believes and which is later than anything the fake agent wrote. No fixed date remains in it.
 - **Follow-up.** Other tests hold fixed times that the real clock will pass (1 800 000 000 s is 15 Jan 2027, 08:00 UTC)
-  and the year changes tomorrow. An audit of the tests for dependence on the real date is under way; its result is a
-  later entry.
+  and the year changes tomorrow. The audit of the tests for dependence on the real date is D-277.
 - **Reverse if:** never; a test must not depend on the day it runs.
+
+**D-277. Audit of the tests for dependence on the real date: one more test fixed, none fails on a known date (lead, 31 Dec 2026; follows D-276).**
+- **Method (a builder agent).** The test files that hold a 2026 or 2027 date, a time near 1 800 000 000 s, or a
+  `now + timedelta` were run with the test process's clock shifted (the `time-machine` package, loaded from a plugin kept
+  outside the repository): about 50 files started at 1 Mar 2027, 12:00 UTC, which is past every fixed time in the tests
+  (3,012 passed, 8 failed), and 16 files started at 31 Dec 2026, 23:20 UTC, so that they cross midnight and the year's end
+  (564 passed, 1 failed). The shift reaches only the test process; fake agents, `git` and tmux keep the real clock. Every
+  failure was read: all 9 come from that mix of two clocks (the usage probe compares a reading written in real time with
+  the shifted clock; a digest test compares a real `git` commit time with a shifted slot), not from a date the tests hold.
+- **Found.** One test that fails only at a boundary: the test of a problem pool's days in `tests/test_submission.py` looked
+  for today's date in the problem file and replaced it with the date 8 days earlier; if midnight UTC fell between the
+  problem's creation and the replacement, nothing matched. It now replaces the first date in the file, the problem's
+  `created_at`. The failure of the old version was not reproduced (the window is milliseconds wide); it is by reading.
+- **Cleared.** Every `1_800_000_000` in the tests is an injected clock or a value that is only stored and parsed; the
+  fixed December 2026 dates are data that the code under test never compares with the real clock; digest names that carry
+  a date passed across the year's end. No production code was found wrong at a date boundary.
+- **Not checked.** A leap day; a start at 23:59:59 for every file; the paths that run in subprocesses under a shifted
+  clock; six test files that start real servers or the rehearsal driver; and about 90 test files with no date constant and
+  no call for the present time, which were cleared by reading only.
+- **Review.** The fix of D-276 was reviewed by an independent agent: no high or medium finding; its one point, the wording
+  of how the fake agent's transcript meets the clock, is corrected here in D-276 and in the test's comment.
+  The audit's change was reviewed by a second independent agent: no high or medium finding. Its one low finding is fixed
+  here: the test of the backup loop in `tests/test_backup.py` allowed today's date at its end or 5 seconds earlier, but
+  the loop names a backup for the day it starts and the test may wait up to 30 s, so a start in the last seconds of a day
+  could fail; the test now takes the date before the loop starts and allows that day and the day at its end (by reading;
+  not reproduced).
+- **Reverse if:** never.
