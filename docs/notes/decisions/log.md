@@ -5621,7 +5621,9 @@ quiet moment instead.
   too). The professor decides it on the console like any other request, and the urgent `approval.needed`
   is the plan's message for a finished problem. `closed_problems` is the set of problems with an approved request of
   this type and stays the one rule its readers share. A finished problem also refuses a new approach note,
-  which is what stops new work, since a trial needs an agreed approach; approaches under way go on to their end, also in
+  and the lab abandons a note of it that is still in its objection window (the second review showed that such a note
+  could otherwise be agreed, or stand by the window's end, after the finish). That is what stops new work, since a trial
+  needs an agreed approach; approaches under way go on to their end, also in
   the hands of a successor (the review of the first version showed that a rule against raised shares would have left a
   handed approach without a share, so that rule was dropped). `report.accepted_by_postdoc` is urgent only for a failed audit. There is
   no phase gate and no migration: a lab whose problem was closed under the old rule finds it open again when it restarts
