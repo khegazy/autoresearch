@@ -5562,3 +5562,39 @@ quiet moment instead.
   could fail; the test now takes the date before the loop starts and allows that day and the day at its end (by reading;
   not reproduced).
 - **Reverse if:** never.
+
+**D-278. The professor's day (check G6): a result can be rejected, with the work built on it tagged, only while its report waits for a mark (lead, 31 Dec 2026).**
+- **What happened.** In the first graduation run the stand-in was asked, as the owner would ask, to run the lab for a day:
+  approve a report that finishes a problem, hold one live meeting, reject one result and check that the work built on it
+  is tagged, pause and resume. It held the meeting and approved reports, and found no result it would reject. Pressed by
+  the lead to reject the approved result it trusted least, it tried to change that report's mark; the console refused
+  ("is not waiting for a mark").
+- **The lead's mistake.** The lead then pointed it to the console's Findings page (`/findings`, D-229), whose "mark as
+  wrong" form retracts a finding, and wrote that into the guide as the way to reject a result later. The review of that
+  text showed it is wrong: a retraction tells the agents and makes a student whose answer relied on the finding answer
+  again, but it tags no work and changes no count. Only the "reject" mark on a report that waits for a mark tags the
+  work built on its approach (from Phase 3), and the "reverse" form does so for a refinement. On the lead's word the
+  stand-in had already retracted one finding of the run, the lab's own key finding F-0001; a retraction is final. Nobody
+  had answered that finding, so no answer was reopened, and the run's accepted candidates are not changed by it (no
+  reader of a finding's status touches a verdict, the reference or the leaderboard). The graduation report of that run
+  will list F-0001 as retracted.
+- **Decision.** The guide says what the lab does: `docs/user/console.qmd` lists `/findings`, `/library` and `/plan`,
+  missing from its table of pages since Phase 4; `docs/user/run.qmd` and `roles/standin.md` say that a mark is given
+  once, that a rejection at the mark is what tags the work built on a result, and that a finding can be marked as wrong
+  later without any tagging; `tests/test_roles.py` pins the phrase. No production code changes: a pointer to the
+  Findings page in the console's refusal of a second mark was tried and dropped, because it would send a professor to a
+  step that does not tag.
+- **What this leaves open (Q-GRAD-8).** The lab has no way to reject a result after its report is approved and have the
+  work built on it tagged. A professor who learns later that an approved result was wrong can retract its findings, and
+  nothing else. Whether to build that is the owner's decision.
+- **For the graduation report, G6.** The step "reject one result and see the tags spread" was not exercised in this
+  run's day: no report that waited for a mark deserved rejection in the stand-in's judgment. The action itself was built
+  and tested in Phase 3 (the plan's item 3.10; `tests/test_reversal.py`). The stand-in said it would not have come upon
+  the Findings page alone, and asked that the console say, after a retraction, who was told and what was reopened.
+- **Also seen, not changed.** (1) The console pauses and resumes one agent at a time; pausing the whole lab is the
+  `pause` command, which a stand-in does not have, so it paused each agent in turn. The guide said "the same buttons are
+  on the console's Agents page"; it now says they are for one agent at a time. (2) Claude Code shows a suggested next
+  prompt in an agent's empty input line; the stand-in, looking at the postdoc's terminal, took such lines for something
+  typed by someone. (3) A student that replaced another during the wind-down had nothing to do and was stopped and let go
+  by the stop gate several times in twenty minutes.
+- **Reverse if:** the owner answers Q-GRAD-8 with (b); then the guide's sentence changes with the new action.
