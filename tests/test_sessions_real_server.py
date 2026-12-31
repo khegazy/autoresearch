@@ -44,7 +44,7 @@ def test_a_registration_the_server_lost_is_made_again_and_the_record_follows(lab
 def test_replace_retires_the_old_registration_and_makes_a_new_one(lab, api):
     sessions = lab.sessions(api=api)
     old = sessions.create(STUDENT)
-    assert sessions.replace(STUDENT) == "student1-g2"
+    assert sessions.replace(STUDENT, cause="owner_replace") == "student1-g2"
     assert api.get(f"/api/v1/agents/{old.lab_api_agent_id}").status_code == 404
     new = sessions.read_record("student1-g2")
     assert api.get(f"/api/v1/agents/{new.lab_api_agent_id}").status_code == 200

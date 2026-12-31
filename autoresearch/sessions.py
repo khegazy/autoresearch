@@ -118,8 +118,7 @@ CHECKER_DONE = (
 REPLACE_CAUSES = {
     "owner_replace": "the owner replaced it",
     "approach_ended": "its approach ended and it wrote its handoff note",
-    "replaced": "the cause was not recorded",
-}  # D-281: the ``stop_reason`` of a ``replaced`` student, with the phrase the console shows; ``replaced`` is the default of :meth:`Sessions.replace` and of records written before the cause was kept
+}  # D-281: the ``stop_reason`` of a ``replaced`` student (the ``cause`` of :meth:`Sessions.replace`), with the phrase the console shows; a record written before the cause was kept says ``replaced``
 
 
 def stop_reason_of(record: ResumeRecord) -> str | None:
@@ -1674,12 +1673,12 @@ class Sessions:
         self,
         agent_id: str,
         *,
-        reason: str = "replaced",
+        cause: str,
         wind_down: WindDown | None = None,
     ) -> str:
         """Stop a student for good (:meth:`stop` deregisters it), and create its successor; return the new id.
 
-        ``reason`` (a key of :data:`REPLACE_CAUSES`) is kept as the old record's ``stop_reason``, so the console can say why (D-281).
+        ``cause`` (a key of :data:`REPLACE_CAUSES`; the one default is :meth:`autoresearch.control.Control.replace`'s) is kept as the old record's ``stop_reason``, so the console can say why (D-281).
 
         The successor is the next generation on the same slot (spec Section 7, Plan L757):
         ``student1-g1`` gives ``student1-g2``. It is created, not started, and the running
@@ -1695,11 +1694,11 @@ class Sessions:
         Raises
         ------
         ValueError
-            If the agent is not a student, its successor has started, or ``reason`` is not in :data:`REPLACE_CAUSES`.
+            If the agent is not a student, its successor has started, or ``cause`` is not in :data:`REPLACE_CAUSES`.
         """
-        if reason not in REPLACE_CAUSES:
+        if cause not in REPLACE_CAUSES:
             raise ValueError(
-                f"a replacement's cause is one of {sorted(REPLACE_CAUSES)}, not {reason!r}"
+                f"a replacement's cause is one of {sorted(REPLACE_CAUSES)}, not {cause!r}"
             )
         new_id = self.successor(agent_id)
         if (self.state / "agents" / new_id / "resume.json").exists():
@@ -1712,7 +1711,7 @@ class Sessions:
             if (
                 record.state != "replaced" or self.wind_down_file(agent_id).exists()
             ):  # not yet, or a crash left the wind-down pending
-                self.stop(agent_id, reason=reason, state="replaced", wind_down=wind_down)  # fmt: skip
+                self.stop(agent_id, reason=cause, state="replaced", wind_down=wind_down)  # fmt: skip
             else:  # replaced already: an earlier stop may have failed before its deregistration
                 self.deregister(record.lab_api_agent_id, best_effort=True)
         self.create(new_id)

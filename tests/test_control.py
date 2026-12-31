@@ -553,7 +553,7 @@ def test_resume_refuses_a_running_or_a_replaced_agent_and_never_restarts_a_runni
     assert two.control.command("resume", {})["reason"] == "started nobody"
     assert lab.container("test-lab--postdoc")["pid"] == pid
     two.control.pause(S1)
-    two.sessions.replace(S1)
+    two.sessions.replace(S1, cause="owner_replace")
     assert "was replaced" in two.control.command("resume", {"agent": S1})["reason"]
 
 
@@ -1960,7 +1960,7 @@ def test_an_agent_that_is_meant_to_be_down_is_never_started_by_the_watchdog(
     lab, two, how
 ):
     if how == "replaced":
-        two.sessions.replace(S1)
+        two.sessions.replace(S1, cause="owner_replace")
     else:
         two.sessions.stop(S1, reason="test", state=how)
     two.control.watchdog_cycle()
@@ -2703,7 +2703,7 @@ def test_a_dispute_of_an_agent_the_owner_stopped_or_replaced_still_ends_the_usag
     if how == "stopped":
         rig.sessions.stop(S1, reason="owner_stop", state="stopped")
     else:
-        rig.sessions.replace(S1)
+        rig.sessions.replace(S1, cause="owner_replace")
     rig.readings.append(own(30))
     rig.control.usage_cycle()
     assert read_pause(rig.sessions.state) is None

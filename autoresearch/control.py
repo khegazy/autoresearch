@@ -1333,7 +1333,7 @@ class Control:
             If the successor's proxy socket could not be made.
         """
         with self._replace_lock:
-            new = self.sessions.replace(agent, reason=cause, wind_down=self.wind_down)
+            new = self.sessions.replace(agent, cause=cause, wind_down=self.wind_down)
             self.abandon(agent, new)
             try:
                 self.add_agent(self.sessions.proxy_agent(new))

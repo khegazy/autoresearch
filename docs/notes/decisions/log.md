@@ -5689,11 +5689,13 @@ quiet moment instead.
   postdoc's view of the lab (`lab_state`) never carried a reason and is unchanged.
 - **The Agents page did not say why a student was replaced.** Every replaced student's record said `replaced`, whoever
   caused it. The cause is now kept in that record: `owner_replace` for the owner's command, `approach_ended` for the
-  lab's own replacement at the end of an approach (D-050). The page reads, for example, "replaced by student1-g2: its
-  approach ended and it wrote its handoff note"; a record written before this change reads "the cause was not
-  recorded". Those two are the only paths that replace a student: the stop gate and a crash loop stop an agent and
-  replace nobody. Nothing in the lab reads the reason of a replaced student; every rule reads the state `replaced`,
-  which is unchanged.
+  lab's own replacement at the end of an approach (D-050). The Agents page, the dashboard and the student's page read,
+  from one function, for example "replaced by student1-g2: its approach ended and it wrote its handoff note"; a record
+  written before this change reads "the cause was not recorded", and a successor the lab has not created yet (the old
+  student is still winding down) is marked "not yet made". Those two are the only paths that replace a student: the
+  stop gate and a crash loop stop an agent and replace nobody. The cause has one name and one default, the owner's
+  command's; the first cause written stays through a crash and a repeated command. Nothing in the lab reads the reason
+  of a replaced student; every rule reads the state `replaced`, which is unchanged.
 - **A report that vanished while the graduation report listed the folder refused the whole section.** The size of each
   entry was read inside the handler that guards the folder. It is now read per entry: an entry that cannot be read is
   no placeholder, stays in the list, and is refused alone by the read that follows.
