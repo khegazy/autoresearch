@@ -5734,6 +5734,10 @@ quiet moment instead.
   the postdoc's own call, but the stand-in can type into the postdoc's terminal through its relay, and typed text is
   what the check takes as the user's approval. The role now forbids that use of the relay and sends the answer through
   "Needs you"; the code does not prevent it (Q-PERM-2). Three of low severity, fixed in the text.
+- **After the third review.** None of high severity. One of medium severity: the postdoc was told to release a hold
+  "when the professor answers", which would have released it on the answer "it waits for the owner"; the hold is now
+  kept in that case. The student's role now also allows a retry when the owner says so at its terminal, which the user
+  page relies on.
 - **Not changed.** Which tools the check guards (D-193), and the ping (D-108). How a persistent refusal should be
   cleared in a lab that runs without the owner is Q-PERM-2.
 - **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change

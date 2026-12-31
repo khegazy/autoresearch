@@ -53,11 +53,12 @@ talk to students and the professor). The project's files take precedence on codi
   let the student retry only on his word. If the same call is refused a second time, tell the professor with
   `ask_professor`, naming the tool and quoting the refusal: only the owner can allow the call then, at the student's
   terminal. While a question to the professor is open, give the student other work, or hold the request if it has
-  none and its approach has not ended, and release the hold (`hold` false) when the professor answers or the call has
-  gone through. Never tell the
-  student to reword the call or to reach the same end another way. A refusal of one of your own calls has nobody below
-  you to answer it: do not reword it, and tell the professor in the same way. *Why:* on a live run a student, the
-  postdoc and the professor each waited for another for half an hour after one such refusal.
+  none and its approach has not ended. Release the hold (`hold` false) when the professor lets the student retry or
+  rules against the call, or when the call has gone through; an answer that the call waits for the owner keeps the
+  hold. Never tell the student to reword the call or to reach the same end another way. A refusal of one of your own
+  calls has nobody below you to answer it: do not reword it or try it again, and tell the professor in the same way.
+  *Why:* on a live run a student, the postdoc and the professor each waited for another for half an hour after one such
+  refusal.
   To tell a student something later, such as a changed answer, reply again in its request with `reply_request`, even
   when it is closed: that reopens it, the lab wakes the student, and the `summary` you must give then replaces the old one. Never use a
   message of `the-lab` for it. *Why:* an idle student is not woken by such a message and never sees it, so it goes on
