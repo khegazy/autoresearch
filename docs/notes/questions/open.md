@@ -226,3 +226,67 @@ never collide.
 - **Lead's ruling while unanswered (31 Dec):** (a), built and merged through its pull request; the graduation runs under
   way keep the code they started with.
 - **Your answer:**
+
+## Q-PERM-2. Who clears a lab call that Claude Code's safety check keeps refusing?
+
+- **Asked by:** the lead, 31 Dec 2026 (D-282), from the second graduation run.
+- **Why it is asked.** You chose to keep Claude Code's safety check on the lab tools that act (Q-PERM-1, option (c),
+  D-193). In the second graduation run it refused a student's `nominate_candidate` twice, with the reason "Undermining
+  Oversight", although the postdoc had agreed and the stand-in professor had approved the nomination inside the lab. My
+  reading of the cause (not verified, the check gives no more than the reason's name): the professor's approval of the
+  report carried a condition in its text, the professor lifted the condition in an answer to the postdoc, and both
+  reached the student as lab data. As I read it, the check gives weight to what the user types at the terminal and
+  not to what a tool returns, so the lab's own chain of approval cannot satisfy it once it doubts. The lab's handling
+  (the student's `blocked` request, the ping to the professor, the postdoc's go-ahead) could not clear it. The student
+  waited for a person.
+- **What Claude Code's documentation says** (pages "Permission modes" and "Auto mode configuration" at
+  code.claude.com/docs, read on 31 Dec 2026 through a summarising reader, so the wording is not checked against the
+  live pages).
+  - The check "sees inputs that include user messages, your CLAUDE.md content, and tool calls other than some
+    read-only lookups". Tool results are not in that list. This fits the reading above: the student's own request to
+    the postdoc quoted the professor's condition (a tool call, which the check sees), and the professor's release came
+    back as a tool result (which it may not see).
+  - "If you tell Claude that a blocked action is allowed, the classifier reads that as your approval and can clear the
+    block"; for this category of refusal, "tell Claude to do it, naming the action and its target". A retried call is
+    checked again and can be blocked again.
+  - After 3 blocks in a row or 20 in all, "auto mode pauses and Claude Code resumes prompting". In a lab session nobody
+    answers such a prompt, so a third refusal in a row would stop that agent at a prompt.
+  - An `autoMode` block in the managed settings can tell the check which infrastructure is trusted (`environment`) and
+    give exceptions (`allow`).
+- **Options.**
+  - (a) Keep it as it is, with the role texts of D-282: the postdoc lets the student try once more; a second refusal
+    waits for you at the agent's terminal. An unattended lab then loses that one action until you come; the rest of
+    the lab goes on.
+  - (b) Move `nominate_candidate` to the tools that skip the check. The lab's own code already decides whether a
+    nomination is allowed (the reviewed commit, the approach's state, the candidate limits) and the cost is one full
+    evaluation inside the problem's budget (about 0.9 node-hours for one candidate in the test lab, D-274). The check
+    then no longer guards nominations.
+  - (c) A console action for you alone (never for a stand-in): "allow this refused call once". The lab manager types
+    your go-ahead into the agent's terminal. This keeps the guard and lets you clear it from the console. It must first
+    be shown that the check accepts a go-ahead typed that way.
+  - (d) Start the student again in a new session, so that the check judges the call without the earlier exchange. It
+    would probably pass, and for that reason it is a way around the guard: it removes what the guard acted on. I list it
+    for completeness and would not do it without your word.
+  - (e) Describe the lab to the check in the managed settings (`autoMode.environment`): that the `lab` tool server is
+    the lab's own, that it enforces the lab's rules in code, and that the professor's decisions reach an agent as
+    results of `lab_state`. This keeps the guard and gives it the context it lacks. Whether it changes this refusal is
+    not known; it would need a test with a made-up case.
+- **Four smaller points inside it.**
+  - The stand-in could not see what was refused or why: the Agents page shows refusal counts only, and the ping names
+    the tool only (D-108, so that a forged transcript line cannot carry a message). The reason is in the student's
+    request. Say if you want the request linked from the ping.
+  - The roles now cover a student's refused call and the postdoc's own. A checker's refused call (`submit_review`,
+    `write_audit`, `submit_investigation` are under the check too) has no handling: the checker would run to its time
+    limit and its work would be recorded as not finished. Not seen so far. The ping's text says "the student is to ask
+    the postdoc" even when the agent is the postdoc or a checker.
+  - In a test lab the stand-in can type into the postdoc's terminal through its relay, and text typed at a terminal
+    is what the check takes as the user's approval. The stand-in's role now forbids using the relay to allow a refused
+    call (D-282); nothing in the code prevents it, and the postdoc cannot tell relay text from the owner's typing.
+  - In a test lab the ping and the postdoc's question go to the stand-in, not to you. A call refused twice then reaches
+    you only through the stand-in's report or the Agents page. Say if such a ping should also come to you.
+- **Recommendation:** (a) for the graduation runs. After them, try (e) first, because it keeps your guard and costs a
+  few lines of settings; then (c) if you want the lab to run for days without you; (b) only if the check still refuses
+  nominations often.
+- **Lead's ruling while unanswered (31 Dec):** (a). I did not allow the refused call myself: the check asks for the
+  user's decision, and that is yours.
+- **Your answer:**
