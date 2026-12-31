@@ -752,7 +752,7 @@ def test_a_student_that_wrote_its_handoff_is_replaced_once_and_its_successor_is_
     lab, ending
 ):
     retire(ending)
-    assert states_of(ending) == {POSTDOC: ("running", None), S1: ("replaced", "replaced"), "student1-g2": ("running", None)}  # fmt: skip
+    assert states_of(ending) == {POSTDOC: ("running", None), S1: ("replaced", "approach_ended"), "student1-g2": ("running", None)}  # fmt: skip
     argv = lab.container("test-lab--student1-g2")["command"]
     assert (
         argv[-1]
@@ -778,7 +778,7 @@ def test_a_crash_between_the_steps_of_the_replacement_is_finished_by_the_next_pa
 
     monkeypatch.setattr(ending.control, "add_agent", add_agent)
     retire(ending)
-    assert states_of(ending)[S1] == ("replaced", "replaced") and states_of(ending)["student1-g2"] == ("stopped", "created")  # fmt: skip
+    assert states_of(ending)[S1] == ("replaced", "approach_ended") and states_of(ending)["student1-g2"] == ("stopped", "created")  # fmt: skip
     retire(ending)
     assert states_of(ending)["student1-g2"] == ("running", None)
     assert lab.container("test-lab--student1-g2")["command"][-1].endswith(f"{NOTE_PATH}, then call mcp__lab__lab_state and continue.")  # fmt: skip
@@ -799,7 +799,7 @@ def test_nobody_is_replaced_while_the_lab_is_paused_or_when_the_student_is_not_t
     }  # and a note of a student the lab does not have
     ending.control.command("resume", {})
     retire(ending)
-    assert states_of(ending)[S1] == ("replaced", "replaced") and "student9-g2" not in states_of(ending)  # fmt: skip
+    assert states_of(ending)[S1] == ("replaced", "approach_ended") and "student9-g2" not in states_of(ending)  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------ G40

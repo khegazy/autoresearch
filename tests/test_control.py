@@ -658,6 +658,12 @@ def test_only_students_can_be_replaced(lab, agent):
     assert state_of(rig, agent).state == "running" and not rig.added
 
 
+def test_the_replaced_record_keeps_the_cause_the_owners_command_gave_it(two):
+    """D-281: the console says why a student was replaced, from ``stop_reason``; the owner's command is ``owner_replace``."""
+    two.control.command("replace", {"agent": S1})
+    assert states(two)[S1] == ("replaced", "owner_replace")
+
+
 def test_a_student_cannot_be_replaced_twice(two):
     two.control.replace(S1)
     answer = two.control.command("replace", {"agent": S1})

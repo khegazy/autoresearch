@@ -152,7 +152,15 @@ from autoresearch.records import (
 )
 from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
-from autoresearch.sessions import CHECKER_ROLES, ResumeRecordError, role_of, run_tmux
+from autoresearch.sessions import (
+    CHECKER_ROLES,
+    REPLACE_CAUSES,
+    ResumeRecordError,
+    Sessions,
+    role_of,
+    run_tmux,
+    stop_reason_of,
+)
 from autoresearch.show import CONSOLE_CSP, show
 from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Settings, Wandb
 from autoresearch.trial import write_durable
@@ -1041,7 +1049,12 @@ class Console:
                 buttons = ("pause", "stop", "resume") + (
                     ("replace",) if role_of(agent) == "student" else ()
                 )
-                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(r.state)} {t(r.stop_reason or '')}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
+                state = (  # D-281: a replaced student shows why and by whom (the lab's own words); a running agent shows no old stop reason
+                    f"replaced by {Sessions.successor(agent)}: {REPLACE_CAUSES.get(r.stop_reason, r.stop_reason)}"
+                    if r.state == "replaced"
+                    else f"{r.state} {stop_reason_of(r) or ''}"
+                )
+                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(state)}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
             out.append("</table>")
             slots = len(
                 {a.split("-")[0] for a in records if role_of(a) == "student"}
@@ -1581,7 +1594,7 @@ class Console:
             )
             summary = self.summary_state(e, rec)
             state = (
-                f"{session.state} {session.stop_reason or ''}"
+                f"{session.state} {stop_reason_of(session) or ''}"
                 if session
                 else "no session"
             )
@@ -1667,7 +1680,9 @@ class Console:
         t, v = self.t, self.flow.view.student_view(student)
         session = self.students(rec)[student]
         state = (
-            f"{session.state} {session.stop_reason or ''}" if session else "no session"
+            f"{session.state} {stop_reason_of(session) or ''}"
+            if session
+            else "no session"
         )
         out = [f"<p>Session: {t(state)}. <a href=\"/experiments?student={student}\">Its experiments</a>.</p><h2>Problems and budgets</h2>"]  # fmt: skip
         for pv in v["problems"]:

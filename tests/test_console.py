@@ -623,6 +623,39 @@ def test_agent_buttons_go_through_control_and_only_students_can_be_replaced(rig)
     ]
 
 
+def test_a_resumed_agent_shows_no_stop_reason_on_the_agents_dashboard_and_student_pages(
+    rig,
+):
+    """D-281: the record keeps the last stop (``catch_up_text`` tells it to the agent), but a running agent is not paused by anyone."""
+    records, _ = rig.control.sessions.load()
+    records[
+        "student1-g1"
+    ].state = "running"  # as after ``resume student1-g1``: ``stop_reason`` stays ``owner_pause``
+    assert records["student1-g1"].stop_reason == "owner_pause"
+    for path in ("/agents", "/", "/students/student1-g1"):
+        assert "owner_pause" not in rig.get(path).text, path
+    records["student1-g1"].state = "paused"
+    assert "owner_pause" in rig.get("/agents").text
+
+
+def test_the_agents_page_says_why_a_student_was_replaced_and_by_whom(rig):
+    """D-281: the stored cause (``Control.replace``) and the successor, in one phrase; an unknown cause is shown as the lab's own code, inert."""
+    records, _ = rig.control.sessions.load()
+    records |= {
+        "student1-g1": SimpleNamespace(state="replaced", stop_reason="approach_ended"),
+        "student1-g2": SimpleNamespace(state="replaced", stop_reason="owner_replace"),
+        "student1-g3": SimpleNamespace(state="replaced", stop_reason="replaced"),
+        "student1-g4": SimpleNamespace(state="running", stop_reason=None),
+    }
+    rows = {m[0]: m[1] for m in re.findall(r"<tr><td>(student1-g\d)</td><td>student</td><td>(.*?)</td>", rig.get("/agents").text)}  # fmt: skip
+    assert rows == {
+        "student1-g1": "replaced by student1-g2: its approach ended and it wrote its handoff note",
+        "student1-g2": "replaced by student1-g3: the owner replaced it",
+        "student1-g3": "replaced by student1-g4: the cause was not recorded",
+        "student1-g4": "running ",
+    }
+
+
 def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):
     log = rig.lab.private / "state" / "proxy" / "requests.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)

@@ -115,6 +115,19 @@ CHECKER_DONE = (
     "submitted",
     "limit_reached",
 )  # ``stop_reason`` of a checker whose assignment is over: never started again (spec Sec. 5.5.1, items 3 and 4)
+REPLACE_CAUSES = {
+    "owner_replace": "the owner replaced it",
+    "approach_ended": "its approach ended and it wrote its handoff note",
+    "replaced": "the cause was not recorded",
+}  # D-281: the ``stop_reason`` of a ``replaced`` student, with the phrase the console shows; ``replaced`` is the default of :meth:`Sessions.replace` and of records written before the cause was kept
+
+
+def stop_reason_of(record: ResumeRecord) -> str | None:
+    """Return the ``stop_reason`` to show for ``record``: none for a ``running`` agent, whose reason is only the last stop's (D-281).
+
+    The record keeps it on purpose: :meth:`Sessions.catch_up_text` tells a resumed agent when and why it was last stopped, and a start after a crash writes it.
+    """
+    return None if record.state == "running" else record.stop_reason
 
 
 def is_over(record: ResumeRecord) -> bool:
@@ -1657,8 +1670,16 @@ class Sessions:
             raise ValueError(f"only students can be replaced, not {agent_id!r}")
         return f"{match[1]}-g{int(match[2]) + 1}"
 
-    def replace(self, agent_id: str, *, wind_down: WindDown | None = None) -> str:
+    def replace(
+        self,
+        agent_id: str,
+        *,
+        reason: str = "replaced",
+        wind_down: WindDown | None = None,
+    ) -> str:
         """Stop a student for good (:meth:`stop` deregisters it), and create its successor; return the new id.
+
+        ``reason`` (a key of :data:`REPLACE_CAUSES`) is kept as the old record's ``stop_reason``, so the console can say why (D-281).
 
         The successor is the next generation on the same slot (spec Section 7, Plan L757):
         ``student1-g1`` gives ``student1-g2``. It is created, not started, and the running
@@ -1674,8 +1695,12 @@ class Sessions:
         Raises
         ------
         ValueError
-            If the agent is not a student, or its successor has started.
+            If the agent is not a student, its successor has started, or ``reason`` is not in :data:`REPLACE_CAUSES`.
         """
+        if reason not in REPLACE_CAUSES:
+            raise ValueError(
+                f"a replacement's cause is one of {sorted(REPLACE_CAUSES)}, not {reason!r}"
+            )
         new_id = self.successor(agent_id)
         if (self.state / "agents" / new_id / "resume.json").exists():
             successor = self.read_record(new_id)
@@ -1687,7 +1712,7 @@ class Sessions:
             if (
                 record.state != "replaced" or self.wind_down_file(agent_id).exists()
             ):  # not yet, or a crash left the wind-down pending
-                self.stop(agent_id, reason="replaced", state="replaced", wind_down=wind_down)  # fmt: skip
+                self.stop(agent_id, reason=reason, state="replaced", wind_down=wind_down)  # fmt: skip
             else:  # replaced already: an earlier stop may have failed before its deregistration
                 self.deregister(record.lab_api_agent_id, best_effort=True)
         self.create(new_id)

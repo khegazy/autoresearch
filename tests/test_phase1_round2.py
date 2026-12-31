@@ -331,7 +331,7 @@ def test_a_retired_student_is_asked_to_wind_down_by_the_one_path_of_the_owners_r
         if r[1] == "/api/v1/messages" and "wound_down" in r[2]["text"]
     ]
     assert len(asked) == 1 and "a fresh student takes over your slot" in asked[0]
-    assert states_of(rig) == {POSTDOC: ("running", None), S1: ("replaced", "replaced"), "student1-g2": ("running", None)}  # fmt: skip
+    assert states_of(rig) == {POSTDOC: ("running", None), S1: ("replaced", "approach_ended" if how == "retire" else "owner_replace"), "student1-g2": ("running", None)}  # fmt: skip
     assert (
         rig.sessions.read_record(S1).stopped_mid_turn is False
     )  # it answered: it had finished its step
@@ -362,7 +362,10 @@ def test_the_retirement_waits_in_a_worker_thread_not_in_the_cycle_and_is_begun_o
     assert held.wait(30) and rig.control.retire() == []  # under way: not begun again
     release.set()
     wait(futures, timeout=60)
-    assert states_of(rig)[S1] == ("replaced", "replaced") and rig.control.retire() == []
+    assert (
+        states_of(rig)[S1] == ("replaced", "approach_ended")
+        and rig.control.retire() == []
+    )
 
 
 def answer(rig, agent_id: str, *, quiet: threading.Event | None = None) -> None:
@@ -500,7 +503,7 @@ def test_a_replace_that_a_kill_interrupted_is_finished_once_by_the_cold_start(
         if list(REPLACE_POINTS).index(point) >= 4:
             rig.control.wind_down = lambda agent, seconds: True  # the agent answered
         killed.at(owner, where[1], after=where[2])
-    killed.run(lambda: rig.control.replace(S1))
+    killed.run(lambda: rig.control.replace(S1, "approach_ended"))
     if where is not None:
         assert killed.reached.wait(30), point
     else:
@@ -509,7 +512,7 @@ def test_a_replace_that_a_kill_interrupted_is_finished_once_by_the_cold_start(
             "the question",
         )
     new = restart(lab, request, {S1: NOTE_PATH})
-    assert states_of(new) == {POSTDOC: ("running", "lab_restart"), S1: ("replaced", "replaced"), "student1-g2": ("running", None)}  # fmt: skip
+    assert states_of(new) == {POSTDOC: ("running", "lab_restart"), S1: ("replaced", "approach_ended"), "student1-g2": ("running", None)}  # fmt: skip
     assert successor_starts(lab) == 1 and not new.sessions.wind_down_file(S1).exists()
     assert f"test-lab--{S1}" not in lab.containers()
     prompt = lab.container("test-lab--student1-g2")["command"][-1]
