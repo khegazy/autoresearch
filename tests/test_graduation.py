@@ -510,6 +510,41 @@ def test_an_empty_dot_file_in_the_reports_folder_is_not_a_report_but_one_with_te
     assert "gitkeep" not in text and "> a report saved under a dot name" in text and "report 1 (.hidden_report.md)" in text and "report 2 (a.md)" in text  # fmt: skip
 
 
+def test_a_dot_file_that_vanishes_during_the_listing_is_one_refused_report_not_a_refused_folder(
+    tmp_path, monkeypatch
+):
+    """D-281: the size check of the empty dot file rule runs per entry; an entry deleted between the listing and that check is refused alone."""
+    real = os.scandir
+
+    class Gone:
+        name = ".gone.md"
+
+        @staticmethod
+        def is_file(follow_symlinks=True):
+            return True
+
+        @staticmethod
+        def stat(follow_symlinks=True):
+            raise FileNotFoundError(".gone.md")
+
+    class Listing:
+        def __init__(self, fd):
+            self.scan = real(fd)
+
+        def __enter__(self):
+            return iter([*self.scan.__enter__(), Gone()])
+
+        def __exit__(self, *exc):
+            return self.scan.__exit__(*exc)
+
+    monkeypatch.setattr(
+        "autoresearch.graduation.os",
+        SimpleNamespace(**{**vars(os), "scandir": Listing}),
+    )  # the module's own ``os`` only: pathlib keeps the real ``scandir``
+    text = report(tmp_path, monkeypatch, lambda r: (r.mkdir(), (r / "a.md").write_text("the first report")))  # fmt: skip
+    assert "## the experience reports folder" not in text and "## report 1 (.gone.md)\n\nRefused" in text and "> the first report" in text  # fmt: skip
+
+
 def test_the_g6_row_counts_the_problems_the_professor_finished_and_no_other_request(
     tmp_path,
 ):

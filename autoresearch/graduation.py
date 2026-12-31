@@ -260,8 +260,16 @@ def experience_reports(folder: Path) -> list[tuple[str, str | None]]:
     finally:
         os.close(home)
     try:
+
+        def placeholder(entry: os.DirEntry) -> bool:
+            """Say whether ``entry`` is an empty dot file, a placeholder (``.gitkeep``) and not a report (D-280). An entry that vanished is no placeholder: it is refused below, alone (D-281)."""
+            try:
+                return entry.name.startswith(".") and entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_size == 0  # fmt: skip
+            except OSError:
+                return False
+
         with os.scandir(fd) as scan:
-            names = sorted(e.name for e in scan if not (e.name.startswith(".") and e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_size == 0))[:MAX_REPORTS]  # an empty dot file is a placeholder (``.gitkeep``), not a report (D-280)  # fmt: skip
+            names = sorted(e.name for e in scan if not placeholder(e))[:MAX_REPORTS]
         found = []
         for n, name in enumerate(names, 1):
             label = f"report {n}" + (
