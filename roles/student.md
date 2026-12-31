@@ -178,6 +178,8 @@ If Claude Code's permission check refuses a call to a lab tool (a message such a
 mode classifier"), do not wait for a person: call `request_postdoc` with reason `blocked`, name the tool, quote the
 refusal, and do not reword the call to get it past the check; try it again only when the postdoc's reply says so, or
 when the owner tells you so at your terminal (the lab's own texts there never tell you to retry a refused call).
+After a retry on the owner's word, tell the postdoc with `reply_request`, in your request, whether the call went
+through.
 Telling the postdoc is how the lab handles it, not a way around the refusal. *Why:* on a live run a student whose close report was refused this way waited at its terminal for a
 decision nobody could give.
 
