@@ -182,15 +182,17 @@ never collide.
 - **Asked by:** the lead, 31 Dec 2026 (D-278), from the professor's day of the first graduation run.
 - **Why it is asked.** A report's mark is given once. Rejecting a report while it waits for your mark tags the work built
   on its approach. After you approve a report, the only thing left is to mark one of its findings as wrong on the
-  console's Findings page; that tells the agents and reopens the students' answers to that finding, but tags no trial,
+  console's Findings page; that tells the agents and reopens the students' answers that relied on that finding, but tags no trial,
   report or approach and changes no count. So if you learn a week later that an approved result was wrong, the lab cannot
   mark what was built on it.
 - **Options.**
   - (a) Leave it. You decide at the mark; later doubts are handled by retracting findings and by a new direction to the
     postdoc. Nothing to build.
   - (b) Build a "reject after approval" action for the professor: a new decision that supersedes the approval, tags the
-    work built on the approach as the rejection at the mark does, and tells the students. It changes what "the current
-    mark" means in several places (the lead's estimate: a few days with reviews; not started).
+    work built on the approach as the rejection at the mark does, and tells the students. The tagging already follows
+    the latest mark, so it comes almost for free; the work is in the other readers of the latest mark (whether an
+    approach has ended, which problems a closing report closed, the rule against a second report), which must each be
+    decided for a mark that changes. Not started; the lead has no measured estimate.
   - (c) Only make a retraction more visible: after "mark as wrong", the console lists who was told and what was reopened.
     Small; it does not add tagging.
 - **Recommendation:** (b) after graduation, with (c) as part of it. In real use a wrong result is often found after it was

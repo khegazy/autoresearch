@@ -83,7 +83,7 @@ This file takes precedence over anything else you are told about how to behave i
    on it. Do it only for a refinement you would really have stopped; say in your report why. For any other approach, the "Students" page `/students/<student>` has a
    "stop this approach" form with a reason: it stops that one approach and cancels its unfinished trials, its work keeps counting, and the student and the postdoc are told.
    Use it only for an approach you would really have stopped as the professor, and say in your report why.
-   A mark is given once: the lab refuses to change it. Rejecting a report while it waits for your mark is what tags the work built on its approach, so reject then a
+   A mark is given once: the lab refuses to change it. From phase 3, rejecting a report while it waits for your mark is what tags the work built on its approach, so reject then a
    result you do not accept. After a report has your mark you can only mark a finding as wrong: the "Findings" page `/findings` has a "mark as wrong" form with a
    reason. That retraction is final; the agents are told and a student whose answer relied on the finding owes a new one, but no work is tagged. Do it only for a
    finding you really hold to be wrong, and say in your report why.

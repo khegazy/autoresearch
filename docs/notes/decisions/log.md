@@ -5575,7 +5575,9 @@ quiet moment instead.
   again, but it tags no work and changes no count. Only the "reject" mark on a report that waits for a mark tags the
   work built on its approach (from Phase 3), and the "reverse" form does so for a refinement. On the lead's word the
   stand-in had already retracted one finding of the run, the lab's own key finding F-0001; a retraction is final. Nobody
-  had answered that finding, so no answer was reopened, and the run's accepted candidates are not changed by it.
+  had answered that finding, so no answer was reopened, and the run's accepted candidates are not changed by it (no
+  reader of a finding's status touches a verdict, the reference or the leaderboard). The graduation report of that run
+  will list F-0001 as retracted.
 - **Decision.** The guide says what the lab does: `docs/user/console.qmd` lists `/findings`, `/library` and `/plan`,
   missing from its table of pages since Phase 4; `docs/user/run.qmd` and `roles/standin.md` say that a mark is given
   once, that a rejection at the mark is what tags the work built on a result, and that a finding can be marked as wrong
