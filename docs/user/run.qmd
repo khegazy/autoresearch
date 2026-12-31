@@ -167,8 +167,10 @@ how results are judged until you decide.
    - The postdoc's questions: answer or close.
    - Alerts: clear them, or raise one yourself.
    - Reports waiting for your mark: approve, reject or send back.
-     A mark cannot be changed once given. To reject a result later, open `/findings` and use the "mark as wrong" form
-     of the finding with a reason (see [the console's pages](console.qmd)).
+     A mark is given once and cannot be changed. From Phase 3, rejecting a report here also tags the work built on its
+     approach, so reject at this point a result you do not accept. After a report has your mark, you can still mark one
+     of its findings as wrong on `/findings`: the agents are told, but no work is tagged (see
+     [the console's pages](console.qmd)).
 3. Read the daily digest on `/digest` (written at `digest.time`, by default 07:00 America/Los_Angeles) and mark it
    read.
 4. If you set up pings, they arrive in batches (by default every 15 minutes). Urgent ones concern usage, the

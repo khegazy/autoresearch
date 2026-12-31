@@ -176,3 +176,24 @@ never collide.
 - **Lead's ruling while unanswered (30 Dec):** (a). Both readings are in D-273; the graduation report's G3 row gives the number of
   comparisons and says "owner to judge", and it cannot show the first reading, because the summary file was written again.
 - **Your answer:**
+
+## Q-GRAD-8. Should the professor be able to reject a result after its report is approved, with the work built on it tagged?
+
+- **Asked by:** the lead, 31 Dec 2026 (D-278), from the professor's day of the first graduation run.
+- **Why it is asked.** A report's mark is given once. Rejecting a report while it waits for your mark tags the work built
+  on its approach. After you approve a report, the only thing left is to mark one of its findings as wrong on the
+  console's Findings page; that tells the agents and reopens the students' answers to that finding, but tags no trial,
+  report or approach and changes no count. So if you learn a week later that an approved result was wrong, the lab cannot
+  mark what was built on it.
+- **Options.**
+  - (a) Leave it. You decide at the mark; later doubts are handled by retracting findings and by a new direction to the
+    postdoc. Nothing to build.
+  - (b) Build a "reject after approval" action for the professor: a new decision that supersedes the approval, tags the
+    work built on the approach as the rejection at the mark does, and tells the students. It changes what "the current
+    mark" means in several places (the lead's estimate: a few days with reviews; not started).
+  - (c) Only make a retraction more visible: after "mark as wrong", the console lists who was told and what was reopened.
+    Small; it does not add tagging.
+- **Recommendation:** (b) after graduation, with (c) as part of it. In real use a wrong result is often found after it was
+  approved. This is the lead's judgment, not a requirement of the plan.
+- **Lead's ruling while unanswered (31 Dec):** (a) for the graduation run; the guide now says what the lab does.
+- **Your answer:**
