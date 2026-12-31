@@ -1916,7 +1916,7 @@ class FlowTools:
     def expire_windows(self) -> None:
         """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2).
 
-        A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so, and its request is closed: no new approach starts on it, and no ``method_disagreement`` is raised.
+        A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its request is closed first, and its student is told (``request.replied``, as ``agree_approach`` tells it): no new approach starts on it, and no ``method_disagreement`` is raised.
         """
         proposed = [
             a
@@ -1934,10 +1934,9 @@ class FlowTools:
         for approach in proposed:
             if approach.problem in finished:
                 note = Amendment(at=utc_now(), text=f"{approach.problem} was finished before {approach.id} was agreed, so it is abandoned", reason="the problem was finished")  # fmt: skip
+                self.close_request(approach.student, "approach_note", "approach", approach.id)  # before the rewrite, as in close_replaced: a crash between them leaves a note that is still proposed, which the next pass abandons  # fmt: skip
                 self.rewrite(approach.model_copy(update={"status": "abandoned", "amendments": [*approach.amendments, note]}))  # fmt: skip
-                self.close_request(
-                    approach.student, "approach_note", "approach", approach.id
-                )
+                emit(self.sub.events, "request.replied", approach.id, f"{approach.id} is abandoned: {approach.problem} was finished before it was agreed; ask the postdoc for work on another problem", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip
             elif (
                 approach.id in since
                 and self.view.postdoc_turns(since[approach.id])

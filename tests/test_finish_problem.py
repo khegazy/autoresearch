@@ -208,6 +208,11 @@ def test_a_note_proposed_before_the_finish_is_not_agreed_after_it_and_the_step_a
     approach = find_record(lab.notebook, Approach, note)[0]
     assert approach.status == "abandoned" and approach.amendments[-1].text == f"P-001 was finished before {note} was agreed, so it is abandoned"  # fmt: skip
     assert [r.status for r in list_records(lab.notebook, Request) if r.fields.get("approach") == note] == ["closed"]  # fmt: skip
+    [told] = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied" and e["subject"] == note and e["data"]["by"] == "lab_manager"]  # fmt: skip
+    assert (
+        told["data"]["agent"] == lab.agent.lab_id
+        and "another problem" in told["summary"]
+    )  # the student is told
     assert decisions(lab, "method_disagreement") == [] and not [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "method.disagreement"]  # fmt: skip
 
 
