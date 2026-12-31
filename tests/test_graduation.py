@@ -29,6 +29,7 @@ from autoresearch.records import (
     IdeaNote,
     Intent,
     Response,
+    Subject,
     append_decision,
     cited_by,
     write_record,
@@ -37,7 +38,7 @@ from autoresearch.sealed import Entry, Sealed, write_sealed
 from autoresearch.submission import POOLED
 from scipy import stats
 
-from helpers import BIG_BUDGET
+from helpers import BIG_BUDGET, approve
 from test_baseline import (  # noqa: F401  (the fixture scores with the crafted child)
     CASES,
     crafted_child,
@@ -492,3 +493,38 @@ def test_after_a_reference_change_the_pool_runs_the_new_reference_and_only_its_r
         not (graduation / "noise_P-001.json").exists()
         and not (graduation / "boundary_P-001.json").exists()
     )
+
+
+def test_an_empty_dot_file_in_the_reports_folder_is_not_a_report_but_one_with_text_is(
+    tmp_path, monkeypatch
+):
+    """D-280: an empty placeholder such as ``.gitkeep`` is skipped, so it is neither listed nor counted; a dot file with text is a report."""
+
+    def make(r):
+        r.mkdir()
+        (r / ".gitkeep").write_text("")
+        (r / ".hidden_report.md").write_text("a report saved under a dot name")
+        (r / "a.md").write_text("the second report")
+
+    text = report(tmp_path, monkeypatch, make)
+    assert "gitkeep" not in text and "> a report saved under a dot name" in text and "report 1 (.hidden_report.md)" in text and "report 2 (a.md)" in text  # fmt: skip
+
+
+def test_the_g6_row_counts_the_problems_the_professor_finished_and_no_other_request(
+    tmp_path,
+):
+    """D-280: an approved ``problem_finished`` request counts; a rejected one, and an approved request of another type, do not."""
+    lab = make_p2(tmp_path, methods={}, noise_seeds=4)
+
+    def g6() -> str:
+        text = graduation_report(lab.notebook, lab.private / "state", None, "test-lab").read_text()  # fmt: skip
+        return next(row for row in text.splitlines() if row.startswith("| G6"))
+
+    def ask(type: str, target: str, change: dict) -> str:
+        return lab.sub.file_approval("postdoc", Subject(type=type, target=target, base="0" * 64, change=change))  # fmt: skip
+
+    assert "no problem finished" in g6()
+    approve(lab, ask("problem_finished", "P-001", {"reports": ["RP-001"]}))
+    approve(lab, ask("problem_finished", "P-002", {"reports": ["RP-002"]}), "reject")
+    approve(lab, ask("round_extension", "RQ-001", {"added_rounds": 1}))
+    assert "1 problem finished (P-001)" in g6()

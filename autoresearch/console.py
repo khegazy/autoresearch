@@ -197,6 +197,7 @@ STANDIN_HIDDEN_PROPOSALS = (
     *EVALUATION_CHANGES,
     "hidden_patch_run",
 )  # subject types whose proposal may name the ranking or the evaluation, and the patch that reads hidden cases
+APPROVAL_EFFECTS = {"problem_finished": "Approving finishes this problem: no new approach is taken on it, the approaches under way go on to their end, and the decision cannot be taken back."}  # D-280: what a decision does, written by the lab, shown with the request on "Needs you"; the lab's own text, so none of it is agent prose  # fmt: skip
 PAGES = ("/", "/needs", "/experiments", "/meetings", "/findings", "/library", "/plan", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/settings", "/pulls")  # fmt: skip
 # The pages with an id in the path, and what the id must look like (``records.WIDTH``). The id is checked here, before any
 # record or file is looked for, so no path is ever built from an unchecked string.
@@ -970,7 +971,7 @@ class Console:
                     text = lambda v: v if isinstance(v, str) else json.dumps(v, sort_keys=True)  # noqa: E731  # fmt: skip
                     rows = "".join(f"<tr><th>{t(k)}</th><td>{t(text(now[k]))}</td><td>{t(text(v))}</td></tr>" for k, v in sorted(s.change.items()))  # fmt: skip
                     view = f"<table><tr><th>field</th><th>now</th><th>proposed, written by {t(request.requested_by)}</th></tr>{rows}</table>"
-                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3>{view}{self.by(request.requested_by, request.note)}{self.study_html(request, self.by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3>{view}{f'<p>{APPROVAL_EFFECTS[s.type]}</p>' if s.type in APPROVAL_EFFECTS else ''}{self.by(request.requested_by, request.note)}{self.study_html(request, self.by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             for memo in needs["memos"]:
                 out.append(f"<h2>Refinement memo {t(memo.id)}</h2><article>{self.by(memo.originator, self.flow.fill(chr(10).join([*(f'{x.approach}: {x.reason}' for x in memo.refinements_underway), *(f'{x.approach} (ended): {x.reason}' for x in memo.refinements_ended), *(f'{x.item}: {x.recommendation}' for x in memo.direction_changes_waiting)])))}<p>Node-hours spent by each refinement: {t(', '.join(f'{a} {n / 1000:g}' for a, n in memo.refinements_spent.items()) or 'none')}. Waiting approvals: {t(', '.join(f'{i} ({ar})' for i, ar in memo.waiting_approvals.items()) or 'none')}.</p></article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
@@ -1525,6 +1526,7 @@ class Console:
             fields = '<p><input name="title" size="60" maxlength="120" placeholder="title (one line)"></p><p><textarea name="goal" rows="3" cols="60" maxlength="1000" placeholder="goal"></textarea></p>'  # fmt: skip
             out.append(f"<p>Changes take effect at once and are not approved.</p>{form('/direction', None, fields, ('set direction',))}")  # fmt: skip
         out.append("<h2>Problems</h2>")
+        finished = sub.closed_problems()  # once per page (D-280)
         for p in rec(Problem):
             pv = view.problem_view(p, None)
             gate = pv["next_trial_blocked_by"]
@@ -1549,7 +1551,7 @@ class Console:
                 )
                 box = f'<p><textarea name="waits_on" rows="2" cols="60" placeholder="one line for each problem it waits on, as P-002: the issue; empty clears it">{t(lines)}</textarea></p>'
                 waits = f"<p>Waits on: {t(', '.join(w['problem'] for w in pv['waits_on']) or 'no problem')}. While it waits its day clock is stopped.</p>{form('/waiting', {'problem': p.id}, box, ('set what it waits on',))}"  # fmt: skip
-            out.append(f"<article><h3>{self.link(p.id)}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>{waits}"
+            out.append(f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>{waits}"
                        f"<p>Pool left: {pool['node_hours']:g} node-hours, {pool['trials']} trials, {pool['days']} days. Next trial blocked by: {t(gate['code']) if gate else 'nothing'}.</p>"
                        f"<p>Current best: {t(best['candidate']) + ' (full score ' + fmt(best['full_rounded']) + ', rounded)' if best else 'the baseline'}. Students: {', '.join(self.link(s) for s in on) or 'none'}.</p>"
                        f'<p><a href="/experiments?problem={p.id}">experiments</a>, <a href="/leaderboard">leaderboard</a>, lab runs: {self.link(p.id)}</p>')  # fmt: skip
@@ -1681,7 +1683,7 @@ class Console:
                 if left
                 else "none"
             )
-            out.append(f"<p>{self.link(pv['problem'])}: allocation left {t(budget)}; next trial blocked by {t(gate['code']) if gate else 'nothing'}.</p>")  # fmt: skip
+            out.append(f"<p>{self.link(pv['problem'])}{' (finished)' if pv['finished'] else ''}: allocation left {t(budget)}; next trial blocked by {t(gate['code']) if gate else 'nothing'}.</p>")  # fmt: skip
         records = {a.id: a for a in rec(Approach)}
         current = self.current(v["approaches"])
         entries = sorted(
@@ -1716,6 +1718,7 @@ class Console:
             for s in sorted({a.student for a in approaches})
         }  # once per student per page
         entries = {e["approach"]: e for v in views.values() for e in v["approaches"]}
+        finished = sub.closed_problems()  # once per page (D-280)
         out = [f"<table><tr><th>problem</th><th>experiment</th><th>student</th><th>trying</th><th>flow status</th><th>trials</th><th>best configuration, {t(primary)} mean ± SD (n)</th><th>node-hours</th><th>summary</th><th>last trial</th></tr>"]  # fmt: skip
         subjects = [(a, entries.get(a.id)) for a in approaches] + [(p, None) for p in rec(Problem) if problem in (None, p.id) and student is None]  # fmt: skip
         for record, e in subjects:
@@ -1731,7 +1734,7 @@ class Console:
             is_approach = isinstance(record, Approach)
             out.append(
                 f"<tr><td>{self.link(record.problem if is_approach else record.id)}</td><td>{self.link(record.id)}{'' if is_approach else ' (lab runs)'}</td><td>{self.link(record.student) if is_approach else ''}</td>"
-                f"<td>{t(e['one_line']) if e else ''}</td><td>{t(e['flow_status']) if e else ''}</td>"
+                f"<td>{t(e['one_line']) if e else ''}</td><td>{t(e['flow_status']) if e else 'problem finished' if record.id in finished else ''}</td>"
                 f"<td>{t(', '.join(f'{n} {k}' for k, n in sorted(states.items())) or 'none')}</td>"
                 f"<td>{fmt(best['mean']) + ' ± ' + fmt(best['sd']) + ' (' + str(best['n']) + ')' if best else 'none'}</td><td>{charge / 1000:g}</td>"
                 f"<td>{self.summary_state(e, rec)}</td><td>{t(last)}</td></tr>"
@@ -1759,12 +1762,12 @@ class Console:
                 if e["approach"] == ident
             )
             charge = sub.spent(kinds=VISIBLE_KINDS, approach=ident)[0]
-            out.append(f'<p>{self.link(record.problem)}, student {self.link(record.student)}, branch {t(record.branch)}. Flow status: {t(e["flow_status"])}. Task now: {t(e["task"])}.</p>'
+            out.append(f'<p>{self.link(record.problem)}{" (finished)" if record.problem in sub.closed_problems() else ""}, student {self.link(record.student)}, branch {t(record.branch)}. Flow status: {t(e["flow_status"])}. Task now: {t(e["task"])}.</p>'
                        f'<div class="agent"><p class="by">approach note, written by {t(record.student)}, not checked by the lab</p><p>Claim: {t(record.claim)}</p><p>First decisive test: {t(record.first_decisive_test)}</p><p>Kill criterion: {t(record.kill_criterion)}</p></div>')  # fmt: skip
         else:
             charge = sub.spent(kinds=VISIBLE_KINDS, problem=ident, approach=None)[0]
             out.append(
-                f"<p>The lab's own runs on {self.link(ident)} (baseline, noise and the like): {t(record.question)}</p>"
+                f"<p>The lab's own runs on {self.link(ident)}{' (finished)' if ident in sub.closed_problems() else ''} (baseline, noise and the like): {t(record.question)}</p>"
             )
         running = sum(
             any(sub.state(x) in CANCELLABLE for x in c["trials"])
@@ -2044,7 +2047,8 @@ class Console:
         out = ["<h2>Directions</h2>"]
         out += [f"<article><h3>{t(d.id)}: {t(d.title)}</h3>{self.by(d.originator, d.goal)}<p class=\"by\">set at {t(d.created_at)}</p></article>" for d in sorted(rec(Direction), key=lambda d: (d.created_at, d.id), reverse=True)]  # fmt: skip
         out.append("<h2>Problems</h2>")
-        out += [f"<article><h3>{self.link(p.id)}</h3>{self.by(p.originator, f'Question: {p.question}\n\nSuccess test: {p.success_test}\n\nBaseline: {p.baseline}')}</article>" for p in sorted(rec(Problem), key=lambda p: (p.created_at, p.id), reverse=True)]  # fmt: skip
+        finished = self.sub.closed_problems()  # once per page (D-280)
+        out += [f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}</h3>{self.by(p.originator, f'Question: {p.question}\n\nSuccess test: {p.success_test}\n\nBaseline: {p.baseline}')}</article>" for p in sorted(rec(Problem), key=lambda p: (p.created_at, p.id), reverse=True)]  # fmt: skip
         out.append("<h2>Memos</h2>")
         for m in sorted(rec(Memo), key=lambda m: (m.created_at, m.id), reverse=True):
             refinements = "".join(

@@ -133,12 +133,13 @@ FORWARD_THEN_EXEC = (
     'pid=$!; sleep 0.2; kill -0 "$pid" || exit 1; exec "$@"'
 )
 # The first message of every start and resume (G24; Q-WAKE-1 (a): no ``/loop``, every start carries a prompt). The
-# stand-in has no ``lab_state`` tool, so it is told to follow its role file and read its inbox instead; the one text serves
-# its first start and a nudge for a new ping (D-091). Claude Code names the tool of an
+# stand-in has no ``lab_state`` tool, so it is told to follow its role and read its inbox instead; the one text serves
+# its first start and a nudge for a new ping (D-091). It is not told to read the role file: that lies outside its working
+# directories (D-081) and is already appended to its system prompt. Claude Code names the tool of an
 # MCP server ``mcp__<server>__<tool>`` (<https://code.claude.com/docs/en/mcp>, "Tool name format"), and defers its
 # schema until the model searches for it by name, so the prompt gives the full name.
 FIRST_PROMPT = "Call mcp__lab__lab_state and continue."
-STANDIN_PROMPT = "Read your role file and any new pings in /lab/inbox, then continue."
+STANDIN_PROMPT = "Follow your role (it is in your system prompt; a restart of the lab loads its current text), read any new pings in /lab/inbox, then continue."
 REHEARSAL_TOKEN = "REHEARSAL-NO-TOKEN"  # noqa: S105 - the content of the token file of a rehearsal without a Claude token (G40); no real claude may be started with it
 HANDOFF_PROMPT = "Read the handoff note {notebook}/{note}, then call mcp__lab__lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
