@@ -5502,4 +5502,35 @@ quiet moment instead.
   lead ran the lab-wide `stop` on the first graduation run (all five agents stopped by 12:13; the lab manager runs on; no job
   was left in the queue). The run had used 4.73 of its 6 node-hours, had 24 reports and one accepted candidate, which the
   judge had read as not the known improvement. `resume` continues it.
-- **Reverse if:** the owner answers Q-GRAD-6 (a) (then `resume`), or sets another ceiling in Q-GRAD-2.
+- **Reverse if:** the owner answers Q-GRAD-6 (a) (then `resume`), or sets another ceiling in Q-GRAD-2. Done in D-275: the owner set 80 and chose (b).
+
+**D-275. The ceiling is 80 node-hours with the site tests counted; 11 for each graduation run; runs 1 and 2 go at once (lead, 31 Dec 2026; the owner's answers to Q-GRAD-2 and Q-GRAD-6).**
+- **The owner's answers (31 Dec):** "You can increase the node hour limit to 80. This should answer Q-GRAD-2" and "Q-GRAD-6:
+  option b". So the ceiling for the whole test is 80 GPU node-hours, and the build's site tests count under it.
+- **What is left for graduation.** 80, less the old test lab's 43.06 and the site tests' 2.69 (D-274), is 34.25 node-hours.
+  Each of the three discovery runs gets a project budget of 11 (33 in all); 1.25 is kept as margin. The first run's 4.73
+  used before the pause is part of its 11. A problem's pool stays 10, as the criterion says; the other node-hour of a run is
+  for the lab's own checks. Any further site test spends from the same 80, so none is run unless the margin covers it.
+- **Runs 1 and 2 at once.** The build may hold 4 Slurm jobs (D-020), so each of the two instances has `jobs.total_max: 2`.
+  Neither `jobs.total_max` nor `budget.project` can change while a lab runs, so the first run's lab manager was restarted
+  with the new values and its agents resumed (31 Dec, 00:53 UTC); the second run started at 00:54 UTC. The third is made
+  and started when the first ends.
+- **Code of each run.** The first run keeps the code it started on (the merge of #155). The second and third run on `main`
+  after #157 and #158, from a second deployed checkout, so they have D-273's change (only four kinds of request wait for the
+  postdoc's batch). This is a difference between the runs: the first was slowed for some hours by the batching that D-273
+  narrowed. It is recorded here so that the graduation report can state it beside the G2 result.
+- **Not changed:** the threshold of G2 (fixed before any run), the acceptance rule, the hidden case set, two students a run.
+- **Reverse if:** the owner sets another ceiling or another split; or a run needs more than 11 (then it ends at its budget,
+  and the report says so).
+
+**D-276. A test that named 31 Dec 2026 as "later than now" failed when that day came (lead, 31 Dec 2026).**
+- **What happened.** CI failed on a documents-only pull request (#159). The test of `Sessions.last_turn` in
+  `tests/test_hunt_review.py` wrote a transcript entry stamped `2026-12-31T00:00:00Z` and expected it to be the newest
+  entry, "later than any entry the fake agent writes". The fake agent stamps its entries from the real clock, so from
+  31 Dec 2026, 00:00 UTC the fake agent's entry was the newer one. The code is right; the test held a date.
+- **Decision.** The test stamps its entry from the clock: half of `FUTURE_SKEW_S` after the present, which `last_turn`
+  believes and which is later than anything the fake agent wrote. No fixed date remains in it.
+- **Follow-up.** Other tests hold fixed times that the real clock will pass (1 800 000 000 s is 15 Jan 2027, 08:00 UTC)
+  and the year changes tomorrow. An audit of the tests for dependence on the real date is under way; its result is a
+  later entry.
+- **Reverse if:** never; a test must not depend on the day it runs.
