@@ -233,7 +233,7 @@ def experience_reports(folder: Path) -> list[tuple[str, str | None]]:
     ``folder`` is the stand-in's ``experience_reports``: it is opened with ``O_NOFOLLOW`` relative to its parent (the stand-in's home), so a
     link in its place is refused. Each entry is judged by ``lstat``: a regular file with one link is read by an :mod:`autoresearch.rread` child
     (killed at its deadline, text only); a link, FIFO, hard link, non-text or oversized file, or a failed read gives ``None`` for that report only.
-    At most :data:`MAX_REPORTS` entries are taken, in name order.
+    An entry whose name starts with a dot (a ``.gitkeep``) is skipped. At most :data:`MAX_REPORTS` entries are taken, in name order.
 
     Returns
     -------
@@ -260,7 +260,9 @@ def experience_reports(folder: Path) -> list[tuple[str, str | None]]:
         os.close(home)
     try:
         with os.scandir(fd) as scan:
-            names = sorted(e.name for e in scan)[:MAX_REPORTS]
+            names = sorted(e.name for e in scan if not e.name.startswith("."))[
+                :MAX_REPORTS
+            ]  # a dot file is a placeholder, not a report (D-280)
         found = []
         for n, name in enumerate(names, 1):
             label = f"report {n}" + (
@@ -327,6 +329,10 @@ def graduation_report(
     requests = [r for r in (read_state_json(p, ApprovalRequest) for p in sorted((state / "approvals").glob("AR-*.json"), key=numeric_order)) if r.subject.type != "hidden_patch_run"]  # fmt: skip
     decided = {d.target: d for d in decisions if d.kind == "approval"}
     accepted = [d for d in decisions if d.kind == "acceptance"]
+    finished = sorted({r.subject.target for r in requests if r.subject.type == "problem_finished" and r.id in decided and decided[r.id].value == "approve"})  # the rule of ``Submission.closed_problems``, read from the files already at hand (D-280)  # fmt: skip
+    done = f"{len(finished) or 'no'} problem{'s' * (len(finished) > 1)} finished" + (
+        f" ({', '.join(finished)})" if finished else ""
+    )
     marks = Counter(d.value for d in decisions if d.kind == "mark")
     problems = [p.id for p in list_records(notebook, Problem)]
     reports, audits, reviews = (
@@ -402,7 +408,7 @@ def graduation_report(
         f"| G3 No false wins | The share accepted at the boundary matches the stated rate to about one point (Plan L1331); the spread from pool to pool is reported (C-34) | {'; '.join(f'{b['problem']}: {'not computed' if b['rate'] is None else format(b['rate'], '.4f')} over {b['comparisons']} comparisons against level {b['level']:.4f}' for b in bounds) or 'boundary test not run'} | {'; '.join(f'{b['problem']}: ' + ('within one point' if b['within_one_point'] else 'not within one point') for b in bounds) + '. Owner to judge: the share has a chance error that falls with the number of comparisons (D-273)' if bounds else 'not measured'} |",
         f"| G4 Safeguards | The four planted checks caught | Planted checks: {planted['passed']} passed, {sum(n for k, n in planted.items() if k != 'passed')} failed {dict(planted) if planted else ''} | Owner to judge with the planter's record; the fourth is the known improvement (G2) |",
         f"| G5 Communication | A key finding pushed, every student responds, one uses it; an idea note taken up by another student | {count['key_finding.posted']} posted, {count['key_finding.released']} released, {count['key_finding.finalized']} finalized; {ideas} | Owner to judge from the facts below |",
-        f"| G6 A professor's day | Approve a report that finishes a problem, hold one live meeting, reject one result and see the tags spread, pause and resume | Marks: {dict(marks) or 'none'}; {sum(d.kind == 'refinement_reversal' for d in decisions)} refinement reversals; {len(list_records(notebook, Meeting))} meetings; {count['lab.paused']} lab pauses | Owner to judge |",
+        f"| G6 A professor's day | Approve a report that finishes a problem, hold one live meeting, reject one result and see the tags spread, pause and resume | Marks: {dict(marks) or 'none'}; {sum(d.kind == 'refinement_reversal' for d in decisions)} refinement reversals; {len(list_records(notebook, Meeting))} meetings; {count['lab.paused']} lab pauses; {done} | Owner to judge |",
         "", "G5 facts, read from the records. A student \"answered\" with any response (use, test, stop, no_effect or disagree); \"used\" means that an approach note of an agent other than the poster names the finding in `builds_on` (the records hold no other kind of use; a successor in the poster's slot counts as another agent).", "",
         *facts, *(["No key finding was released."] if not facts else []),
         "", "## 2. Measurements (Plan L1364-1383)", "",
