@@ -2016,7 +2016,7 @@ _CHANGE_KEYS = {
     ("round_extension", "any"): {"added_rounds"},
     ("problem_finished", "problem"): {
         "reports"
-    },  # D-279: the closing reports the professor approved
+    },  # D-279: the reports that ended an approach of the problem
     ("evaluation_change", "any"): {"proposal"},
     ("criteria_change", "any"): {"proposal"},
     ("ranking_change", "any"): {"proposal"},

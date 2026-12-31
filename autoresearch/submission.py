@@ -4208,7 +4208,8 @@ class Submission:
         """Return the problems the professor finished: the targets of the ``problem_finished`` requests (``FlowTools.finish_problem``) whose latest decision is ``approve`` (D-279).
 
         An approved closing report ends one approach (D-050), never the problem. The one rule of "finished": the opening runs, a move, a waiting
-        entry, a candidate, a fix pull and the file of new work (``FlowTools.check_shares``, ``write_approach_note``) all read this set.
+        entry, a candidate, a fix pull and the file of a new approach note (``FlowTools.write_approach_note``) all read this set. Approaches under
+        way go on to their end: their shares, trials, reports and candidates are not touched.
         """
         return {r.subject.target for r, d in self.approvals() if r.subject.type == "problem_finished" and d is not None and d.value == "approve"}  # fmt: skip
 

@@ -900,7 +900,7 @@ class LabView:
         sub = self.sub
         decisions = read_decisions(sub.decisions.path)
         mine = [a for a in list_records(sub.notebook, Approach) if a.student == student]
-        problems = self.problems_of(student)
+        problems, finished = self.problems_of(student), sub.closed_problems()
         reports = [
             r for r in list_records(sub.notebook, Report) if r.originator == student
         ]
@@ -927,7 +927,7 @@ class LabView:
             })  # fmt: skip
         marks = {r.id: current_mark(decisions, r.id) for r in reports}
         out = {
-            "problems": [self.problem_view(p, student) for p in problems],
+            "problems": [{**self.problem_view(p, student), "finished": p.id in finished} for p in problems],  # finished: the professor ended the problem (D-279); no new approach on it
             "approaches": entries,
             "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held", "over_allowance", "answered")],  # answered: the postdoc replied, the student acts (D-105)
             "approvals_waiting": [r.id for r in approvals],

@@ -19,7 +19,8 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
 
 1. **Call `lab_state` first**, at every start, after every wake-up, and whenever you are unsure what is going on.
    It tells you the problem's question and success test, your approach and its status, your budget, your trials in
-   flight, the gates that would block your next trial, your open requests, and the marks on your reports. *Why:*
+   flight, the gates that would block your next trial, your open requests, and the marks on your reports. A problem with `finished` true
+   is one the professor ended: the lab takes no new approach note on it, so ask the postdoc for work on another problem once your approach there has ended. *Why:*
    your conversation can be compacted or restarted at any time, and the lab, not your memory, holds the truth.
 2. **If a handoff note for your problem exists**, read it before anything else. It is the file
    `/lab/notebook/problems/<problem>/handoff.md`; the lab's first message to you may name it. Then read the problem statement and the latest reports. *Why:* the

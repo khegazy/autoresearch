@@ -69,7 +69,7 @@ def test_finish_problem_refuses_what_is_not_a_finished_problem(tmp_path):
     mark(lab, "RP-051", stage="screen")
     mark(lab, "RP-052", problem="P-002")
     mark(lab, "RP-053", value="accepted_by_postdoc")
-    mark(lab, "RP-054", value="rejected_by_professor")
+    mark(lab, "RP-054", value="sent_back_by_professor", stage="full")
     refused(
         lab,
         POSTDOC,
@@ -102,8 +102,9 @@ def test_finish_problem_refuses_what_is_not_a_finished_problem(tmp_path):
         "RP-052",
         "RP-053",
         "RP-054",
-    ):  # a screen report, another problem's, one not approved, one rejected
-        assert report in refused(lab, POSTDOC, "finish_problem", "invalid", problem="P-001", reports=["RP-050", report], reason="r")  # fmt: skip
+    ):  # a screen report, another problem's, one the postdoc accepted, one sent back: none ended an approach
+        assert "ended an approach" in refused(lab, POSTDOC, "finish_problem", "invalid", problem="P-001", reports=["RP-050", report], reason="r")  # fmt: skip
+    assert "once" in refused(lab, POSTDOC, "finish_problem", "invalid", problem="P-001", reports=["RP-050", "RP-050"], reason="r")  # fmt: skip
     refused(
         lab,
         lab.agent,
@@ -147,22 +148,42 @@ def test_an_approval_closes_the_problem_and_a_rejection_or_send_back_does_not(tm
     assert decisions(lab, "pool_extension") == []
 
 
-def test_a_finished_problem_refuses_a_raised_share_and_a_new_approach_note_but_allows_a_lowered_share(
+def test_a_finished_problem_refuses_a_new_approach_note_and_leaves_the_approaches_under_way(
     tmp_path,
 ):
     lab = make_phase1(tmp_path)  # student1 holds 5 node-hours and 50 trials
-    raised = {"problem": "P-001", "student": PEER.lab_id, "node_hours": 1, "trials": 1}
-    assert lab.call(POSTDOC, "allocate_budget", **raised)["ok"]  # open before
+    before = lab.call(lab.agent, "lab_state")["problems"]
+    assert [p["finished"] for p in before] == [False]
     finish_problem(lab)
-    assert "finished" in refused(
-        lab, POSTDOC, "allocate_budget", "invalid", **{**raised, "node_hours": 2}
-    )
-    assert "finished" in refused(lab, POSTDOC, "allocate_budget", "invalid", **{**raised, "student": "student1-g1", "node_hours": 6, "trials": 50})  # fmt: skip
-    assert lab.call(POSTDOC, "allocate_budget", **{**raised, "student": "student1-g1", "node_hours": 4, "trials": 40})["ok"]  # fmt: skip
-    assert "finished" in refused(
-        lab, lab.agent, "write_approach_note", "invalid", **APPROACH
-    )
-    assert lab.call(lab.agent, "amend_approach", approach="A-001", text="a smaller step", reason="r")["ok"]  # an approach already running is left alone  # fmt: skip
+    assert [p["finished"] for p in lab.call(lab.agent, "lab_state")["problems"]] == [
+        True
+    ]  # a student can see it
+    reason = refused(lab, lab.agent, "write_approach_note", "invalid", **APPROACH)
+    assert "finished" in reason and "another problem" in reason
+    share = {"problem": "P-001", "node_hours": 6, "trials": 60}
+    assert lab.call(POSTDOC, "allocate_budget", student="student1-g1", **share)[
+        "ok"
+    ]  # a raised share is not refused
+    assert lab.call(POSTDOC, "allocate_budget", student=PEER.lab_id, node_hours=1, trials=1, problem="P-001")["ok"]  # fmt: skip
+    assert lab.call(lab.agent, "amend_approach", approach="A-001", text="a smaller step", reason="r")["ok"]  # an approach under way is left alone  # fmt: skip
+
+
+def test_a_handed_approach_on_a_finished_problem_can_go_on(tmp_path):
+    """A replaced student's running approach goes to its successor, which needs a share of the finished problem from ``allocate_budget``."""
+    lab = make_phase1(tmp_path)
+    finish_problem(lab)
+    lab.agent_states[lab.agent.lab_id] = "replaced"
+    lab.agent_states["student1-g2"] = "running"
+    assert "allocate_budget" in lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
+    assert lab.call(POSTDOC, "allocate_budget", problem="P-001", student="student1-g2", node_hours=1, trials=1)["ok"]  # fmt: skip
+
+
+def test_a_problem_whose_only_approach_was_rejected_can_be_finished(tmp_path):
+    lab = make_phase1(tmp_path)
+    mark(
+        lab, "RP-054", value="rejected_by_professor", stage="full"
+    )  # a rejected report ends its approach (``approach_ended``)
+    assert file(lab, reports=("RP-054",))["ok"]
 
 
 @pytest.mark.parametrize("who", ["professor", "stand_in"])

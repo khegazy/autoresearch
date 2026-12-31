@@ -466,10 +466,10 @@ class ExtendPool(Strict):
 
 
 class FinishProblem(Strict):
-    """Ask the professor to finish a problem as a whole, naming the closing reports he approved."""
+    """Ask the professor to finish a problem as a whole, naming the reports of it that ended an approach."""
 
     problem: ident("P")
-    reports: list[ident("RP")] = Field(min_length=1, max_length=20)
+    reports: list[ident("RP")] = Field(min_length=1, max_length=20, description="The reports of the problem that ended an approach: an approved closing report, or a report the professor rejected. At least one; each once.")  # fmt: skip
     reason: Annotated[Prose, Field(min_length=1, max_length=600)]
 
 
@@ -1684,7 +1684,7 @@ class FlowTools:
         if problem.id in sub.closed_problems():
             raise Refusal(
                 "invalid",
-                f"{problem.id} is finished: the professor approved ending it, so no new approach is taken",
+                f"{problem.id} is finished: the professor approved ending it, so no new approach is taken on it. Ask the postdoc for work on another problem (request_postdoc)",
             )  # D-279
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
@@ -3407,11 +3407,8 @@ class FlowTools:
         left = problem.id in self.sub.left_problems(
             student
         )  # a student that moved away from the problem (``answer_move``)
-        finished = (
-            problem.id in self.sub.closed_problems()
-        )  # a finished problem takes no new work either (D-279)
-        if (state == "replaced" or left or finished) and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
-            raise Refusal("invalid", f"{problem.id} is finished; a share there may only be lowered" if finished else f"{student} moved away from {problem.id}; its share there may only be lowered" if left else f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
+        if (state == "replaced" or left) and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{student} moved away from {problem.id}; its share there may only be lowered" if left else f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
             raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
 
@@ -3668,21 +3665,27 @@ class FlowTools:
         )
 
     def finish_problem(self, agent: Agent, a: FinishProblem) -> dict[str, Any]:
-        """Ask the professor to finish a problem as a whole: a ``problem_finished`` approval request naming its approved closing reports (D-279).
+        """Ask the professor to finish a problem as a whole: a ``problem_finished`` approval request naming the reports of it that ended an approach (D-279).
 
-        A closing report ends one approach (D-050); only this request, once approved, closes the problem (``Submission.closed_problems``).
-        Refused: a problem that is finished already (``invalid``), and a report that is not a ``close``-stage report of the problem whose
-        current mark is ``approved_by_professor`` (``invalid``; an unknown one is ``not_found``).
+        A report ends an approach when the professor approved it as a closing report or rejected it (``approach_ended``, D-050); only this
+        request, once approved, finishes the problem (``Submission.closed_problems``). Refused (``invalid``): a problem that is finished
+        already, a report listed twice, and a report that is not a report of the problem that ended an approach (an unknown one is ``not_found``).
         """
         sub = self.sub
         problem, body = sub.find(Problem, a.problem)
         if problem.id in sub.closed_problems():
             raise Refusal("invalid", f"{problem.id} is finished already")
+        if len(set(a.reports)) < len(a.reports):
+            raise Refusal("invalid", "list each report once")
         marks = read_decisions(sub.decisions.path)
         for report_id in a.reports:
             report, _ = sub.find(Report, report_id)
-            if (report.problem, report.stage, getattr(current_mark(marks, report_id), "value", None)) != (problem.id, "close", "approved_by_professor"):  # fmt: skip
-                raise Refusal("invalid", f"{report_id} is not a closing report of {problem.id} that the professor approved")  # fmt: skip
+            if (
+                report.problem != problem.id
+                or not (mark := current_mark(marks, report_id))
+                or not approach_ended(report, mark)
+            ):
+                raise Refusal("invalid", f"{report_id} is not a report of {problem.id} that ended an approach (an approved closing report, or a report the professor rejected)")  # fmt: skip
         return self.ask_approval(
             agent,
             Subject(
