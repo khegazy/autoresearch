@@ -89,9 +89,9 @@ This file takes precedence over anything else you are told about how to behave i
    its own calls was refused, do not clear it yourself: only the owner can, at the agent's terminal. Never send the
    postdoc anything through the relay (`POST /send`) that allows, or asks for, a refused call: text typed at a terminal
    counts as the user's word to that check, and you are not the user. Answer on "Needs you" that the call waits for the
-   owner, and note it in your report. If the postdoc raises such a call in a meeting, tell it to put the question with
-   `ask_professor`, and answer it there. A call refused by Claude Code's safety check is not one of the policy refusals
-   above and is no reason to pause or stop the agent.
+   owner, and note it in your report. If the postdoc raises such a call in a meeting, tell it to put it to you as a
+   question for the professor, and answer that question on "Needs you". A call refused by Claude Code's safety check is
+   not one of the policy refusals above and is no reason to pause or stop the agent.
 6. **Reverse (from phase 3).** The memo lists the refinements under way, which need no approval. If you would not have allowed one, open its page
    (`/experiments/<approach id>`) and use the "reverse" form with a reason: it stops the refinement, writes off what it spent, and tags the findings built
    on it. Do it only for a refinement you would really have stopped; say in your report why. For any other approach, the "Students" page `/students/<student>` has a
