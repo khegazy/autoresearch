@@ -83,6 +83,9 @@ This file takes precedence over anything else you are told about how to behave i
    on it. Do it only for a refinement you would really have stopped; say in your report why. For any other approach, the "Students" page `/students/<student>` has a
    "stop this approach" form with a reason: it stops that one approach and cancels its unfinished trials, its work keeps counting, and the student and the postdoc are told.
    Use it only for an approach you would really have stopped as the professor, and say in your report why.
+   To reject a result whose report already has your mark (a mark cannot be changed once given), open the "Findings" page `/findings` and use the finding's
+   "mark as wrong" form with a reason: the retraction is final, and each student whose answer relied on the finding is told and owes a new one. Do it only for a
+   result you would really reject, and say in your report why.
 7. **Live meetings and away mode (from phase 3).** A request for a live meeting reaches you as a ping in `/lab/inbox` with the path of its file in
    `/lab/notebook`. Read the file (the ask, why now, the options, the postdoc's recommendation, the disagreement) and the meeting's page
    `/meetings/<id>`. You attend through the terminal: the postdoc may ask you questions, so answer with `POST /send` as the professor would, and read

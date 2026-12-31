@@ -239,7 +239,7 @@ def test_the_roles_carry_the_phase_3_duties():
             "`submit_position`", "`owes_position`",  # P3-MT
             "`budget_refinement`", "`comparison` true", "`refines`", "`ablates`",  # P3-CAP
         ],
-        "standin": ["not listed there but reaches you by ping and on `/meetings`", "Alerts section of \"Needs you\"", "`direction_change`", "`/meetings/<id>`", '"decide" form', '"Away mode" form', '"reverse" form', "`POST /send`"],  # P3-DC-c, P3-MT, P3-AW
+        "standin": ["not listed there but reaches you by ping and on `/meetings`", "Alerts section of \"Needs you\"", "`direction_change`", "`/meetings/<id>`", '"decide" form', '"Away mode" form', '"reverse" form', '"mark as wrong" form', "`POST /send`"],  # P3-DC-c, P3-MT, P3-AW; D-278
         "skeptic": ["`submit_critique`", "`assignment.kind` `meeting`"],  # P3-MT
     }  # fmt: skip
     for role, phrases in must.items():

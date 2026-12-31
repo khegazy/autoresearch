@@ -5562,3 +5562,24 @@ quiet moment instead.
   could fail; the test now takes the date before the loop starts and allows that day and the day at its end (by reading;
   not reproduced).
 - **Reverse if:** never.
+
+**D-278. The professor's day (check G6) showed that the guide does not say how to reject a result after its report is marked (lead, 31 Dec 2026).**
+- **What happened.** In the first graduation run the stand-in was asked, as the owner would ask, to run the lab for a day:
+  approve a report that finishes a problem, hold one live meeting, reject one result and check that the work built on it
+  is tagged, pause and resume. It held the meeting and approved reports. For the rejection it chose a report it had
+  approved earlier and tried to change its mark; the console refused ("is not waiting for a mark"), and it concluded that
+  an approved result cannot be rejected. The lab has the action: the console's Findings page (`/findings`, D-229) has a
+  "mark as wrong" form on each finding, which retracts it for good and makes each student whose answer relied on it
+  answer again. Neither the user guide nor the stand-in's role named that page.
+- **Decision.** Documents only. `docs/user/console.qmd` lists `/findings`, `/library` and `/plan`, which were missing
+  from its table of pages since Phase 4; `docs/user/run.qmd` and `roles/standin.md` say that a mark cannot be changed and
+  that a later rejection is the finding's "mark as wrong" form; `tests/test_roles.py` pins the phrase. The lead told the
+  stand-in of the page, as the owner would, and asked it to say whether it could have come upon the page alone.
+- **Also seen, recorded for the graduation report, not changed.** (1) The console pauses and resumes one agent at a
+  time; pausing the whole lab is the `pause` command, which a stand-in does not have, so it paused each agent in turn.
+  The guide said "the same buttons are on the console's Agents page"; it now says they are for one agent at a time.
+  (2) Claude Code shows a suggested next prompt in an agent's empty input line; the stand-in, looking at the postdoc's
+  terminal, took such lines for something typed by someone. (3) A student that replaced another during the wind-down had
+  nothing to do and was stopped and let go by the stop gate four times in twenty minutes.
+- **Reverse if:** the owner wants a mark to be changeable after it is given, or a "pause all" button in the console
+  (neither is built).

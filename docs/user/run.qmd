@@ -167,6 +167,8 @@ how results are judged until you decide.
    - The postdoc's questions: answer or close.
    - Alerts: clear them, or raise one yourself.
    - Reports waiting for your mark: approve, reject or send back.
+     A mark cannot be changed once given. To reject a result later, open `/findings` and use the "mark as wrong" form
+     of the finding with a reason (see [the console's pages](console.qmd)).
 3. Read the daily digest on `/digest` (written at `digest.time`, by default 07:00 America/Los_Angeles) and mark it
    read.
 4. If you set up pings, they arrive in batches (by default every 15 minutes). Urgent ones concern usage, the
@@ -198,7 +200,8 @@ something about the hidden cases. The console refuses a pasted number, but it ca
 
 ### 7. Pause, resume or replace agents, or void a review {#pause}
 
-You control the agents without stopping the lab manager. The same buttons are on the console's Agents page.
+You control the agents without stopping the lab manager. The console's Agents page has the same buttons for one agent at
+a time; pausing or resuming the whole lab at once is done with the commands below.
 
 ::: {.callout-note collapse="true" title="Exact steps"}
 1. Pause every agent, or one. A pause ends the containers at once but keeps the conversations. Trials already in
