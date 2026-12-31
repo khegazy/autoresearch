@@ -36,6 +36,7 @@ from autoresearch.submission import CANCELLABLE, SubmitTrial
 from helpers import (
     PROXY_AGENTS,
     SUBMISSION_LAB,
+    approve,
     init_project,
     make_agent,
     make_phase1,
@@ -108,15 +109,6 @@ def candidate(lab, number=1, approach="A-001"):
     return record.id
 
 
-def approve(lab, ar, value="approve"):
-    from autoresearch.records import ApprovalRequest, read_state_json
-
-    found = read_state_json(
-        lab.private / "state" / "approvals" / f"{ar}.json", ApprovalRequest
-    )
-    append_decision(lab.decisions, kind="approval", by="professor", target=ar, value=value, request_sha256=found.sha256, **({"reason": "no"} if value != "approve" else {}))  # fmt: skip
-
-
 # ---------------------------------------------------------------------------- transport
 
 
@@ -130,7 +122,7 @@ def test_each_role_is_offered_its_own_flow_tools_and_refused_the_others(tmp_path
         "reply_request",
         "submit_report",
     }
-    postdoc = {"agree_approach", "record_verdict", "ask_professor", "raise_alert", "clear_alert", "allocate_budget", "extend_pool", "write_problem_statement", "write_digest_commentary", "reply_request"}  # fmt: skip
+    postdoc = {"agree_approach", "record_verdict", "ask_professor", "raise_alert", "clear_alert", "allocate_budget", "extend_pool", "finish_problem", "write_problem_statement", "write_digest_commentary", "reply_request"}  # fmt: skip
     for role, agent in PROXY_AGENTS.items():
         names = {t["name"] for t in lab.list(agent)}
         assert (students | postdoc) & names == {

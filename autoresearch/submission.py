@@ -4205,9 +4205,12 @@ class Submission:
             emit(self.events, "problem.opening_waits", problem, f"the opening runs of {problem} wait for {need}", data={"agent": "postdoc", "cause": cause})  # fmt: skip
 
     def closed_problems(self) -> set[str]:
-        """Return the problems the professor closed: those with an ``approved_by_professor`` closing report."""
-        marks = read_decisions(self.decisions.path)
-        return {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
+        """Return the problems the professor finished: the targets of the ``problem_finished`` requests (``FlowTools.finish_problem``) whose latest decision is ``approve`` (D-279).
+
+        An approved closing report ends one approach (D-050), never the problem. The one rule of "finished": the opening runs, a move, a waiting
+        entry, a candidate, a fix pull and the file of new work (``FlowTools.check_shares``, ``write_approach_note``) all read this set.
+        """
+        return {r.subject.target for r, d in self.approvals() if r.subject.type == "problem_finished" and d is not None and d.value == "approve"}  # fmt: skip
 
     def open_problems(self, methods: dict[str, PlantedMethod] | None) -> None:
         """From phase 2, give each open problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).

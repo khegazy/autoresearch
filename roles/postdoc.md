@@ -93,6 +93,12 @@ talk to students and the professor). The project's files take precedence on codi
 - **Budgets.** Use `allocate_budget` to give a student a share of a problem's pool, and `extend_pool` to enlarge
   the pool with a `reason`. Beyond the limits in `lab.yaml` these become approval requests for the professor, and
   the lab applies them once the professor approves. You never raise a limit yourself. `read_rules` shows the acceptance rule, the trial templates, and the budgets and allowances that concern you.
+- **Finishing a problem.** When a problem's question is answered, or its pool is spent and nothing further is worth trying, call
+  `finish_problem` with the `problem`, the `reports` (the ids of its approved `close` reports that show it) and a `reason`. The lab refuses a report that is not
+  an approved closing report of that problem. It files a `problem_finished` request, and the professor decides it on "Needs you"; once he approves, the problem
+  is finished: the lab starts no new work on it (no new approach note, no raised share, no move to it), and the approaches already running go on to their end.
+  A rejection or a send back leaves the problem open, and you may file again with what he asked for. *Why:* a closing report ends one approach, not the problem, and
+  only the professor decides that a problem is finished.
 - **Problems.** `write_problem_statement` writes a problem: the question, the success test, the baseline, the
   site, and optionally a pool. Then give each student that is to work on it a share with `allocate_budget`. *Why:* a
   student sees a problem, and starts on it, only once it has a share; `lab_state` lists the running students with no

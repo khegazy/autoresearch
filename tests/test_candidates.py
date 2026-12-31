@@ -43,6 +43,7 @@ from helpers import (
     ROOMY,
     SUBMISSION_LAB,
     Clock,
+    finish_problem,
     make_phase1,
     orphans_go_to_init,
     submit,
@@ -1349,8 +1350,7 @@ def test_a_problem_whose_opening_runs_are_not_finished_or_that_is_closed_is_refu
     refused = nominate(lab, problem="P-002")
     assert refused["code"] == "invalid" and "not open" in refused["reason"] and not lab.sub.reservations  # fmt: skip
     lab.sub.ready.add("P-002")
-    lab.write_report("RP-001", stage="close", problem="P-002")
-    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    finish_problem(lab, "P-002")
     closed = nominate(lab, problem="P-002")
     assert closed["code"] == "invalid" and "not open" in closed["reason"] and lab.tools.candidates() == []  # fmt: skip
 

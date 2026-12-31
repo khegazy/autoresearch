@@ -416,7 +416,7 @@ class LabView:
     def awaiting_professor(self) -> set[str]:
         """Return the agents that wait for the professor (:meth:`~autoresearch.control.Control.away_cycle`, away mode, Phase 3).
 
-        The originator of a problem-finishing (``close``) report whose latest mark is the postdoc's acceptance, which is what
+        The originator of an approach-closing (``close``) report whose latest mark is the postdoc's acceptance, which is what
         the console's "Needs you" page lists; and the convener of a meeting the professor was asked to or attends that is not closed.
         """
         reports = (r for r in reports_awaiting_professor(list_records(self.sub.notebook, Report), read_decisions(self.sub.decisions.path)) if r.stage == "close")  # fmt: skip

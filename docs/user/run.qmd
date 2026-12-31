@@ -162,8 +162,8 @@ how results are judged until you decide.
 ::: {.callout-note collapse="true" title="Exact steps"}
 1. Open the dashboard (`/`). Its top line counts what needs you.
 2. Open `/needs`. It lists, each with its own form:
-   - Approval requests (large spending, or a change to how results are judged): approve, reject or send back, with a
-     reason.
+   - Approval requests (large spending, a change to how results are judged, or the postdoc's request to finish a problem): approve, reject or send back, with a
+     reason. A `problem_finished` request names the closing reports you approved; approving it ends all new work on that problem, and an approved closing report alone does not.
    - The postdoc's questions: answer or close.
    - Alerts: clear them, or raise one yourself.
    - Reports waiting for your mark: approve, reject or send back.

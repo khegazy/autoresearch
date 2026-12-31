@@ -465,6 +465,14 @@ class ExtendPool(Strict):
     review_node_hours: float | None = Field(None, ge=0, description="Phase 2: node-hours to add to the problem's review budget (checkers' trials). Always asks the professor; the pool values above stay as they are if you give the current ones.")  # fmt: skip
 
 
+class FinishProblem(Strict):
+    """Ask the professor to finish a problem as a whole, naming the closing reports he approved."""
+
+    problem: ident("P")
+    reports: list[ident("RP")] = Field(min_length=1, max_length=20)
+    reason: Annotated[Prose, Field(min_length=1, max_length=600)]
+
+
 class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
     """The A fields of a problem and its body."""
 
@@ -822,6 +830,7 @@ class FlowTools:
             Tool("clear_alert", p, 1, ClearAlert, self.clear_alert),
             Tool("allocate_budget", p, 1, AllocateBudget, self.allocate_budget),
             Tool("extend_pool", p, 1, ExtendPool, self.extend_pool),
+            Tool("finish_problem", p, 1, FinishProblem, self.finish_problem),
             Tool("write_problem_statement", p, 1, WriteProblemStatement, self.write_problem_statement),
             Tool("write_digest_commentary", p, 1, WriteDigestCommentary, self.write_digest_commentary),
             Tool("write_direction", p, 3, WriteDirection, self.write_direction_tool),
@@ -1144,7 +1153,7 @@ class FlowTools:
         return {"fields": fields, "text": " ".join([intent.text, *fields.values()])}
 
     def preflight_due(self, intent: Intent) -> tuple[set[str], set[str]]:
-        """Return the ids an intent's pre-flight must answer: its stored matches, and every other problem that existed when it was posted (no tool closes a problem before Phase 3)."""
+        """Return the ids an intent's pre-flight must answer: its stored matches, and every other problem that existed when it was posted (a finished problem too, D-279)."""
         others = {
             p.id
             for p in list_records(self.sub.notebook, Problem)
@@ -1672,6 +1681,11 @@ class FlowTools:
                 "invalid",
                 f"{problem.id} is not a problem you work on: you moved away from it",
             )
+        if problem.id in sub.closed_problems():
+            raise Refusal(
+                "invalid",
+                f"{problem.id} is finished: the professor approved ending it, so no new approach is taken",
+            )  # D-279
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
             raise Refusal("invalid", f"template {a.template!r} is not one of the lab's, or {a.trial_steps} steps are more than its maximum")  # fmt: skip
@@ -3393,8 +3407,11 @@ class FlowTools:
         left = problem.id in self.sub.left_problems(
             student
         )  # a student that moved away from the problem (``answer_move``)
-        if (state == "replaced" or left) and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
-            raise Refusal("invalid", f"{student} moved away from {problem.id}; its share there may only be lowered" if left else f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
+        finished = (
+            problem.id in self.sub.closed_problems()
+        )  # a finished problem takes no new work either (D-279)
+        if (state == "replaced" or left or finished) and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{problem.id} is finished; a share there may only be lowered" if finished else f"{student} moved away from {problem.id}; its share there may only be lowered" if left else f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
             raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
 
@@ -3650,6 +3667,33 @@ class FlowTools:
             a.reason,
         )
 
+    def finish_problem(self, agent: Agent, a: FinishProblem) -> dict[str, Any]:
+        """Ask the professor to finish a problem as a whole: a ``problem_finished`` approval request naming its approved closing reports (D-279).
+
+        A closing report ends one approach (D-050); only this request, once approved, closes the problem (``Submission.closed_problems``).
+        Refused: a problem that is finished already (``invalid``), and a report that is not a ``close``-stage report of the problem whose
+        current mark is ``approved_by_professor`` (``invalid``; an unknown one is ``not_found``).
+        """
+        sub = self.sub
+        problem, body = sub.find(Problem, a.problem)
+        if problem.id in sub.closed_problems():
+            raise Refusal("invalid", f"{problem.id} is finished already")
+        marks = read_decisions(sub.decisions.path)
+        for report_id in a.reports:
+            report, _ = sub.find(Report, report_id)
+            if (report.problem, report.stage, getattr(current_mark(marks, report_id), "value", None)) != (problem.id, "close", "approved_by_professor"):  # fmt: skip
+                raise Refusal("invalid", f"{report_id} is not a closing report of {problem.id} that the professor approved")  # fmt: skip
+        return self.ask_approval(
+            agent,
+            Subject(
+                type="problem_finished",
+                target=problem.id,
+                base=record_sha256(problem, body),
+                change={"reports": a.reports},
+            ),
+            a.reason,
+        )
+
     def check_open_asks(self, agent: Agent) -> None:
         """Refuse with ``too_many_open`` when the caller's open questions and approval requests are at ``communication.max_open_requests``: the one limit of :meth:`ask_approval`, which :meth:`write_idea_card` also checks before it writes anything."""
         if self.open_asks(agent.lab_id) >= self.sub.lab.communication.max_open_requests:
@@ -3742,7 +3786,7 @@ class FlowTools:
         and the postdoc too when it did not make the change. The decision log is what the clock reads, so a crash between the two writes leaves the clock right and
         :meth:`step` brings the record to the decision and tells what the dead call had not told. A crash after the record and before the news loses only the news (the
         record and the clock are right, and nothing marks the news as missing). A call repeated after a crash writes what is missing and no second decision; one that changes nothing
-        writes and tells nothing. A completion summary of a problem waited on (a closing report the professor approved) closes that problem, so it needs no prompt of its own:
+        writes and tells nothing. A problem waited on that the professor finished (an approved ``problem_finished`` request, D-279) is closed, so the entry needs no prompt of its own:
         :meth:`step` removes the entry and tells the postdoc and the students.
 
         Raises
@@ -3975,6 +4019,8 @@ class FlowTools:
     def apply_approved(self) -> None:
         """Apply each approved allocation, pool extension and (from phase 3) direction change once, and close each decided direction change; apply each approved round extension (``round_extension``, phase 3, C-45).
 
+        An approved ``problem_finished`` request (D-279) is not carried out here: it is the decision itself (``Submission.closed_problems`` reads it).
+
         An extension writes the larger of the requested and the current pool values, so an approval that arrives after another extension
         cannot lower the pool. A ``direction_change`` (D-223, D-224) is either a cut of the professor's share (its ``change`` holds ``student`` and the
         allocation, applied as an allocation) or new values for the locked fields of a problem, direction or idea card (written, the item keeping its
@@ -4193,7 +4239,7 @@ class FlowTools:
             back[c.approach][1] += refund["trials"]
 
     def step(self) -> None:
-        """One pass of what moves by itself: objection windows, approved budgets, replaced or moved students' unused shares, from phase 3 the cross-problem refunds (:meth:`credit_refunds`), from phase 2 the findings (:meth:`step_findings`), and from phase 3 the removal of a closed problem from every ``waits_on``; call under the lab's lock."""
+        """One pass of what moves by itself: objection windows, approved budgets, replaced or moved students' unused shares, from phase 3 the cross-problem refunds (:meth:`credit_refunds`), from phase 2 the findings (:meth:`step_findings`), and from phase 3 the removal of a finished problem (``Submission.closed_problems``) from every ``waits_on``; call under the lab's lock."""
         self.expire_windows()
         self.apply_approved()
         self.lower_replaced_shares()
