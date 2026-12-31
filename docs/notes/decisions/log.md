@@ -5678,3 +5678,26 @@ quiet moment instead.
 - **For the graduation report, G6, first run.** The approval of a request that finishes a problem was exercised after
   the fix, on a problem whose work had already ended, with the limit above.
 - **Reverse if:** nothing to reverse; (1) to (5) follow D-279 and fall with it.
+
+**D-281. Three small things the first graduation run showed on the console and in its report (lead, 31 Dec 2026; follows D-280).**
+
+- **A running agent showed the reason of its last stop.** After the owner paused and resumed a student, the Agents
+  page, the dashboard and the student's page read "running owner_pause". The record keeps the reason of the last stop
+  on purpose: the message a resumed agent gets says when and why it was stopped, and a start after a crash writes it
+  from the record. So the record is unchanged, and one function, `sessions.stop_reason_of`, gives no reason for a
+  running agent; the three console tables and the `status` command (which had its own copy of the rule) use it. The
+  postdoc's view of the lab (`lab_state`) never carried a reason and is unchanged.
+- **The Agents page did not say why a student was replaced.** Every replaced student's record said `replaced`, whoever
+  caused it. The cause is now kept in that record: `owner_replace` for the owner's command, `approach_ended` for the
+  lab's own replacement at the end of an approach (D-050). The Agents page, the dashboard and the student's page read,
+  from one function, for example "replaced by student1-g2: its approach ended and it wrote its handoff note"; a record
+  written before this change reads "the cause was not recorded", and a successor the lab has not created yet (the old
+  student is still winding down) is marked "not yet made". Those two are the only paths that replace a student: the
+  stop gate and a crash loop stop an agent and replace nobody. The cause has one name and one default, the owner's
+  command's; the first cause written stays through a crash and a repeated command. Nothing in the lab reads the reason
+  of a replaced student; every rule reads the state `replaced`, which is unchanged.
+- **A report that vanished while the graduation report listed the folder refused the whole section.** The size of each
+  entry was read inside the handler that guards the folder. It is now read per entry: an entry that cannot be read is
+  no placeholder, stays in the list, and is refused alone by the read that follows.
+- **Reverse if:** the owner wants the last stop's reason beside a running agent after all (then show it as "last
+  stopped: ..." and not as part of the state).

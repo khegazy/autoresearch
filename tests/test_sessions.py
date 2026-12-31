@@ -462,7 +462,7 @@ def test_no_method_touches_the_disk_for_a_bad_id(lab, agent_id):
         lambda: sessions.session_name(agent_id),
         lambda: sessions.proxy_agent(agent_id),
         lambda: sessions.ensure_registered(agent_id),
-        lambda: sessions.replace(agent_id),
+        lambda: sessions.replace(agent_id, cause="owner_replace"),
         lambda: sessions.catch_up_text(agent_id),
     ):
         with pytest.raises(ValueError):
@@ -725,7 +725,7 @@ def test_the_whole_life_of_an_agent(lab):
     paused = sessions.stop(STUDENT, reason="usage_pause", state="paused")
     assert paused.state == "paused" and not lab.containers()
     assert start(lab, sessions, STUDENT).restarts == 2
-    new_id = sessions.replace(STUDENT)
+    new_id = sessions.replace(STUDENT, cause="owner_replace")
     assert new_id == "student1-g2" and sessions.read_record(STUDENT).state == "replaced"
     assert (
         sessions.read_record(new_id).stop_reason == "created" and not lab.containers()
@@ -1357,17 +1357,21 @@ def test_replace_refuses_everything_but_students_and_a_second_replace(lab):
     sessions = lab.sessions()
     sessions.create("postdoc")
     with pytest.raises(ValueError, match="only students"):
-        sessions.replace("postdoc")
+        sessions.replace("postdoc", cause="owner_replace")
+    with pytest.raises(ValueError, match="a replacement's cause is one of"):
+        sessions.replace(
+            STUDENT, cause="replaced"
+        )  # the word of a record written before D-281 is no cause to write
     sessions.create(STUDENT)
-    assert sessions.replace(STUDENT) == "student1-g2"
+    assert sessions.replace(STUDENT, cause="owner_replace") == "student1-g2"
     assert (
-        sessions.replace(STUDENT) == "student1-g2"
+        sessions.replace(STUDENT, cause="owner_replace") == "student1-g2"
     )  # never started (its proxy socket may have failed): repeatable
     assert sessions.read_record("student1-g2").stop_reason == "created"
     start(lab, sessions, "student1-g2")
     with pytest.raises(ValueError, match="already replaced by student1-g2"):
-        sessions.replace(STUDENT)
-    assert sessions.replace("student1-g2") == "student1-g3"
+        sessions.replace(STUDENT, cause="owner_replace")
+    assert sessions.replace("student1-g2", cause="owner_replace") == "student1-g3"
 
 
 def test_a_replace_that_a_crash_interrupted_is_finished_by_calling_it_again(
@@ -1386,13 +1390,13 @@ def test_a_replace_that_a_crash_interrupted_is_finished_by_calling_it_again(
             lambda self, agent_id: (_ for _ in ()).throw(KeyboardInterrupt),
         )
         with pytest.raises(KeyboardInterrupt):
-            sessions.replace(STUDENT)
+            sessions.replace(STUDENT, cause="owner_replace")
     assert sessions.read_record(STUDENT).state == "replaced" and not lab.containers()
     assert not (lab.state / "agents" / "student1-g2").exists()
     again = lab.sessions()
-    assert again.replace(STUDENT) == "student1-g2"
+    assert again.replace(STUDENT, cause="owner_replace") == "student1-g2"
     assert again.read_record("student1-g2").state == "stopped"
-    assert again.read_record(STUDENT).stop_reason == "replaced"
+    assert again.read_record(STUDENT).stop_reason == "owner_replace"
     assert old.lab_api_agent_id not in lab.registry
 
 
@@ -1469,7 +1473,7 @@ def test_a_registry_that_holds_only_the_agents_that_can_still_run_never_reaches_
     agent = STUDENT
     sessions.create(agent)
     for _ in range(10):  # replacements
-        agent = sessions.replace(agent)
+        agent = sessions.replace(agent, cause="owner_replace")
         assert len(lab.registry) == 2
     for number in range(1, 21):  # 20 audits, each over before the next is made
         sessions.create(f"skeptic-RP-{number:03d}")
@@ -1500,9 +1504,11 @@ def test_replace_stops_a_running_student_through_the_wind_down(lab):
     sessions.create(STUDENT)
     start(lab, sessions, STUDENT)
     asked = []
-    sessions.replace(STUDENT, wind_down=lambda a, s: asked.append(a) or True)
+    sessions.replace(
+        STUDENT, cause="owner_replace", wind_down=lambda a, s: asked.append(a) or True
+    )
     assert asked == [STUDENT] and not lab.containers()
-    assert sessions.read_record(STUDENT).stop_reason == "replaced"
+    assert sessions.read_record(STUDENT).stop_reason == "owner_replace"
 
 
 def test_the_catch_up_text_comes_from_the_record_and_is_capped(lab):

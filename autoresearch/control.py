@@ -91,6 +91,7 @@ from autoresearch.sessions import (
     pane_dead,
     role_of,
     run_tmux,
+    stop_reason_of,
 )
 from autoresearch.trial import utc_now, write_durable
 
@@ -1301,8 +1302,11 @@ class Control:
             f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
         )
 
-    def replace(self, agent: str) -> str:
+    def replace(self, agent: str, cause: str = "owner_replace") -> str:
         """Replace a student for good (the owner's ``replace``; students only, pending Q-SESS-1): wind it down, deregister it, make its successor, give the successor its proxy socket, start it.
+
+        ``cause`` (a key of :data:`~autoresearch.sessions.REPLACE_CAUSES`) is kept in the old student's record for the console (D-281): the owner's command is
+        ``owner_replace``, :meth:`retire` gives ``approach_ended``; a replace a crash interrupted keeps the cause its record already holds.
 
         The student is asked to wind down first, and has ``stop_grace_minutes`` to answer (:meth:`wind_down`,
         :data:`REPLACE_TEXT`), whoever asks: the owner's command, or :meth:`retire` at an approach end (G30). Nothing
@@ -1329,7 +1333,7 @@ class Control:
             If the successor's proxy socket could not be made.
         """
         with self._replace_lock:
-            new = self.sessions.replace(agent, wind_down=self.wind_down)
+            new = self.sessions.replace(agent, cause=cause, wind_down=self.wind_down)
             self.abandon(agent, new)
             try:
                 self.add_agent(self.sessions.proxy_agent(new))
@@ -1381,7 +1385,7 @@ class Control:
         ]  # fmt: skip
         lines += [
             f"  {a}: {r.state}"
-            + (f" ({r.stop_reason})" if r.state != "running" and r.stop_reason else "")
+            + (f" ({reason})" if (reason := stop_reason_of(r)) else "")
             for a, r in records.items()
         ]
         lines += [f"  {a}: record unreadable" for a in errors]
@@ -1736,7 +1740,7 @@ class Control:
             with self._lock:
                 if student in self._retiring:
                     continue
-                self._retiring[student] = future = self._retire_pool.submit(self._try, self.replace, student)  # fmt: skip
+                self._retiring[student] = future = self._retire_pool.submit(self._try, self.replace, student, "approach_ended")  # fmt: skip
             future.add_done_callback(lambda _, s=student: self._retiring.pop(s, None))
             begun.append(future)
         return begun

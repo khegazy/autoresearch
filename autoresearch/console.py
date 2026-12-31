@@ -60,7 +60,7 @@ import secrets
 import statistics
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Context, Decimal
 from functools import cache, partial
@@ -152,7 +152,16 @@ from autoresearch.records import (
 )
 from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
-from autoresearch.sessions import CHECKER_ROLES, ResumeRecordError, role_of, run_tmux
+from autoresearch.sessions import (
+    CHECKER_ROLES,
+    REPLACE_CAUSES,
+    ResumeRecord,
+    ResumeRecordError,
+    Sessions,
+    role_of,
+    run_tmux,
+    stop_reason_of,
+)
 from autoresearch.show import CONSOLE_CSP, show
 from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Settings, Wandb
 from autoresearch.trial import write_durable
@@ -1041,7 +1050,8 @@ class Console:
                 buttons = ("pause", "stop", "resume") + (
                     ("replace",) if role_of(agent) == "student" else ()
                 )
-                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(r.state)} {t(r.stop_reason or '')}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
+                state = self.session_state(agent, r, records)
+                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(state)}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
             out.append("</table>")
             slots = len(
                 {a.split("-")[0] for a in records if role_of(a) == "student"}
@@ -1248,6 +1258,22 @@ class Console:
                     states[e.subject] = e.data.get("state")
                 out["events"].append(e)
         return out
+
+    @staticmethod
+    def session_state(agent: str, record: ResumeRecord | None, made: Collection[str]) -> str:  # fmt: skip
+        """Return the text of an agent's session cell on the Agents page, the dashboard and a student's page (D-281); the caller escapes it.
+
+        A running agent shows no reason (:func:`~autoresearch.sessions.stop_reason_of`). A replaced student shows its successor and the
+        cause its record keeps, in the lab's own words (:data:`~autoresearch.sessions.REPLACE_CAUSES`); ``made`` holds the agents that have a
+        session record, so a successor the lab has not created yet (the old student is still winding down) is marked. ``record`` is ``None``
+        for a student without a session.
+        """
+        if record is None:
+            return "no session"
+        if record.state == "replaced" and role_of(agent) == "student":
+            new = Sessions.successor(agent)
+            return f"replaced by {new}{'' if new in made else ' (not yet made)'}: {REPLACE_CAUSES.get(record.stop_reason, 'the cause was not recorded')}"  # fmt: skip
+        return f"{record.state} {stop_reason_of(record) or ''}"
 
     def students(self, rec: Callable[[type], list]) -> dict[str, Any]:
         """Return ``{student: its session record or None}``: the students with a session, an approach or an allocation."""
@@ -1580,11 +1606,7 @@ class Console:
                 )
             )
             summary = self.summary_state(e, rec)
-            state = (
-                f"{session.state} {session.stop_reason or ''}"
-                if session
-                else "no session"
-            )
+            state = self.session_state(s, session, [a for a, r in students.items() if r])  # fmt: skip
             out.append(f"<tr><td>{self.link(s)}</td><td>{self.link(problem)}</td><td>{t(e['task']) if e else 'no approach yet'}</td><td>{t(e['one_line']) if e else ''}</td><td>{self.link(e['approach']) + ' ' + t(e['flow_status']) if e else ''}</td><td>{summary}</td><td>{t(state)}</td></tr>")  # fmt: skip
         out.append("</table><h2>Queue</h2><table><tr><th>batch</th><th>problem</th><th>experiment</th><th>trials</th>" + ("" if self.standin else "<th>held by</th>") + "</tr>")  # fmt: skip
         flying: dict[str, list[str]] = defaultdict(list)
@@ -1665,10 +1687,8 @@ class Console:
         :meth:`autoresearch.flow_tools.FlowTools.tag_work` (kind ``approach_stop``), as for the reversal of a refinement.
         """
         t, v = self.t, self.flow.view.student_view(student)
-        session = self.students(rec)[student]
-        state = (
-            f"{session.state} {session.stop_reason or ''}" if session else "no session"
-        )
+        students = self.students(rec)
+        state = self.session_state(student, students[student], [a for a, r in students.items() if r])  # fmt: skip
         out = [f"<p>Session: {t(state)}. <a href=\"/experiments?student={student}\">Its experiments</a>.</p><h2>Problems and budgets</h2>"]  # fmt: skip
         for pv in v["problems"]:
             gate, left = pv["next_trial_blocked_by"], pv["allocation_left"]
