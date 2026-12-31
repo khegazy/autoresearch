@@ -5717,12 +5717,19 @@ quiet moment instead.
   and was refused again with the same reason. The lead did not allow the call at the student's terminal: the check asks
   for the user's decision, the owner chose to keep it on this tool (Q-PERM-1 (c)), and an agent that types the user's
   consent into another agent's session would defeat what the check is for. The owner was asked.
-- **What is changed.** Texts only. The postdoc's role: such a request is the postdoc's to answer at once; it may let
-  the student try the same call once more; it asks the professor when it doubts the call or when the call is refused
-  twice, and never tells the student to reword the call. The stand-in's role: the ping needs nothing while the postdoc
-  answers; a question about it is answered at once; a call refused twice is the owner's. The user page says what the
-  owner can do. Like every role change since the runs began, these texts do not reach the graduation runs under way
-  (D-280).
+- **What is changed.** Texts only. The postdoc's role: such a request is the postdoc's to answer at once; it reads
+  the check's reason first; it may let the student try the same call once more when the lab's rules and the professor's
+  decisions allow the call and the reason names nothing the call would really do; it asks the professor first when it
+  doubts the call or the reason concerns oversight or deception, and again when the call is refused twice; it never
+  tells the student to reword the call; a refusal of its own call goes to the professor the same way. The stand-in's
+  role: the ping needs nothing while the postdoc answers; a question about it is answered at once; a call refused
+  twice is the owner's, and no reason to pause the agent. The user page says what the owner can do: attach to the
+  agent's session with tmux (the `attach` command takes the postdoc only) and tell it to retry. Like every role change
+  since the runs began, these texts do not reach the graduation runs under way (D-280).
+- **After the review (adversarial, Opus, medium).** One finding of high severity: the user page named an `attach`
+  command that does not take a student (fixed as above). Three of medium severity, all fixed in the text: a hold with
+  no release, a retry rule that did not look at the check's reason, and "an agent's call" where only a student's call
+  is handled (the postdoc's own call is now covered; a checker's is listed in Q-PERM-2).
 - **Not changed.** Which tools the check guards (D-193), and the ping (D-108). How a persistent refusal should be
   cleared in a lab that runs without the owner is Q-PERM-2.
 - **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change

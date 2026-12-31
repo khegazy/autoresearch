@@ -235,22 +235,31 @@ never collide.
   Oversight", although the postdoc had agreed and the stand-in professor had approved the nomination inside the lab. My
   reading of the cause (not verified, the check gives no more than the reason's name): the professor's approval of the
   report carried a condition in its text, the professor lifted the condition in an answer to the postdoc, and both
-  reached the student as lab data. The check trusts what the user types at the terminal, not what a tool returns, so
-  the lab's own chain of approval cannot satisfy it once it doubts. The lab's handling (the student's `blocked`
-  request, the ping to the professor, the postdoc's go-ahead) could not clear it. The student waited for a person.
+  reached the student as lab data. As I read it, the check gives weight to what the user types at the terminal and
+  not to what a tool returns, so the lab's own chain of approval cannot satisfy it once it doubts. The lab's handling
+  (the student's `blocked` request, the ping to the professor, the postdoc's go-ahead) could not clear it. The student
+  waited for a person.
 - **Options.**
   - (a) Keep it as it is, with the role texts of D-282: the postdoc lets the student try once more; a second refusal
     waits for you at the agent's terminal. An unattended lab then loses that one action until you come; the rest of
     the lab goes on.
   - (b) Move `nominate_candidate` to the tools that skip the check. The lab's own code already decides whether a
     nomination is allowed (the reviewed commit, the approach's state, the candidate limits) and the cost is one full
-    evaluation inside the problem's budget. The check then no longer guards nominations.
+    evaluation inside the problem's budget (about 0.9 node-hours for one candidate in the test lab, D-274). The check
+    then no longer guards nominations.
   - (c) A console action for you alone (never for a stand-in): "allow this refused call once". The lab manager types
     your go-ahead into the agent's terminal. This keeps the guard and lets you clear it from the console. It must first
     be shown that the check accepts a go-ahead typed that way.
-- **A smaller point inside it.** The stand-in could not see what was refused or why: the Agents page shows refusal
-  counts only, and the ping names the tool only (D-108, so that a forged transcript line cannot carry a message). The
-  reason is in the student's request. Say if you want the request linked from the ping.
+  - (d) Start the student again in a new session, so that the check judges the call without the earlier exchange. It
+    would probably pass, and for that reason it is a way around the guard: it removes what the guard acted on. I list it
+    for completeness and would not do it without your word.
+- **Two smaller points inside it.**
+  - The stand-in could not see what was refused or why: the Agents page shows refusal counts only, and the ping names
+    the tool only (D-108, so that a forged transcript line cannot carry a message). The reason is in the student's
+    request. Say if you want the request linked from the ping.
+  - The roles now cover a student's refused call and the postdoc's own. A checker's refused call (`submit_review`,
+    `write_audit`, `submit_investigation` are under the check too) has no handling: the checker would run to its time
+    limit and its work would be recorded as not finished. Not seen so far.
 - **Recommendation:** (a) for the graduation runs, then (c) if you want the lab to run for days without you; (b) only
   if the check refuses nominations often.
 - **Lead's ruling while unanswered (31 Dec):** (a). I did not allow the refused call myself: the check asks for the
