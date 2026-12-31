@@ -239,6 +239,20 @@ never collide.
   not to what a tool returns, so the lab's own chain of approval cannot satisfy it once it doubts. The lab's handling
   (the student's `blocked` request, the ping to the professor, the postdoc's go-ahead) could not clear it. The student
   waited for a person.
+- **What Claude Code's documentation says** (pages "Permission modes" and "Auto mode configuration" at
+  code.claude.com/docs, read on 31 Dec 2026 through a summarising reader, so the wording is not checked against the
+  live pages).
+  - The check "sees inputs that include user messages, your CLAUDE.md content, and tool calls other than some
+    read-only lookups". Tool results are not in that list. This fits the reading above: the student's own request to
+    the postdoc quoted the professor's condition (a tool call, which the check sees), and the professor's release came
+    back as a tool result (which it may not see).
+  - "If you tell Claude that a blocked action is allowed, the classifier reads that as your approval and can clear the
+    block"; for this category of refusal, "tell Claude to do it, naming the action and its target". A retried call is
+    checked again and can be blocked again.
+  - After 3 blocks in a row or 20 in all, "auto mode pauses and Claude Code resumes prompting". In a lab session nobody
+    answers such a prompt, so a third refusal in a row would stop that agent at a prompt.
+  - An `autoMode` block in the managed settings can tell the check which infrastructure is trusted (`environment`) and
+    give exceptions (`allow`).
 - **Options.**
   - (a) Keep it as it is, with the role texts of D-282: the postdoc lets the student try once more; a second refusal
     waits for you at the agent's terminal. An unattended lab then loses that one action until you come; the rest of
@@ -253,6 +267,10 @@ never collide.
   - (d) Start the student again in a new session, so that the check judges the call without the earlier exchange. It
     would probably pass, and for that reason it is a way around the guard: it removes what the guard acted on. I list it
     for completeness and would not do it without your word.
+  - (e) Describe the lab to the check in the managed settings (`autoMode.environment`): that the `lab` tool server is
+    the lab's own, that it enforces the lab's rules in code, and that the professor's decisions reach an agent as
+    results of `lab_state`. This keeps the guard and gives it the context it lacks. Whether it changes this refusal is
+    not known; it would need a test with a made-up case.
 - **Two smaller points inside it.**
   - The stand-in could not see what was refused or why: the Agents page shows refusal counts only, and the ping names
     the tool only (D-108, so that a forged transcript line cannot carry a message). The reason is in the student's
@@ -260,8 +278,9 @@ never collide.
   - The roles now cover a student's refused call and the postdoc's own. A checker's refused call (`submit_review`,
     `write_audit`, `submit_investigation` are under the check too) has no handling: the checker would run to its time
     limit and its work would be recorded as not finished. Not seen so far.
-- **Recommendation:** (a) for the graduation runs, then (c) if you want the lab to run for days without you; (b) only
-  if the check refuses nominations often.
+- **Recommendation:** (a) for the graduation runs. After them, try (e) first, because it keeps your guard and costs a
+  few lines of settings; then (c) if you want the lab to run for days without you; (b) only if the check still refuses
+  nominations often.
 - **Lead's ruling while unanswered (31 Dec):** (a). I did not allow the refused call myself: the check asks for the
   user's decision, and that is yours.
 - **Your answer:**
