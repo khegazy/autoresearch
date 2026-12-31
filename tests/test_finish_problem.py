@@ -10,7 +10,15 @@ from __future__ import annotations
 import pytest
 from autoresearch.durable import read_jsonl
 from autoresearch.pings import EVENTS
-from autoresearch.records import ApprovalRequest, append_decision, read_state_json
+from autoresearch.records import (
+    Approach,
+    ApprovalRequest,
+    Request,
+    append_decision,
+    find_record,
+    list_records,
+    read_state_json,
+)
 
 from helpers import approve, finish_problem, make_phase1
 from test_console import Rig, form_hash
@@ -184,6 +192,36 @@ def test_a_problem_whose_only_approach_was_rejected_can_be_finished(tmp_path):
         lab, "RP-054", value="rejected_by_professor", stage="full"
     )  # a rejected report ends its approach (``approach_ended``)
     assert file(lab, reports=("RP-054",))["ok"]
+
+
+def test_a_note_proposed_before_the_finish_is_not_agreed_after_it_and_the_step_abandons_it(
+    tmp_path,
+):
+    lab = make_phase1(tmp_path)
+    note = lab.call(lab.agent, "write_approach_note", **APPROACH)["approach"]
+    finish_problem(lab)
+    assert f"{note} does not start" in refused(lab, POSTDOC, "agree_approach", "invalid", approach=note, decision="agreed")  # fmt: skip
+    assert lab.call(
+        POSTDOC, "agree_approach", approach=note, decision="object", reason="r"
+    )["ok"]  # an objection stays allowed
+    lab.flow.step()  # at once, without the objection turns
+    approach = find_record(lab.notebook, Approach, note)[0]
+    assert approach.status == "abandoned" and approach.amendments[-1].text == f"P-001 was finished before {note} was agreed, so it is abandoned"  # fmt: skip
+    assert [r.status for r in list_records(lab.notebook, Request) if r.fields.get("approach") == note] == ["closed"]  # fmt: skip
+    assert decisions(lab, "method_disagreement") == [] and not [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "method.disagreement"]  # fmt: skip
+
+
+def test_a_note_on_an_open_problem_still_follows_the_normal_window(tmp_path):
+    lab = make_phase1(tmp_path)
+    note = lab.call(lab.agent, "write_approach_note", **APPROACH)["approach"]
+    lab.flow.step()
+    assert find_record(lab.notebook, Approach, note)[0].status == "proposed"
+    for _ in range(2):
+        lab.route(POSTDOC, "GET", "/lab/v1/hooks/stop")
+    lab.flow.step()
+    assert (
+        find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"
+    )
 
 
 @pytest.mark.parametrize("who", ["professor", "stand_in"])

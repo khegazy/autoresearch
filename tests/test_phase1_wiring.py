@@ -33,7 +33,7 @@ STUDENT_TOOLS = {
 }  # fmt: skip
 POSTDOC_TOOLS = {
     "get_trial", "leaderboard", "read_rules", "lab_state", "wound_down", "agree_approach", "reply_request", "record_verdict", "ask_professor",
-    "raise_alert", "clear_alert", "allocate_budget", "extend_pool", "write_problem_statement", "write_digest_commentary",
+    "raise_alert", "clear_alert", "allocate_budget", "extend_pool", "finish_problem", "write_problem_statement", "write_digest_commentary",
     "post_idea_note", "set_idea_note_status",
 }  # fmt: skip
 OTHERS = {"get_trial", "leaderboard", "read_rules", "lab_state", "wound_down"}

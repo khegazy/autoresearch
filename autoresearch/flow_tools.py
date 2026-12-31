@@ -1859,6 +1859,11 @@ class FlowTools:
             a.decision == "object" and approach.status != "proposed"
         ):
             raise Refusal("invalid", f"{approach.id} is {approach.status}")
+        if a.decision == "agreed" and approach.status == "proposed" and approach.problem in self.sub.closed_problems():  # a note agreed after the professor finished its problem would start a new approach (D-279)  # fmt: skip
+            raise Refusal(
+                "invalid",
+                f"{approach.problem} is finished, so {approach.id} does not start",
+            )
         if a.decision == "agreed":
             self.rewrite(approach.model_copy(update={"status": "agreed"}))
             self.close_request(
@@ -1909,7 +1914,10 @@ class FlowTools:
         return {"approach": approach.id, "amendments": len(approach.amendments) + 1}
 
     def expire_windows(self) -> None:
-        """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2)."""
+        """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2).
+
+        A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so, and its request is closed: no new approach starts on it, and no ``method_disagreement`` is raised.
+        """
         proposed = [
             a
             for a in list_records(self.sub.notebook, Approach)
@@ -1922,8 +1930,15 @@ class FlowTools:
             for e in read_jsonl(self.sub.events.path)
             if e["event"] == "approach.proposed"
         }
+        finished = self.sub.closed_problems()
         for approach in proposed:
-            if (
+            if approach.problem in finished:
+                note = Amendment(at=utc_now(), text=f"{approach.problem} was finished before {approach.id} was agreed, so it is abandoned", reason="the problem was finished")  # fmt: skip
+                self.rewrite(approach.model_copy(update={"status": "abandoned", "amendments": [*approach.amendments, note]}))  # fmt: skip
+                self.close_request(
+                    approach.student, "approach_note", "approach", approach.id
+                )
+            elif (
                 approach.id in since
                 and self.view.postdoc_turns(since[approach.id])
                 >= self.sub.lab.communication.objection_turns
