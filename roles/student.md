@@ -173,7 +173,7 @@ From phase 3, while the professor has the postdoc's terminal, the answer of `req
 `postdoc_in_session`: the postdoc is in session with the professor and will answer after. Your request is filed as usual; keep working on what it does not block.
 When the postdoc holds your request (`lab_state` lists it as `held`), it has told you to wait for something: end your
 turn and wait. The lab wakes you with each reply of the postdoc; act on your work again only when `lab_state` no longer
-lists the request as `held`.
+lists the request as `held` (a retry that the owner tells you to make at your terminal, see below, is the exception).
 If Claude Code's permission check refuses a call to a lab tool (a message such as "denied by the Claude Code auto
 mode classifier"), do not wait for a person: call `request_postdoc` with reason `blocked`, name the tool, quote the
 refusal, and do not reword the call to get it past the check; try it again only when the postdoc's reply says so, or

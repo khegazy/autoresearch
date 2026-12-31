@@ -182,7 +182,7 @@ how results are judged until you decide.
    postdoc, who may let it try the call once more, or asks you first. If the call is refused a second time the postdoc
    tells you, quoting the refusal, and that one action waits: the check then wants the decision of the person at the
    agent's terminal. To allow the call, attach to the agent's session with
-   `tmux -S <sockets>/tmux.sock attach -t =<lab>--<agent>` (as in "Check that it runs"; `autoresearch attach` takes the
+   `tmux -S <sockets>/tmux.sock attach -t =<lab>--<agent>` (as in [Check that it is running](#check), step 3; `autoresearch attach` takes the
    postdoc only), tell it to try the call again, and detach with Ctrl-b, then d. This is the one case in which you type
    into a student's session. The student then tells the postdoc in its request whether the call went through, and
    the postdoc releases the request. To refuse the call, answer the postdoc. In a stand-in (test) lab neither the ping

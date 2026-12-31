@@ -5745,7 +5745,8 @@ quiet moment instead.
 - **After the fifth review.** None of high severity. One of medium severity: in a test lab the ping and the postdoc's
   question go to the stand-in, so the owner had no question to answer afterwards. The student now tells the postdoc
   itself after a retry on the owner's word, and the user page says how the owner learns of such a call in a test lab
-  (Q-PERM-2 asks whether the ping should also reach the owner).
+  (Q-PERM-2 asks whether the ping should also reach the owner). The user page no longer asks the owner to answer the
+  postdoc's question afterwards. A sixth review found nothing of high or medium severity.
 - **Not changed.** Which tools the check guards (D-193), and the ping (D-108). How a persistent refusal should be
   cleared in a lab that runs without the owner is Q-PERM-2.
 - **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change
