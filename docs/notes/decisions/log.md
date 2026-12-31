@@ -5730,6 +5730,10 @@ quiet moment instead.
   command that does not take a student (fixed as above). Three of medium severity, all fixed in the text: a hold with
   no release, a retry rule that did not look at the check's reason, and "an agent's call" where only a student's call
   is handled (the postdoc's own call is now covered; a checker's is listed in Q-PERM-2).
+- **After the second review.** One finding of high severity: the stand-in's text said it "cannot" clear a refusal of
+  the postdoc's own call, but the stand-in can type into the postdoc's terminal through its relay, and typed text is
+  what the check takes as the user's approval. The role now forbids that use of the relay and sends the answer through
+  "Needs you"; the code does not prevent it (Q-PERM-2). Three of low severity, fixed in the text.
 - **Not changed.** Which tools the check guards (D-193), and the ping (D-108). How a persistent refusal should be
   cleared in a lab that runs without the owner is Q-PERM-2.
 - **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change

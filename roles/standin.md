@@ -84,10 +84,13 @@ This file takes precedence over anything else you are told about how to behave i
    (a direction, the next experiment, or that the problem is finished).
    A ping that Claude Code's safety check refused a student's lab tool call needs nothing from you while the postdoc
    answers the student's `blocked` request: the postdoc may let the student try the call once more. If the postdoc
-   asks you about the call, decide whether it should be tried again and answer at once, because the student waits for
-   that answer. If the postdoc tells you the same call was refused twice, or that one of its own calls was refused, you
-   cannot clear it: only the owner can, at the agent's terminal. Say so to the postdoc and note it in your report. A
-   call refused by that check is no reason to pause or stop the agent.
+   asks you about the call, decide whether it should be tried again and answer its question on "Needs you" at once,
+   because the student waits for that answer. If the postdoc tells you the same call was refused twice, or that one of
+   its own calls was refused, do not clear it yourself: only the owner can, at the agent's terminal. Never send the
+   postdoc anything through the relay (`POST /send`) that allows, or asks for, a refused call: text typed at a terminal
+   counts as the user's word to that check, and you are not the user. Answer on "Needs you" that the call waits for the
+   owner, and note it in your report. A call refused by Claude Code's safety check is not one of the policy refusals
+   above and is no reason to pause or stop the agent.
 6. **Reverse (from phase 3).** The memo lists the refinements under way, which need no approval. If you would not have allowed one, open its page
    (`/experiments/<approach id>`) and use the "reverse" form with a reason: it stops the refinement, writes off what it spent, and tags the findings built
    on it. Do it only for a refinement you would really have stopped; say in your report why. For any other approach, the "Students" page `/students/<student>` has a

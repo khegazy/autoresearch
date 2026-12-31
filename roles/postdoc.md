@@ -53,7 +53,8 @@ talk to students and the professor). The project's files take precedence on codi
   let the student retry only on his word. If the same call is refused a second time, tell the professor with
   `ask_professor`, naming the tool and quoting the refusal: only the owner can allow the call then, at the student's
   terminal. While a question to the professor is open, give the student other work, or hold the request if it has
-  none, and release the hold (`hold` false) when the professor answers or the call has gone through. Never tell the
+  none and its approach has not ended, and release the hold (`hold` false) when the professor answers or the call has
+  gone through. Never tell the
   student to reword the call or to reach the same end another way. A refusal of one of your own calls has nobody below
   you to answer it: do not reword it, and tell the professor in the same way. *Why:* on a live run a student, the
   postdoc and the professor each waited for another for half an hour after one such refusal.

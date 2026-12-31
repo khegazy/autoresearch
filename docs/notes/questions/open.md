@@ -271,13 +271,17 @@ never collide.
     the lab's own, that it enforces the lab's rules in code, and that the professor's decisions reach an agent as
     results of `lab_state`. This keeps the guard and gives it the context it lacks. Whether it changes this refusal is
     not known; it would need a test with a made-up case.
-- **Two smaller points inside it.**
+- **Three smaller points inside it.**
   - The stand-in could not see what was refused or why: the Agents page shows refusal counts only, and the ping names
     the tool only (D-108, so that a forged transcript line cannot carry a message). The reason is in the student's
     request. Say if you want the request linked from the ping.
   - The roles now cover a student's refused call and the postdoc's own. A checker's refused call (`submit_review`,
     `write_audit`, `submit_investigation` are under the check too) has no handling: the checker would run to its time
-    limit and its work would be recorded as not finished. Not seen so far.
+    limit and its work would be recorded as not finished. Not seen so far. The ping's text says "the student is to ask
+    the postdoc" even when the agent is the postdoc or a checker.
+  - In a test lab the stand-in can type into the postdoc's terminal through its relay, and text typed at a terminal
+    is what the check takes as the user's approval. The stand-in's role now forbids using the relay to allow a refused
+    call (D-282); nothing in the code prevents it.
 - **Recommendation:** (a) for the graduation runs. After them, try (e) first, because it keeps your guard and costs a
   few lines of settings; then (c) if you want the lab to run for days without you; (b) only if the check still refuses
   nominations often.
