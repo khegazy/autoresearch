@@ -540,10 +540,11 @@ def test_the_problem_pool_counts_trials_and_days_and_an_extension_raises_it(tmp_
     )
     lab_old_problem = old.notebook / "problems" / "P-001" / "problem.md"
     lab_old_problem.write_text(
-        lab_old_problem.read_text().replace(
-            datetime.now(UTC).strftime("%Y-%m-%d"),
+        re.sub(  # the first date is ``created_at``; matching it, not today's date, holds across midnight
+            r"\d{4}-\d{2}-\d{2}",
             (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%d"),
-            1,
+            lab_old_problem.read_text(),
+            count=1,
         )
     )
     assert refusal(old).code == "budget_problem"  # open for 8 days, pool allows 7
