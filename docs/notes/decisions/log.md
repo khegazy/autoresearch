@@ -5556,4 +5556,9 @@ quiet moment instead.
   no call for the present time, which were cleared by reading only.
 - **Review.** The fix of D-276 was reviewed by an independent agent: no high or medium finding; its one point, the wording
   of how the fake agent's transcript meets the clock, is corrected here in D-276 and in the test's comment.
+  The audit's change was reviewed by a second independent agent: no high or medium finding. Its one low finding is fixed
+  here: the test of the backup loop in `tests/test_backup.py` allowed today's date at its end or 5 seconds earlier, but
+  the loop names a backup for the day it starts and the test may wait up to 30 s, so a start in the last seconds of a day
+  could fail; the test now takes the date before the loop starts and allows that day and the day at its end (by reading;
+  not reproduced).
 - **Reverse if:** never.
