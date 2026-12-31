@@ -55,7 +55,8 @@ from `decisions.jsonl`, and commits anything left as "cold-start recovery".
 - **Approval request.** `ApprovalRequest` has a `subject`, a small typed record of what the
   owner or professor is asked to approve (`Subject` has one table of which keys identify a
   change for each type), and `sha256`, the hash of that subject. `ApprovalRequest.issue()`
-  computes the hash and a validator checks it again on read.
+  computes the hash and a validator checks it again on read. A `problem_finished` request (D-279) has the problem as its target and the ids of the reports that ended an approach of it in
+  `change.reports`; the problems with such a request whose latest decision is `approve` are the finished ones (`Submission.closed_problems`).
 - **Agent prose** (console plan R4). `records.prose` is the one check of every agent text field added for the console
   (a checkpoint's `tried`, `dead_ends`, `next_step` and `why`, an idea note's `idea` and `status_reason`, a direction's `title` and
   `goal`, a request's `closing_summary`): the text may not start with `[lab]`, `[professor]` or `[stand-in]` (any case, after
@@ -152,7 +153,7 @@ reads it and sends. The code keeps no queue of its own, so a crash cannot lose o
    channel.
 
 **Channel check (`autoresearch ping-check <private repo>`, phase 4 package PG).** `Pinger.route_table()` lists, for every
-event of `EVENTS` that pings (and one row for each case where `data` changes the route: a closing report, an `agent.died`
+event of `EVENTS` that pings (and one row for each case where `data` changes the route: a report whose audit failed, an `agent.died`
 that is a `crash_loop`, and a `pings.channel_failed` for each channel of each audience), the `audience/channel` pairs it
 would use under the current `pings.audiences` and `pings.routes` (`Pinger.keys`, which `step` uses too). `Pinger.send_check()`
 then sends one event for each audience and urgency, marked `[ping-check]`, through the real channels. It runs on a journal in

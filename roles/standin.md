@@ -66,6 +66,10 @@ This file takes precedence over anything else you are told about how to behave i
    as you stated it; you may approve, reject (with a reason) or send it back. An alert you read first: its entry in the Alerts section of "Needs you" has a "tag finished trials" form that
    takes the finished trials that ran on the faulty file out of the count, and a "clear" form that lifts the hold on new trials once the fault is fixed;
    each takes a reason.
+   A `problem_finished` request (from phase 1) asks you to end a problem as a whole, and it names the reports that ended an approach of the problem (closing reports you approved, or reports you rejected). Before you decide, look at the problem's
+   accepted candidate and its verdict, each approach's report and the mark on it, what was never tried that the plan or the ideas list asked for, the node-hours and days used and left, and the
+   handoff note. Approve it if the question is answered or nothing further is worth trying; reject it (with a reason) if work you would still want is left; send it back (with what you need)
+   if the evidence is not enough yet. An approval means that no new approach is taken on the problem and no student moves to it; the approaches under way go on to their end.
 4. **Pull requests** (when `/pulls` exists). A student's reviewed change to the project's shared code is a pull request on the test repository. Each open one is listed with
    its approach, author and review, and has a "merge" and a "close" button. Merge one you would want in the project's `main`; close one you would not. Each click is one call to
    GitHub by the lab and its result shows after the next poll (a few minutes); a close at once tells every student whose trials ran on it that those trials stop counting, so close

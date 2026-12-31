@@ -23,7 +23,7 @@ from autoresearch.records import (
 )
 from autoresearch.submission import SubmitTrial
 
-from helpers import SUBMISSION_LAB, end_job
+from helpers import SUBMISSION_LAB, end_job, finish_problem
 from test_flow_tools import APPROACH, BLOCKED, NOTE, PEER, POSTDOC, lab_with, refused
 from test_lab_view import news
 
@@ -152,8 +152,7 @@ def test_the_other_refusals_of_a_proposal(tmp_path):
         reason=REASON,
     )
     refused(lab, lab.agent, "propose_move", "role", student=STUDENT, to_problem="P-002", reason=REASON)  # only the postdoc proposes  # fmt: skip
-    lab.write_report("RP-002", problem="P-002", stage="close", approach="A-001")
-    append_decision(lab.decisions, kind="mark", by="professor", target="RP-002", value="approved_by_professor", record_sha256="a" * 64, reason="r")  # fmt: skip
+    finish_problem(lab, "P-002")
     assert "is closed" in refused(lab, POSTDOC, "propose_move", "invalid", student=STUDENT, to_problem="P-002", reason=REASON)  # the professor closed P-002  # fmt: skip
     assert not list_records(lab.notebook, Move)
 

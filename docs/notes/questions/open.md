@@ -191,11 +191,38 @@ never collide.
   - (b) Build a "reject after approval" action for the professor: a new decision that supersedes the approval, tags the
     work built on the approach as the rejection at the mark does, and tells the students. The tagging already follows
     the latest mark, so it comes almost for free; the work is in the other readers of the latest mark (whether an
-    approach has ended, which problems a closing report closed, the rule against a second report), which must each be
+    approach has ended, the rule against a second report), which must each be
     decided for a mark that changes. Not started; the lead has no measured estimate.
   - (c) Only make a retraction more visible: after "mark as wrong", the console lists who was told and what was reopened.
     Small; it does not add tagging.
 - **Recommendation:** (b) after graduation, with (c) as part of it. In real use a wrong result is often found after it was
   approved. This is the lead's judgment, not a requirement of the plan.
 - **Lead's ruling while unanswered (31 Dec):** (a) for the graduation run; the guide now says what the lab does.
+- **Your answer:**
+
+## Q-GRAD-9. How should a problem be finished as a whole?
+
+- **Asked by:** the lead, 31 Dec 2026 (D-279), from the professor's day of the first graduation run.
+- **Why it is asked.** Your plan says a finished problem needs your approval. On 14 Dec you chose to replace a student
+  after each approach (D-050), so a closing report now ends one approach. The rule "an approved closing report closes
+  the problem" was never changed, so the lab counted a problem as closed from its first approved approach-closing report
+  while work on it went on, and had no way to finish a problem as a whole. In the first graduation run the stand-in waited
+  several hours for "the report that finishes the problem", which could not come.
+- **Options.**
+  - (a) The postdoc asks, you approve. The postdoc files a request with `finish_problem`, naming the reports that ended
+    the problem's approaches and its reason; you get the urgent message and approve, reject or send back on "Needs you". This is the
+    plan's "awaiting your approval". Built (D-279).
+  - (b) The student's closing report carries a "this finishes the problem" field, and your mark on it decides. Smaller,
+    but a student sees one approach only, and you could not approve the approach while keeping the problem open.
+  - (c) A console button for you alone, with no request from the lab. The lab then never asks you, which is what the
+    stand-in missed.
+- **Two smaller points inside it.**
+  - With (a), a report that closes an approach no longer sends you an urgent message; it comes with the ordinary ones,
+    and an idle student still raises its own urgent message. Say if you want every approach end to stay urgent.
+  - The stand-in asked for one page per problem at that moment: the accepted candidate and its verdict, every approach
+    with its mark, what was never tried, the budget used and left, and the handoff note. The request page shows the
+    postdoc's reason and the named reports only. Not built; say if you want it.
+- **Recommendation:** (a). It follows the plan, reuses the approval path you already use, and keeps the decision with you.
+- **Lead's ruling while unanswered (31 Dec):** (a), built and merged through its pull request; the graduation runs under
+  way keep the code they started with.
 - **Your answer:**

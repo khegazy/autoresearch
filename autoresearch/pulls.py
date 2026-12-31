@@ -739,7 +739,8 @@ class Pulls:
             for p in self.records()
             if p.bug_fix and (p.state == "merged" or p.id in self.included)
         ]
-        problems = [x for x in list_records(sub.notebook, Problem) if x.baseline_commit and x.id not in sub.closed_problems()] if fixes else []  # fmt: skip
+        closed = sub.closed_problems()
+        problems = [x for x in list_records(sub.notebook, Problem) if x.baseline_commit and x.id not in closed] if fixes else []  # fmt: skip
         for problem in problems:
             for pr in fixes:
                 ref = trials.reference(problem)

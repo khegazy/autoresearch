@@ -25,7 +25,7 @@ from autoresearch.records import (  # fmt: skip
 )
 from autoresearch.submission import Refusal
 
-from helpers import Clock, make_agent
+from helpers import Clock, finish_problem, make_agent
 from test_console import Rig
 from test_direction_change import PHASE_3, events_of, lab3
 from test_findings import POSTDOC as POSTDOC_AGENT
@@ -143,7 +143,7 @@ def test_each_listed_problem_must_exist_differ_from_the_problem_and_be_listed_on
 def test_an_unknown_problem_and_a_problem_that_closed_are_refused(tmp_path):
     lab = lab3(tmp_path)
     refused(lab, POSTDOC, "set_waiting", "invalid", problem="P-009", waits_on=[])
-    close_problem(lab, "P-001")
+    finish_problem(lab, "P-001")
     assert "not an open problem" in refused(lab, POSTDOC, "set_waiting", "invalid", problem="P-002", waits_on=[{"problem": "P-001", "issue": "x"}])  # fmt: skip
 
 
@@ -176,18 +176,6 @@ def test_a_missing_waits_on_is_refused_and_does_not_clear_the_entry(tmp_path):
 # ------------------------------------------------------------------------------ the lab clears an entry
 
 
-def close_problem(lab, problem):
-    """A closing report of ``problem`` that the professor approved: a completion summary, which closes the problem."""
-    lab.write_report(
-        "RP-009",
-        originator="student1-g1",
-        stage="close",
-        problem=problem,
-        tags={"problems": [problem]},
-    )
-    append_decision(lab.decisions, kind="mark", by="professor", target="RP-009", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
-
-
 def test_the_lab_removes_an_entry_when_the_listed_problem_closes_and_keeps_the_others(
     tmp_path,
 ):
@@ -198,7 +186,7 @@ def test_the_lab_removes_an_entry_when_the_listed_problem_closes_and_keeps_the_o
         ("P-001", "a"),
         ("P-003", "b"),
     ]  # nothing closed yet: nothing changes
-    close_problem(lab, "P-001")
+    finish_problem(lab, "P-001")
     lab.flow.step()
     assert entries(lab) == [("P-003", "b")]
     d = [d for d in read_decisions(lab.decisions.path) if d.kind == "waiting"][-1]
@@ -219,7 +207,7 @@ def test_the_lab_removes_an_entry_when_the_listed_problem_closes_and_keeps_the_o
 def test_at_phase_2_the_step_clears_nothing(tmp_path):
     lab = lab3(tmp_path, phase=2)
     write_record(lab.notebook, find_record(lab.notebook, Problem, "P-002")[0].model_copy(update={"waits_on": [WaitsOn(problem="P-001", issue="x")]}))  # fmt: skip
-    close_problem(lab, "P-001")
+    finish_problem(lab, "P-001")
     lab.flow.step()
     assert not [d for d in read_decisions(lab.decisions.path) if d.kind == "waiting"]
 
@@ -326,7 +314,7 @@ def test_a_crash_in_the_labs_clearing_does_not_leave_the_day_clock_stopped_for_e
     clock = Clock()
     lab = lab3(tmp_path, clock=clock)
     waiting(lab, "P-002", ("P-001", "x"))
-    close_problem(lab, "P-001")
+    finish_problem(lab, "P-001")
     crash_once(monkeypatch, name, when)
     with pytest.raises(RuntimeError):
         lab.flow.step()  # died between the two writes, or before the first
@@ -343,11 +331,11 @@ def test_a_closed_problem_cannot_be_set_to_wait_but_the_lab_may_shorten_its_list
 ):
     lab = lab_with_three(tmp_path)
     waiting(lab, "P-002", ("P-001", "a"), ("P-003", "b"))
-    close_problem(lab, "P-002")
+    finish_problem(lab, "P-002")
     assert "not an open problem" in refused(lab, POSTDOC, "set_waiting", "invalid", problem="P-002", waits_on=[{"problem": "P-003", "issue": "x"}])  # fmt: skip
     assert waiting(lab, "P-002")["ok"]  # clearing a closed problem is allowed
     waiting(lab, "P-001", ("P-003", "c"))
-    close_problem(lab, "P-003")  # P-003 closes while P-001 waits on it; P-001 is open
+    finish_problem(lab, "P-003")  # P-003 closes while P-001 waits on it; P-001 is open
     lab.flow.step()
     assert entries(lab, "P-001") == []
 

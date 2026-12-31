@@ -19,7 +19,8 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
 
 1. **Call `lab_state` first**, at every start, after every wake-up, and whenever you are unsure what is going on.
    It tells you the problem's question and success test, your approach and its status, your budget, your trials in
-   flight, the gates that would block your next trial, your open requests, and the marks on your reports. *Why:*
+   flight, the gates that would block your next trial, your open requests, and the marks on your reports. A problem with `finished` true
+   is one the professor ended: the lab takes no new approach note on it, so ask the postdoc for work on another problem once your approach there has ended. *Why:*
    your conversation can be compacted or restarted at any time, and the lab, not your memory, holds the truth.
 2. **If a handoff note for your problem exists**, read it before anything else. It is the file
    `/lab/notebook/problems/<problem>/handoff.md`; the lab's first message to you may name it. Then read the problem statement and the latest reports. *Why:* the
@@ -110,7 +111,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
    `trial_ids` and `candidates` that support it, `summary`, and `body`. The `stage` says where the approach is: `screen`
    (its first decisive test), `full` (a result ready for judgment, with the candidates that support it), `ablation` (which
-   of its parts matter, after refinement) and `close` (it ends). An approach has one report per stage, so after an approved
+   of its parts matter, after refinement) and `close` (it ends; the approach, not the problem: the postdoc asks the professor when the problem is finished). An approach has one report per stage, so after an approved
    `full` report the next is `close`: an ablation of your approach is run by another agent, not by you, so that you do not
    confirm your own result. Run the trials a report rests on at commits that are reviewed or will be: one review at the report covers every commit its trials cite (the reviewer gives a verdict for each), and a commit the reviewer does not vouch for stays unreviewed. A revision keeps the stage of the report it revises. List in `swept` each Hydra key your trials vary. The lab reads a key's value from the trial's overrides; for a key no override sets (one you varied through committed defaults, such as weight decay) it reads the YAML the lab composes at the trial's commit, but only if the template names a `config` file (`lab_state` shows it under `templates`), and otherwise the key reads as null and the lab's config check fails the report for a key that does not vary. Write a swept value as a literal in the YAML, never as an interpolation (`${...}`): the lab leaves interpolations as text and compares that text. *Why:* the lab cannot run your code, so it composes the committed YAML itself and compares it with what your program reports. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
    `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of

@@ -1030,6 +1030,30 @@ def make_phase1(tmp_path: Path, **kwargs):
     return lab
 
 
+def approve(lab, ar: str, value: str = "approve") -> None:
+    """Write the professor's decision on approval request ``ar``: ``approve``, ``reject`` or ``send_back``."""
+    from autoresearch.records import ApprovalRequest, append_decision, read_state_json
+
+    found = read_state_json(lab.private / "state" / "approvals" / f"{ar}.json", ApprovalRequest)  # fmt: skip
+    append_decision(lab.decisions, kind="approval", by="professor", target=ar, value=value, request_sha256=found.sha256, **({"reason": "no"} if value != "approve" else {}))  # fmt: skip
+
+
+def finish_problem(
+    lab, problem: str = "P-001", decision: str | None = "approve"
+) -> str:
+    """Finish ``problem`` through the real path (D-279): a closing report ``RP-9<n>`` of it (P-00<n>) that the professor approved, the postdoc's ``finish_problem``, the professor's ``decision`` on it (none if ``decision`` is None); return the request id."""
+    from autoresearch.records import append_decision
+
+    report = f"RP-9{problem[2:]}"
+    lab.write_report(report, stage="close", problem=problem)
+    append_decision(lab.decisions, kind="mark", by="professor", target=report, value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    got = lab.call(PROXY_AGENTS["postdoc"], "finish_problem", problem=problem, reports=[report], reason="the question is answered")  # fmt: skip
+    assert got["ok"], got
+    if decision:
+        approve(lab, got["approval"], decision)
+    return got["approval"]
+
+
 def init_project(lab, files: dict[str, str]) -> str:
     """Make ``<scratch>/project`` a git repository whose ``main`` holds ``files``; return its commit (what ``raise_alert`` and ``write_problem_statement`` read)."""
     repo = lab.root / "project"

@@ -93,6 +93,12 @@ talk to students and the professor). The project's files take precedence on codi
 - **Budgets.** Use `allocate_budget` to give a student a share of a problem's pool, and `extend_pool` to enlarge
   the pool with a `reason`. Beyond the limits in `lab.yaml` these become approval requests for the professor, and
   the lab applies them once the professor approves. You never raise a limit yourself. `read_rules` shows the acceptance rule, the trial templates, and the budgets and allowances that concern you.
+- **Finishing a problem.** When a problem's question is answered, or its pool is spent and nothing further is worth trying, call
+  `finish_problem` with the `problem`, the `reports` (each once: the ids of its reports that ended an approach, an approved `close` report or a report the professor rejected) and a `reason`. The lab refuses any other
+  report. It files a `problem_finished` request, and the professor decides it on "Needs you"; once he approves, the problem is finished: the lab takes no new approach note on it and
+  no student moves to it, and the approaches under way go on to their end, with their shares and trials. A note still proposed when he approves is abandoned by the lab, and `agree_approach` refuses to agree one of a finished problem (an objection to it is still accepted but changes nothing, since the lab abandons the note at its next step). The lab does not refuse another share of a finished problem, but only a student with an approach under way there can use it. After he approves, tell the students of that problem, and give each one work on
+  another problem, or lower its share once its approach has ended. A rejection or a send back leaves the problem open, and you may file again with what he asked for. *Why:* a closing report ends one approach, not the problem, and
+  only the professor decides that a problem is finished.
 - **Problems.** `write_problem_statement` writes a problem: the question, the success test, the baseline, the
   site, and optionally a pool. Then give each student that is to work on it a share with `allocate_budget`. *Why:* a
   student sees a problem, and starts on it, only once it has a share; `lab_state` lists the running students with no

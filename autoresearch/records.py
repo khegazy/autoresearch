@@ -357,7 +357,7 @@ class WaitsOn(Strict):
 
 
 class Problem(Record):
-    """Problem statement (Plan L281). Whether it is closed is derived, not stored."""
+    """Problem statement (Plan L281). Whether it is finished is derived, not stored: an approved ``problem_finished`` request names it (D-279)."""
 
     KIND, PREFIX, PATH = "problem", "P", "problems/{id}/problem.md"
     direction: ident("DIR") | None = own("A", None)
@@ -2014,6 +2014,9 @@ _CHANGE_KEYS = {
     ("large_compute", "agent"): {"problem", "node_hours_milli", "trials"},
     ("beyond_ceiling", "problem"): {"node_hours_milli", "trials", "days"},
     ("round_extension", "any"): {"added_rounds"},
+    ("problem_finished", "problem"): {
+        "reports"
+    },  # D-279: the reports that ended an approach of the problem
     ("evaluation_change", "any"): {"proposal"},
     ("criteria_change", "any"): {"proposal"},
     ("ranking_change", "any"): {"proposal"},
@@ -2039,7 +2042,7 @@ class Subject(Strict):
 
     type: Literal[
         "large_compute", "beyond_ceiling", "direction_change", "evaluation_change",
-        "criteria_change", "ranking_change", "hidden_patch_run", "round_extension",
+        "criteria_change", "ranking_change", "hidden_patch_run", "round_extension", "problem_finished",
     ]  # fmt: skip
     target: Annotated[
         str, StringConstraints(pattern=rf"^(?:[A-Z]+-[0-9]+|{AGENT_RE})$")

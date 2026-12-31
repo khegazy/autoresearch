@@ -341,14 +341,14 @@ def test_unknown_event_in_routes_is_refused(env):
         env.config(routes={"digest.redy": {"urgent": True}})
 
 
-def test_a_closing_report_is_urgent_and_other_reports_are_not(env):
+def test_a_closing_report_is_not_urgent_and_a_failed_audit_is(env):
+    """D-279: a closing report ends one approach; the urgent news of a finished problem is the ``approval.needed`` of its request."""
     p = env.pinger()
-    assert p.route(
-        mk("report.accepted_by_postdoc", "RP-001", data={"stage": "close"})
-    ).channels == ["slack", "email"]
-    assert p.route(
-        mk("report.accepted_by_postdoc", "RP-001", data={"stage": "screen"})
-    ).channels == ["slack"]
+    for data in ({"stage": "close"}, {"stage": "screen"}):
+        assert p.route(
+            mk("report.accepted_by_postdoc", "RP-001", data=data)
+        ).channels == ["slack"]
+    assert p.route(mk("report.accepted_by_postdoc", "RP-001", data={"stage": "screen", "audit_failed": True})).channels == ["slack", "email"]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -1670,7 +1670,7 @@ def test_the_route_table_has_a_row_for_each_case_the_data_decides(env):
     p = env.pinger(two_audiences(env))
     rows = {(e.event, json.dumps(e.data, sort_keys=True)): keys for e, _, keys in p.route_table()}  # fmt: skip
     assert rows[("report.accepted_by_postdoc", "{}")] == ["professor/slack"]
-    assert rows[("report.accepted_by_postdoc", '{"stage": "close"}')] == ["professor/slack", "professor/email"]  # fmt: skip
+    assert rows[("report.accepted_by_postdoc", '{"audit_failed": true}')] == ["professor/slack", "professor/email"]  # fmt: skip
     # a failing channel's note goes to the audience's other channels
     assert rows[("pings.channel_failed", '{"audience": "professor", "channel": "slack"}')] == ["professor/email"]  # fmt: skip
     assert rows[("pings.channel_failed", '{"audience": "owner", "channel": "email"}')] == ["owner/slack"]  # fmt: skip

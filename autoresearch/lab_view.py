@@ -416,7 +416,7 @@ class LabView:
     def awaiting_professor(self) -> set[str]:
         """Return the agents that wait for the professor (:meth:`~autoresearch.control.Control.away_cycle`, away mode, Phase 3).
 
-        The originator of a problem-finishing (``close``) report whose latest mark is the postdoc's acceptance, which is what
+        The originator of an approach-closing (``close``) report whose latest mark is the postdoc's acceptance, which is what
         the console's "Needs you" page lists; and the convener of a meeting the professor was asked to or attends that is not closed.
         """
         reports = (r for r in reports_awaiting_professor(list_records(self.sub.notebook, Report), read_decisions(self.sub.decisions.path)) if r.stage == "close")  # fmt: skip
@@ -900,7 +900,7 @@ class LabView:
         sub = self.sub
         decisions = read_decisions(sub.decisions.path)
         mine = [a for a in list_records(sub.notebook, Approach) if a.student == student]
-        problems = self.problems_of(student)
+        problems, finished = self.problems_of(student), sub.closed_problems()
         reports = [
             r for r in list_records(sub.notebook, Report) if r.originator == student
         ]
@@ -927,7 +927,7 @@ class LabView:
             })  # fmt: skip
         marks = {r.id: current_mark(decisions, r.id) for r in reports}
         out = {
-            "problems": [self.problem_view(p, student) for p in problems],
+            "problems": [{**self.problem_view(p, student), "finished": p.id in finished} for p in problems],  # finished: the professor ended the problem (D-279); no new approach on it
             "approaches": entries,
             "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held", "over_allowance", "answered")],  # answered: the postdoc replied, the student acts (D-105)
             "approvals_waiting": [r.id for r in approvals],

@@ -49,6 +49,7 @@ from helpers import (
     SUBMISSION_LAB,
     Clock,
     cancel,
+    finish_problem,
     init_project,
     make_agent,
     make_phase1,
@@ -991,15 +992,7 @@ def test_a_problem_without_a_baseline_commit_is_told_and_a_closed_problem_is_lef
     write_record(
         lab.notebook, problem, body
     )  # the commit is back, but the professor closed the problem
-    lab.write_report("RP-001", stage="close")
-    append_decision(
-        lab.decisions,
-        kind="mark",
-        by="professor",
-        target="RP-001",
-        value="approved_by_professor",
-        record_sha256="a" * 64,
-    )
+    finish_problem(lab)
     lab.sub.step()
     assert by_kind(lab, "noise") == []
 

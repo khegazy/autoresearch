@@ -65,7 +65,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "approval.needed": ("professor", True, "research"),
     "question.for_professor": ("professor", True, "research"),
     "meeting.professor_requested": ("professor", True, "research"),
-    "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close", or data.audit_failed (from phase 2: the report's audit failed, owner Q-TRUST-1 (c))
+    "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.audit_failed (from phase 2: the report's audit failed, owner Q-TRUST-1 (c)); a closing report ends one approach, and a finished problem is the urgent approval.needed of its request (D-279)
     "alert.raised": ("professor", True, "research"),
     "problem.opened": ("journal", False, "research"),  # the postdoc wrote a problem statement (``FlowTools.write_problem_statement``); no agent's news: a student sees a problem once it has a share
     "verdict.released": ("professor", False, "research"),  # a candidate's verdict, at its release time (``TrialTools.step``); news for the approach's student (``data.agent``), which wakes it
@@ -652,7 +652,7 @@ class Pinger:
         )
         urgent = urgent or bool(
             event.event == "report.accepted_by_postdoc"
-            and (event.data.get("stage") == "close" or event.data.get("audit_failed"))
+            and event.data.get("audit_failed")
         )
         klass = event_class(event)
         if klass == "hidden":
@@ -693,12 +693,12 @@ class Pinger:
     def route_table(self) -> list[tuple[Event, Routing, list[str]]]:
         """Return, for every event of :data:`EVENTS` that pings, the event, its route and the ``audience/channel`` pairs it would use under the current ``pings`` section.
 
-        Besides the table's own events, one row for each case where ``data`` changes the route: a closing report
-        (``stage: close``, urgent), an ``agent.died`` that is a ``crash_loop`` (stays with the owner in a stand-in lab)
+        Besides the table's own events, one row for each case where ``data`` changes the route: a report whose audit failed
+        (``audit_failed``, urgent), an ``agent.died`` that is a ``crash_loop`` (stays with the owner in a stand-in lab)
         and a ``pings.channel_failed`` for each channel of each audience (it goes to that audience's other channels).
         """
         cases = [(name, {}) for name in EVENTS if name != "pings.channel_failed"]
-        cases += [("report.accepted_by_postdoc", {"stage": "close"}), ("agent.died", {"cause": "crash_loop"})]  # fmt: skip
+        cases += [("report.accepted_by_postdoc", {"audit_failed": True}), ("agent.died", {"cause": "crash_loop"})]  # fmt: skip
         cases += [("pings.channel_failed", {"audience": a, "channel": c}) for a, every in self._config.audiences.items() for c in dict.fromkeys(every.normal + every.urgent)]  # fmt: skip
         rows = []
         for name, data in cases:

@@ -113,6 +113,7 @@ def test_role_file(role, tools, lab):
             "diff_base",
             "fetch_diff_base",  # the keys of a reviewer's assignment that merges main (D-179; ``Checkers.assignment_view``)
             "direction_change",
+            "problem_finished",  # an approval type (D-279): `finish_problem` files it
             "waiting_for",
             "over_allowance",
             "owes_position",
