@@ -5738,6 +5738,9 @@ quiet moment instead.
   "when the professor answers", which would have released it on the answer "it waits for the owner"; the hold is now
   kept in that case. The student's role now also allows a retry when the owner says so at its terminal, which the user
   page relies on.
+- **After the fourth review.** None of high severity. Two of medium severity: the postdoc's role forbade a retry of
+  its own refused call even on the owner's word, and nothing told the postdoc that the owner had allowed a student's
+  call (the user page now asks the owner to answer the postdoc's question afterwards).
 - **Not changed.** Which tools the check guards (D-193), and the ping (D-108). How a persistent refusal should be
   cleared in a lab that runs without the owner is Q-PERM-2.
 - **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change

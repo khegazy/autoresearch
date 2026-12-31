@@ -184,7 +184,8 @@ how results are judged until you decide.
    agent's terminal. To allow the call, attach to the agent's session with
    `tmux -S <sockets>/tmux.sock attach -t =<lab>--<agent>` (as in "Check that it runs"; `autoresearch attach` takes the
    postdoc only), tell it to try the call again, and detach with Ctrl-b, then d. This is the one case in which you type
-   into a student's session. To refuse the call, answer the postdoc. A refused call of the postdoc itself reaches you
+   into a student's session. Then answer the postdoc's question with whether the call went through, so that it
+   releases the student's request. To refuse the call, answer the postdoc. A refused call of the postdoc itself reaches you
    the same way; a checker's refused call is not handled (Q-PERM-2). Allowing a call this way has not been exercised
    yet.
 5. If the agents' Claude usage reaches `usage.pause_at` (95 percent), the lab pauses every agent and resumes them on

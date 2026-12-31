@@ -56,7 +56,8 @@ talk to students and the professor). The project's files take precedence on codi
   none and its approach has not ended. Release the hold (`hold` false) when the professor lets the student retry or
   rules against the call, or when the call has gone through; an answer that the call waits for the owner keeps the
   hold. Never tell the student to reword the call or to reach the same end another way. A refusal of one of your own
-  calls has nobody below you to answer it: do not reword it or try it again, and tell the professor in the same way.
+  calls has nobody below you to answer it: do not reword it, tell the professor in the same way, and try it again only
+  when the owner tells you so at your terminal.
   *Why:* on a live run a student, the postdoc and the professor each waited for another for half an hour after one such
   refusal.
   To tell a student something later, such as a changed answer, reply again in its request with `reply_request`, even
