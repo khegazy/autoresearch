@@ -69,12 +69,11 @@ def test_one_far_future_entry_does_not_hide_the_real_turns_of_the_transcript(lab
     record = rig.sessions.read_record(S1)
     path = rig.sessions.work_dir(S1) / "home" / ".claude" / "projects" / "real" / f"{record.session_id}.jsonl"  # fmt: skip
     path.parent.mkdir(parents=True, exist_ok=True)
-    # The real entry is stamped from the clock, not a fixed date: a fixed "2026-12-31T00:00:00Z" stopped being later than the
-    # fake agent's own entries when that day came, and the test failed in CI (D-276).
+    # The real entry is stamped from the clock, not a fixed date. The fake agent's own transcript has no timestamped entry, so
+    # ``last_turn`` takes that file's time for it; a fixed "2026-12-31T00:00:00Z" stopped being later than that file time
+    # when the day came, and the test failed in CI (D-276).
     now = time.time()
-    real = (
-        now + FUTURE_SKEW_S / 2
-    )  # believed (within the skew), and later than any entry the fake agent writes
+    real = now + FUTURE_SKEW_S / 2  # believed (within the skew), and later than the file time of the fake agent's transcript  # fmt: skip
     path.write_text("".join(json.dumps({"type": "user", "timestamp": t}) + "\n" for t in (datetime.fromtimestamp(real, UTC).isoformat(), "9999-12-31T23:59:59Z")))  # fmt: skip
     assert rig.sessions.last_turn(S1, record.session_id, now) == pytest.approx(
         real, abs=1e-3
