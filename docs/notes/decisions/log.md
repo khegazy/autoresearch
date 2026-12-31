@@ -5598,3 +5598,48 @@ quiet moment instead.
   typed by someone. (3) A student that replaced another during the wind-down had nothing to do and was stopped and let go
   by the stop gate several times in twenty minutes.
 - **Reverse if:** the owner answers Q-GRAD-8 with (b); then the guide's sentence changes with the new action.
+
+**D-279. A problem is finished by the professor's approval of a request, not by an approach's closing report (lead, 31 Dec 2026; asked as Q-GRAD-9).**
+
+- **What was found.** In the professor's day of the first graduation run (check G6) the stand-in was asked to approve
+  the report that finishes the problem, and waited several hours for it. The lab has no such report. The plan had one
+  student per problem, so the closing report that ended the student's work also finished the problem, and the
+  specification said that the professor's approval of a closing report closes the problem (review W8 had removed the
+  `problem_finished` request for that reason). On 14 Dec the owner chose to replace a student after each approach
+  (D-050). A closing report has ended one approach since then, but the rule stayed, in the specification and in
+  `Submission.closed_problems`. The lab therefore counted a problem as closed from its first approved approach-closing
+  report: in that run within five hours of the start, followed by ten more approved closing reports of the same
+  problem.
+- **What the wrong rule did.** With one problem, almost nothing, which is why two weeks of tests and reviews did not
+  show it: the tests that close a problem use one approach. With several problems it refuses a student's move to the
+  "closed" problem, releases the problems that wait on it, refuses a candidate from another problem's approach on it,
+  and skips it in the reference reruns after a merged fix. At every phase it also sent the professor an urgent message
+  worded as a finished problem at each approach end.
+- **Decision.** The `problem_finished` approval request is back. The postdoc files it with the new tool
+  `finish_problem` (`problem`, `reports`, `reason`); each named report must have ended an approach of the problem (an
+  approved closing report, or a report the professor rejected, so a problem whose approaches all failed can be finished
+  too). The professor decides it on the console like any other request, and the urgent `approval.needed`
+  is the plan's message for a finished problem. `closed_problems` is the set of problems with an approved request of
+  this type and stays the one rule its readers share. A finished problem also refuses a new approach note,
+  which is what stops new work, since a trial needs an agreed approach; approaches under way go on to their end, also in
+  the hands of a successor (the review of the first version showed that a rule against raised shares would have left a
+  handed approach without a share, so that rule was dropped). `report.accepted_by_postdoc` is urgent only for a failed audit. There is
+  no phase gate and no migration: a lab whose problem was closed under the old rule finds it open again when it restarts
+  on this code, which is what its agents believed all along. For such a lab that means the reference reruns after a
+  merged fix run on that problem again and are charged to its pool, and moves and cross-problem candidates on it are
+  possible again.
+- **Why this design.** It is the plan's own ("the problem stays open, marked awaiting your approval"), it keeps the
+  decision with the professor and the question with the postdoc, who sees the whole problem, and it reuses the approval
+  path whole: no new record, decision kind, event or console page. A field on the student's closing report would let one
+  mark mean two things; a button for the professor alone would never ask him.
+- **Not built.** A page that gathers what the professor wants to see at that moment (the stand-in listed it: the
+  accepted candidate and its verdict, every approach with its mark, what was never tried, the budget used and left, the
+  handoff note). The request shows the postdoc's reason and the named reports. Asked in Q-GRAD-9.
+- **For the graduation report, G6, first run.** Held: one live meeting; reports approved; pause and resume, one agent
+  at a time. Not exercised: the rejection with its tags (D-278), and the approval of a report that finishes a problem,
+  which the lab under test could not offer. The runs under way keep the code they started with.
+- **Also seen in that run's records, not changed.** (1) In the live meeting the postdoc accepted the report fifteen
+  seconds before the professor's send-back reached it. (2) The console does not say why a student was replaced.
+  (3) After a resume, the Agents page still shows the label of the owner's pause beside "running". (4) The graduation
+  report lists the placeholder file of the stand-in's reports folder as an experience report.
+- **Reverse if:** the owner answers Q-GRAD-9 with (b) or (c), or wants every approach end to stay urgent.
