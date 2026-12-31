@@ -5645,3 +5645,36 @@ quiet moment instead.
   (3) After a resume, the Agents page still shows the label of the owner's pause beside "running". (4) The graduation
   report lists the placeholder file of the stand-in's reports folder as an experience report.
 - **Reverse if:** the owner answers Q-GRAD-9 with (b) or (c), or wants every approach end to stay urgent.
+
+**D-280. The request to finish a problem was exercised in the first graduation run; what it showed, and five small changes (lead, 31 Dec 2026; follows D-279).**
+
+- **The exercise.** After D-279 was merged, the first run's lab was started again on the merged code with both students
+  stopped, so that it could submit no job. Within a minute of the start, and before anyone asked, the postdoc filed a
+  `problem_finished` request for the run's problem, naming three reports. The stand-in got the urgent message, read the
+  request on "Needs you" and approved it, with a reason that corrected one sentence of the postdoc's text (it had called
+  an approach's closing report "the problem-level close report"). Reading and deciding took about twenty seconds. The lab
+  was then stopped again. It used no compute.
+- **What the stand-in missed, and what changes.** (1) After the approval nothing on the console showed the problem as
+  finished: the dashboard, the plan, the experiments pages and a student's page now mark a finished problem. (2) The
+  request did not say what approving does: it now carries one sentence written by the lab (no new approach on the
+  problem, approaches under way go on, the decision cannot be taken back; the last part was checked in the code: a
+  decided request cannot be decided again, and no path un-finishes a problem). (3) The graduation report's G6 row could
+  not show the step: it now gives the number of finished problems, through the one rule `records.finished_problems`,
+  which `Submission.closed_problems` uses too. (4) The graduation report listed the empty placeholder file of the
+  stand-in's reports folder as a report: an empty file whose name starts with a dot is skipped; one with text is shown.
+  (5) The stand-in is told at every start to read its role file, and it could not find one. The file lies outside the
+  folders a stand-in may read (D-081), and its text is already appended to the stand-in's system prompt at every start:
+  the prompt now says so instead of asking for a read.
+- **Not built.** The page the stand-in asked for before such a decision: the accepted candidate and its verdict, the
+  number of candidates tried, every approach with its mark, the budget used and left (Q-GRAD-9).
+- **A limit of this exercise, found afterwards.** Each run's settings name the folders of the role files and the hooks,
+  and all three runs name the checkout the first run was deployed from. The lead's start scripts choose the code only.
+  So the exercise ran the new code with the role texts of the first run: the postdoc found `finish_problem` from the
+  tool's own description, and the stand-in decided without the new paragraph of its role. The second and third run have
+  run from their start on the code of pull request #158 with the role texts of #155; the two differ in two sentences of
+  the postdoc's and the student's role about which requests wake the postdoc at once (D-273), and the hooks are the
+  same. Neither is changed while those runs are under way. The role texts of D-279 will be exercised when the second
+  and third run are wound down: their settings will then name the newest checkout for code, roles and hooks together.
+- **For the graduation report, G6, first run.** The approval of a request that finishes a problem was exercised after
+  the fix, on a problem whose work had already ended, with the limit above.
+- **Reverse if:** nothing to reverse; (1) to (5) follow D-279 and fall with it.
