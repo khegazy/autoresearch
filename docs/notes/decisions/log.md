@@ -5522,3 +5522,15 @@ quiet moment instead.
 - **Not changed:** the threshold of G2 (fixed before any run), the acceptance rule, the hidden case set, two students a run.
 - **Reverse if:** the owner sets another ceiling or another split; or a run needs more than 11 (then it ends at its budget,
   and the report says so).
+
+**D-276. A test that named 31 Dec 2026 as "later than now" failed when that day came (lead, 31 Dec 2026).**
+- **What happened.** CI failed on a documents-only pull request (#159). The test of `Sessions.last_turn` in
+  `tests/test_hunt_review.py` wrote a transcript entry stamped `2026-12-31T00:00:00Z` and expected it to be the newest
+  entry, "later than any entry the fake agent writes". The fake agent stamps its entries from the real clock, so from
+  31 Dec 2026, 00:00 UTC the fake agent's entry was the newer one. The code is right; the test held a date.
+- **Decision.** The test stamps its entry from the clock: half of `FUTURE_SKEW_S` after the present, which `last_turn`
+  believes and which is later than anything the fake agent wrote. No fixed date remains in it.
+- **Follow-up.** Other tests hold fixed times that the real clock will pass (1 800 000 000 s is 15 Jan 2027, 08:00 UTC)
+  and the year changes tomorrow. An audit of the tests for dependence on the real date is under way; its result is a
+  later entry.
+- **Reverse if:** never; a test must not depend on the day it runs.
