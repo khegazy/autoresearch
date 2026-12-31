@@ -1679,6 +1679,16 @@ def approach_ended(report: Report, mark: Decision) -> bool:
     )
 
 
+def finished_problems(
+    pairs: Iterable[tuple["ApprovalRequest", Decision | None]],
+) -> set[str]:
+    """Return the targets of the ``problem_finished`` requests of ``pairs`` (request, decision or ``None``) whose decision is ``approve`` (D-280).
+
+    The one rule of "finished": ``Submission.closed_problems`` explains it, and the graduation report counts with it.
+    """
+    return {r.subject.target for r, d in pairs if r.subject.type == "problem_finished" and d is not None and d.value == "approve"}  # fmt: skip
+
+
 # ---------------------------------------------------------------------------------------
 # JSON state records (spec Sec. 3.4): the run record and the approval request
 # ---------------------------------------------------------------------------------------

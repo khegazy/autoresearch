@@ -115,6 +115,7 @@ from autoresearch.records import (
     canonical_sha256,
     current_mark,
     find_record,
+    finished_problems,
     ident,
     list_records,
     next_state_id,
@@ -4211,7 +4212,7 @@ class Submission:
         entry, a candidate, a fix pull and the file of a new approach note (``FlowTools.write_approach_note``) all read this set. Approaches under
         way go on to their end: their shares, trials, reports and candidates are not touched.
         """
-        return {r.subject.target for r, d in self.approvals() if r.subject.type == "problem_finished" and d is not None and d.value == "approve"}  # fmt: skip
+        return finished_problems(self.approvals())
 
     def open_problems(self, methods: dict[str, PlantedMethod] | None) -> None:
         """From phase 2, give each open problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).

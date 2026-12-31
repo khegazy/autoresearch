@@ -44,6 +44,7 @@ from autoresearch.records import (
     Report,
     Review,
     cited_by,
+    finished_problems,
     list_records,
     numeric_order,
     read_decisions,
@@ -233,7 +234,7 @@ def experience_reports(folder: Path) -> list[tuple[str, str | None]]:
     ``folder`` is the stand-in's ``experience_reports``: it is opened with ``O_NOFOLLOW`` relative to its parent (the stand-in's home), so a
     link in its place is refused. Each entry is judged by ``lstat``: a regular file with one link is read by an :mod:`autoresearch.rread` child
     (killed at its deadline, text only); a link, FIFO, hard link, non-text or oversized file, or a failed read gives ``None`` for that report only.
-    An entry whose name starts with a dot (a ``.gitkeep``) is skipped. At most :data:`MAX_REPORTS` entries are taken, in name order.
+    An empty regular file whose name starts with a dot (a ``.gitkeep``) is skipped; one with text is reported like any other. At most :data:`MAX_REPORTS` entries are taken, in name order.
 
     Returns
     -------
@@ -260,9 +261,7 @@ def experience_reports(folder: Path) -> list[tuple[str, str | None]]:
         os.close(home)
     try:
         with os.scandir(fd) as scan:
-            names = sorted(e.name for e in scan if not e.name.startswith("."))[
-                :MAX_REPORTS
-            ]  # a dot file is a placeholder, not a report (D-280)
+            names = sorted(e.name for e in scan if not (e.name.startswith(".") and e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_size == 0))[:MAX_REPORTS]  # an empty dot file is a placeholder (``.gitkeep``), not a report (D-280)  # fmt: skip
         found = []
         for n, name in enumerate(names, 1):
             label = f"report {n}" + (
@@ -329,7 +328,9 @@ def graduation_report(
     requests = [r for r in (read_state_json(p, ApprovalRequest) for p in sorted((state / "approvals").glob("AR-*.json"), key=numeric_order)) if r.subject.type != "hidden_patch_run"]  # fmt: skip
     decided = {d.target: d for d in decisions if d.kind == "approval"}
     accepted = [d for d in decisions if d.kind == "acceptance"]
-    finished = sorted({r.subject.target for r in requests if r.subject.type == "problem_finished" and r.id in decided and decided[r.id].value == "approve"})  # the rule of ``Submission.closed_problems``, read from the files already at hand (D-280)  # fmt: skip
+    finished = sorted(
+        finished_problems((r, decided.get(r.id)) for r in requests)
+    )  # D-280
     done = f"{len(finished) or 'no'} problem{'s' * (len(finished) > 1)} finished" + (
         f" ({', '.join(finished)})" if finished else ""
     )

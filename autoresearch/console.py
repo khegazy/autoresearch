@@ -1734,7 +1734,7 @@ class Console:
             is_approach = isinstance(record, Approach)
             out.append(
                 f"<tr><td>{self.link(record.problem if is_approach else record.id)}</td><td>{self.link(record.id)}{'' if is_approach else ' (lab runs)'}</td><td>{self.link(record.student) if is_approach else ''}</td>"
-                f"<td>{t(e['one_line']) if e else ''}</td><td>{t(e['flow_status']) if e else 'finished' if record.id in finished else ''}</td>"
+                f"<td>{t(e['one_line']) if e else ''}</td><td>{t(e['flow_status']) if e else 'problem finished' if record.id in finished else ''}</td>"
                 f"<td>{t(', '.join(f'{n} {k}' for k, n in sorted(states.items())) or 'none')}</td>"
                 f"<td>{fmt(best['mean']) + ' ± ' + fmt(best['sd']) + ' (' + str(best['n']) + ')' if best else 'none'}</td><td>{charge / 1000:g}</td>"
                 f"<td>{self.summary_state(e, rec)}</td><td>{t(last)}</td></tr>"
@@ -1762,7 +1762,7 @@ class Console:
                 if e["approach"] == ident
             )
             charge = sub.spent(kinds=VISIBLE_KINDS, approach=ident)[0]
-            out.append(f'<p>{self.link(record.problem)}, student {self.link(record.student)}, branch {t(record.branch)}. Flow status: {t(e["flow_status"])}. Task now: {t(e["task"])}.</p>'
+            out.append(f'<p>{self.link(record.problem)}{" (finished)" if record.problem in sub.closed_problems() else ""}, student {self.link(record.student)}, branch {t(record.branch)}. Flow status: {t(e["flow_status"])}. Task now: {t(e["task"])}.</p>'
                        f'<div class="agent"><p class="by">approach note, written by {t(record.student)}, not checked by the lab</p><p>Claim: {t(record.claim)}</p><p>First decisive test: {t(record.first_decisive_test)}</p><p>Kill criterion: {t(record.kill_criterion)}</p></div>')  # fmt: skip
         else:
             charge = sub.spent(kinds=VISIBLE_KINDS, problem=ident, approach=None)[0]

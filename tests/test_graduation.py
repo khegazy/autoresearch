@@ -495,18 +495,19 @@ def test_after_a_reference_change_the_pool_runs_the_new_reference_and_only_its_r
     )
 
 
-def test_a_dot_file_in_the_reports_folder_is_not_a_report_and_the_others_keep_their_numbers(
+def test_an_empty_dot_file_in_the_reports_folder_is_not_a_report_but_one_with_text_is(
     tmp_path, monkeypatch
 ):
-    """D-280: a placeholder such as ``.gitkeep`` is skipped, so it is neither listed nor counted."""
+    """D-280: an empty placeholder such as ``.gitkeep`` is skipped, so it is neither listed nor counted; a dot file with text is a report."""
 
     def make(r):
         r.mkdir()
         (r / ".gitkeep").write_text("")
-        (r / "a.md").write_text("the first report")
+        (r / ".hidden_report.md").write_text("a report saved under a dot name")
+        (r / "a.md").write_text("the second report")
 
     text = report(tmp_path, monkeypatch, make)
-    assert "gitkeep" not in text and "> the first report" in text and "report 1 (a.md)" in text  # fmt: skip
+    assert "gitkeep" not in text and "> a report saved under a dot name" in text and "report 1 (.hidden_report.md)" in text and "report 2 (a.md)" in text  # fmt: skip
 
 
 def test_the_g6_row_counts_the_problems_the_professor_finished_and_no_other_request(

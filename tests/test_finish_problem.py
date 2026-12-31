@@ -11,11 +11,13 @@ import re
 
 import pytest
 from autoresearch.durable import read_jsonl
+from autoresearch.graduation import graduation_report
 from autoresearch.pings import EVENTS
 from autoresearch.records import (
     Approach,
     ApprovalRequest,
     Request,
+    Subject,
     append_decision,
     find_record,
     list_records,
@@ -23,6 +25,7 @@ from autoresearch.records import (
 )
 
 from helpers import approve, finish_problem, make_phase1
+from test_baseline import make_p2
 from test_console import Rig, approval, form_hash
 from test_flow_tools import APPROACH, PEER, POSTDOC, decisions, refused
 
@@ -261,7 +264,7 @@ def test_the_finish_request_says_what_approving_does_and_the_pages_show_the_prob
     lab = make_phase1(tmp_path)
     rig = Rig(tmp_path, who, lab=lab)
     assert rig.login().status_code == 303
-    pages = ("/", "/plan", "/experiments", "/experiments/P-001", "/students/student1-g1")  # fmt: skip
+    pages = ("/", "/plan", "/experiments", "/experiments/P-001", "/experiments/A-001", "/students/student1-g1")  # fmt: skip
     ident = finish_problem(lab, decision=None)
     needs = shown(rig.get("/needs").text)
     assert "Approving finishes this problem: no new approach is taken on it, the approaches under way go on to their end, and the decision cannot be taken back." in needs  # fmt: skip
@@ -270,7 +273,7 @@ def test_the_finish_request_says_what_approving_does_and_the_pages_show_the_prob
     assert "cannot be taken back" not in shown(
         rig.get("/needs").text
     )  # a decided request is no longer listed
-    assert all(re.search(r"P-001 \(finished\)|\(lab runs\) finished", shown(rig.get(path).text)) for path in pages), [p for p in pages if "finished)" not in shown(rig.get(p).text)]  # fmt: skip
+    assert all(re.search(r"P-001 \(finished\)|\(lab runs\) problem finished", shown(rig.get(path).text)) for path in pages), [p for p in pages if "finished)" not in shown(rig.get(p).text)]  # fmt: skip
 
 
 def test_a_request_of_another_type_carries_no_finish_sentence(tmp_path):
@@ -279,3 +282,38 @@ def test_a_request_of_another_type_carries_no_finish_sentence(tmp_path):
     assert rig.login().status_code == 303
     approval(lab)
     assert "Approving finishes" not in shown(rig.get("/needs").text)
+
+
+def test_a_second_decision_on_a_finish_request_is_refused_and_the_problem_stays_finished(
+    tmp_path,
+):
+    lab = make_phase1(tmp_path)
+    rig = Rig(tmp_path, "professor", lab=lab)
+    assert rig.login().status_code == 303
+    ident = finish_problem(lab)
+    got = rig.act("/approval", request=ident, sha256=lab.sub.approvals()[0][0].sha256, button="reject", reason="undo")  # fmt: skip
+    assert got.status_code == 409 and lab.sub.closed_problems() == {"P-001"}
+
+
+def test_the_g6_row_agrees_with_closed_problems_on_duplicates_send_back_and_a_later_stale_entry(tmp_path):  # fmt: skip
+    """D-280: the report and the lab apply one rule (``finished_problems``)."""
+    lab = make_p2(tmp_path, methods={}, noise_seeds=4)
+
+    def g6() -> str:
+        text = graduation_report(lab.notebook, lab.private / "state", None, "test-lab").read_text()  # fmt: skip
+        return next(row for row in text.splitlines() if row.startswith("| G6"))
+
+    def ask(target: str) -> str:
+        return lab.sub.file_approval("postdoc", Subject(type="problem_finished", target=target, base="0" * 64, change={"reports": ["RP-001"]}))  # fmt: skip
+
+    first, second = ask("P-001"), ask("P-001")
+    approve(lab, first)
+    approve(lab, second)
+    approve(lab, ask("P-002"), "send_back")
+    assert lab.sub.closed_problems() == {"P-001"} and "1 problem finished (P-001)" in g6()  # fmt: skip
+    for ident in (
+        first,
+        second,
+    ):  # a later lab entry on the same request replaces the approval
+        append_decision(lab.decisions, kind="approval", by="lab_manager", target=ident, value="stale", reason="x", request_sha256="0" * 64)  # fmt: skip
+    assert lab.sub.closed_problems() == set() and "no problem finished" in g6()
