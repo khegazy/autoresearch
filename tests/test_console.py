@@ -304,7 +304,7 @@ def test_the_login_form_needs_its_own_csrf_token_and_a_password_file(tmp_path):
 
 
 def test_the_login_page_names_the_session_limit_and_a_lost_form_is_shown_not_sent(rig):
-    """Owner's ruling of 1 Jan 2027: a GET without a session is redirected; a POST is answered 401 with the escaped text, and nothing is written."""
+    """D-284: a GET without a session is redirected, and so is a logout; any other POST is answered 401 with the escaped text, and nothing is written."""
     fresh = Rig(rig.lab.private.parent / "fresh", lab=rig.lab)
     assert f"A login lasts {SESSION_S // 3600} hours" in fresh.get("/login").text
     assert fresh.login().status_code == 303
@@ -318,6 +318,9 @@ def test_the_login_page_names_the_session_limit_and_a_lost_form_is_shown_not_sen
     assert rig.lab.posts == posts and read_decisions(rig.lab.decisions.path) == decisions and rig.control.commands == []  # fmt: skip
     for path in ("/", "/needs", "/agents"):
         assert fresh.get(path).status_code == 303 and fresh.get(path).headers["location"] == "/login"  # fmt: skip
+    assert (
+        fresh.post("/logout", {"csrf": token}).status_code == 303
+    )  # a logout has nothing to lose
     assert (
         "<pre>" not in fresh.post("/message", {"text": ""}).text
     )  # an empty box is not shown

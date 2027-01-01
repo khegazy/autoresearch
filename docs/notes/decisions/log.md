@@ -5816,3 +5816,53 @@ quiet moment instead.
   professor. A stopped approach still owes no summary.
 - **Reverse if:** the owner wants a stopped student to keep its session; the stop would then need its own way to record
   what the student learned.
+
+**D-284. Eight console and handoff items from the stand-ins' reports (lead, 1 Jan 2027; follows D-082, D-254, D-281, D-283).**
+- **Where they came from.** The stand-in professors of graduation runs 1 and 3 listed, in their experience reports, things
+  that slowed a professor's day. A planning agent read the code for each one first. Two reports were partly wrong and are
+  recorded as such below. Every choice here is the lead's and the owner may change it.
+- **Audit outcomes (item A).** The page "Needs you" already printed each audit's outcome, but after the report's text. The
+  heading of each report now gives the outcome of its audits (`pass`, `concerns` or `fail`) with the lab's own counts of
+  cells not matching and of comparisons with unequal compute, or "none yet", and the ping for a report the postdoc
+  accepted names the worst outcome. The counts have one source, `flow_tools.audit_counts`, which the digest reads too.
+  The grade "blocking or minor" that a stand-in asked for does not exist in an audit record; adding one would change
+  the skeptic's tool and role, and it is not done here.
+- **Stale items (item B).** "Needs you" lists a question only while its status is `open`: an answered one leaves, and the
+  postdoc's follow-up opens it again, as three other readers already counted. A memo has a "mark read" form (`/memo_read`),
+  which writes the existing `digest_read` decision with the memo as its target, so no new kind of decision exists and the
+  rule of D-254 (a refinement that ended stays listed until the professor has marked something read after a memo that
+  lists it) reads it unchanged. The newest memo is not listed when it names nothing under way, nothing ended and nothing
+  waiting; it cannot hide an ended refinement, because every new memo repeats those not yet marked read.
+- **A session that has ended (item C).** The login page always says how long a login lasts. A GET without a session is
+  redirected as before, and so is a logout. Any other POST without a session is answered with status 401 and the login
+  page, which says that the form was not sent and shows the text of the lost form, escaped and under the same masking as
+  every page; nothing is written. The check that refuses a POST from another site still comes first, so no other site
+  can make the console echo text. The lifetime stays 12 hours, and the form is not sent again by the lab, because its
+  token belonged to the ended session. Not chosen: a cookie that outlives the session, to tell "expired" from "never
+  logged in" (it changes what the 12 hours mean), and a longer session.
+- **Placeholders (item D).** An agent's text names a score by a placeholder, and one function, `FlowTools.fill`, replaces
+  it under the viewing rule R-VIEW. Agents read filled text, while the console filled only five places, so the professor
+  saw the typed placeholder in approval notes, questions, digest commentary and elsewhere. Every agent text the console
+  shows under its writer's name is now filled in one place (`Console.by`), and so are the digest commentary and a
+  request's closing summary. Nothing new is shown to anyone: `fill` gives a candidate's rounded overall score only after
+  its release. A candidate's placeholder that stays as typed is followed by "(verdict not released yet)" while the
+  candidate is under evaluation and by "(not judged: no score)" otherwise; agents already see both states on the
+  leaderboard. A hidden run, an unknown id and an unscored trial get no note, so a note cannot tell them apart. A
+  report's tables are not filled on the console, because the mark's hash covers the text as typed.
+- **Two terms (item E).** The digest explains its refusal counts in one line (each is a refused call under the rule named;
+  `invalid` is a wrong call or one made too early or too late, and every such call counts; the two waiting rules count at
+  most once an hour). The dashboard says, for a problem that is not ready, that the lab first trains the baseline a set
+  number of times to measure its spread from seed to seed. It names those runs only.
+- **An unreadable successor record (item F).** A replaced student's successor whose session record exists and cannot be
+  read is shown as such, and no longer as "not yet made". A folder without the record is still "not yet made", because
+  the lab writes the record last. Left for later: such an agent has no row of its own on the Agents page.
+- **Quoted commands (item G).** A test calls the real `attach` command with every agent name quoted in the user
+  documentation, so a documented command that the lab would refuse fails the test.
+- **A handoff during an evaluation (item H).** This closes one of the two limits recorded under D-283. `write_handoff` is
+  now refused while a candidate of the student is under hidden evaluation also when the approach has ended, as the Stop
+  gate already lets that student rest until the verdict; the note has to tell the verdict. The refusal reads the
+  student's candidates, not the approach's, in both cases, so that the gate and the tool apply one rule. The other limit
+  stays: a student with two ended approaches on two problems is asked for one note, because the lab keeps no reliable
+  record of which approach a note was written for.
+- **Reverse if:** the owner wants the lab to grade audits (a field on the audit record), a session that outlives 12
+  hours, or answered questions kept on "Needs you" until he closes them.

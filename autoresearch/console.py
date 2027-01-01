@@ -828,10 +828,10 @@ class Console:
         if path == "/login":
             return await self.login(request, form)
         sid = self.session(request)
-        if (
-            sid is None
-        ):  # a lost form is shown, not sent (after the cross-origin check above, so no foreign site can make the console echo text)
-            return await self.login(request, form) if method == "POST" else RedirectResponse("/login", 303)  # fmt: skip
+        # A form posted without a session is shown on the login page, not sent; a logout has nothing to lose. The cross-origin check above
+        # comes first, so no foreign site can make the console echo text.
+        if sid is None:
+            return await self.login(request, form) if method == "POST" and path != "/logout" else RedirectResponse("/login", 303)  # fmt: skip
         csrf = self.csrf(sid)
         if method == "POST" and not hmac.compare_digest(
             form.get("csrf", "").encode(), csrf.encode()
