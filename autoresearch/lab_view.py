@@ -495,9 +495,8 @@ class LabView:
         if sub.lab.lab.phase >= 2 and (asked := [f.id for f in list_records(sub.notebook, Finding) if f.originator == me and any(not q.answered for q in f.questions)]):  # spec Sec. 5.4, Stop rule: never while a question on its own key finding is unanswered (Plan L401)  # fmt: skip
             return self.gate(me, False, f"Answer the open question on your finding {', '.join(asked)}: call answer_finding_question (lab_state lists the question).")  # fmt: skip
         judged = self.evaluating(me)  # a candidate awaits the hidden evaluation: the student rests first, because the note must tell the verdict and ``verdict.released`` (addressed to the approach's student, on whatever problem it works now) wakes it (D-085, D-283)  # fmt: skip
-        free = (
-            not sub.leaving(me) and not judged
-        )  # the two notes below are asked for only then
+        # The two notes below are asked for only of a student that is not leaving and has no candidate under evaluation.
+        free = not sub.leaving(me) and not judged
         # A moved student writes the note for the problem it left before it rests (R5-30).
         if free and (owed := sub.owed_notes(me)):
             return self.gate(me, False, f"Write the handoff note for {', '.join(owed[0].notes_due)} ({', '.join(owed[0].left)}, the problem you moved away from): call write_handoff.")  # fmt: skip

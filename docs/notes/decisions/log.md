@@ -5828,11 +5828,15 @@ quiet moment instead.
   The grade "blocking or minor" that a stand-in asked for does not exist in an audit record; adding one would change
   the skeptic's tool and role, and it is not done here.
 - **Stale items (item B).** "Needs you" lists a question only while its status is `open`: an answered one leaves, and the
-  postdoc's follow-up opens it again, as three other readers already counted. A memo has a "mark read" form (`/memo_read`),
+  postdoc's follow-up opens it again, as three other readers already counted. The professor's answer is always recorded;
+  the question becomes `answered` only if no follow-up is newer than the newest one his page showed (the form says which),
+  so a follow-up that arrives while he writes is not hidden. A memo has a "mark read" form (`/memo_read`),
   which writes the existing `digest_read` decision with the memo as its target, so no new kind of decision exists and the
   rule of D-254 (a refinement that ended stays listed until the professor has marked something read after a memo that
-  lists it) reads it unchanged. The newest memo is not listed when it names nothing under way, nothing ended and nothing
-  waiting; it cannot hide an ended refinement, because every new memo repeats those not yet marked read.
+  lists it) reads it unchanged. Only the newest memo can be marked read (any other is refused with 409): the decision is
+  dated now, so marking an older memo would hide a newer one unseen. The newest memo is not listed when it names nothing
+  under way, nothing ended and nothing waiting; it cannot hide an ended refinement, because every new memo repeats those
+  not yet marked read.
 - **A session that has ended (item C).** The login page always says how long a login lasts. A GET without a session is
   redirected as before, and so is a logout. Any other POST without a session is answered with status 401 and the login
   page, which says that the form was not sent and shows the text of the lost form, escaped and under the same masking as
@@ -5842,13 +5846,17 @@ quiet moment instead.
   logged in" (it changes what the 12 hours mean), and a longer session.
 - **Placeholders (item D).** An agent's text names a score by a placeholder, and one function, `FlowTools.fill`, replaces
   it under the viewing rule R-VIEW. Agents read filled text, while the console filled only five places, so the professor
-  saw the typed placeholder in approval notes, questions, digest commentary and elsewhere. Every agent text the console
-  shows under its writer's name is now filled in one place (`Console.by`), and so are the digest commentary and a
-  request's closing summary. Nothing new is shown to anyone: `fill` gives a candidate's rounded overall score only after
+  saw the typed placeholder in approval notes, questions, digest commentary and elsewhere. The prose an agent wrote is
+  now filled on every page: texts shown under their writer's name in one place (`Console.by`), and the others where
+  they are shown (approach notes, idea notes, thread messages and sections of a meeting file, responses to a finding,
+  digest commentary, closing summaries, reasons in the decision log). Shown as typed: a report's tables and an approval
+  request's proposed change, whose hashes cover the typed text; an alert's scope, which holds paths; and the lab's own
+  event summaries. Nothing new is shown to anyone: `fill` gives a candidate's rounded overall score only after
   its release. A candidate's placeholder that stays as typed is followed by "(verdict not released yet)" while the
   candidate is under evaluation and by "(not judged: no score)" otherwise; agents already see both states on the
-  leaderboard. A hidden run, an unknown id and an unscored trial get no note, so a note cannot tell them apart. A
-  report's tables are not filled on the console, because the mark's hash covers the text as typed.
+  leaderboard. A hidden run, an unknown id and an unscored trial get no note, so a note cannot tell them apart. `fill`
+  reads its own note back with the placeholder, so a text filled twice, or a note an agent quoted from a filled text,
+  is brought to the candidate's state now and the note goes once the score is released.
 - **Two terms (item E).** The digest explains its refusal counts in one line (each is a refused call under the rule named;
   `invalid` is a wrong call or one made too early or too late, and every such call counts; the two waiting rules count at
   most once an hour). The dashboard says, for a problem that is not ready, that the lab first trains the baseline a set
@@ -5861,8 +5869,23 @@ quiet moment instead.
 - **A handoff during an evaluation (item H).** This closes one of the two limits recorded under D-283. `write_handoff` is
   now refused while a candidate of the student is under hidden evaluation also when the approach has ended, as the Stop
   gate already lets that student rest until the verdict; the note has to tell the verdict. The refusal reads the
-  student's candidates, not the approach's, in both cases, so that the gate and the tool apply one rule. The other limit
+  student's candidates, not the approach's, in both cases, so that the gate and the tool apply one rule. The gate's
+  exception covers the note owed after a move too: such a student rests until the verdict and can start nothing on its
+  new problem before the note. The other limit
   stays: a student with two ended approaches on two problems is asked for one note, because the lab keeps no reliable
   record of which approach a note was written for.
+- **After the first review (one high finding, three medium).** High: with the tool's new refusal, a student that accepted
+  a move while its candidate was under evaluation was asked by the gate for a note the tool refused, until the gate's
+  limit raised a false alarm; the gate's two branches for a note now share one condition. Medium: an answer could hide a
+  follow-up that arrived after the page was shown; marking an older memo read could hide a newer one; and the entry
+  claimed every agent text was filled when five kinds were not. All are fixed as the items above now say. Low: the note
+  after a placeholder could go stale or double (`fill` now reads it back); the rehearsal's check that the stand-in marked
+  a digest read could be met by a memo (it now needs a digest as target); the dashboard's sentence on opening runs said
+  the budget can be shared when they end, while the lab also waits a settling time. Declined: reading the failed records
+  of `Sessions.load` instead of the record's path, because a folder still being made is listed there as a failure too.
+- **Known limits, left as they are.** Marking a digest read is dated now as well, so marking an older digest, or a digest
+  while a memo is written, can hide the newer one; this was so before this entry. A student's one-line claim is cut to
+  200 characters before the console sees it, so a placeholder cut in the middle stays as typed. A question stays open
+  when its thread cannot be read right after an answer. The lab's event summaries were not checked for quoted agent text.
 - **Reverse if:** the owner wants the lab to grade audits (a field on the audit record), a session that outlives 12
   hours, or answered questions kept on "Needs you" until he closes them.
