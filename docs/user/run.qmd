@@ -128,8 +128,8 @@ budget with the students.
    not count as typed.
 4. The postdoc writes the problem, and gives each student a share of its budget. A student starts on a problem
    only once it has a share. The lab first trains the baseline several times (`evaluation.noise_seeds`) to measure its
-   spread from seed to seed, and the postdoc can share the budget once these opening runs end; the dashboard says so
-   until then. Watch the console dashboard and `/needs` for the postdoc's questions.
+   spread from seed to seed, and the postdoc can share the budget once these opening runs have ended and a short settling time has passed;
+   the dashboard says so until then. Watch the console dashboard and `/needs` for the postdoc's questions.
 5. Nothing is judged until you set the acceptance threshold (step 5): a candidate is refused while
    `acceptance.delta` is `null`.
 

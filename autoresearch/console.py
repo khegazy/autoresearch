@@ -1595,7 +1595,7 @@ class Console:
                 )
                 box = f'<p><textarea name="waits_on" rows="2" cols="60" placeholder="one line for each problem it waits on, as P-002: the issue; empty clears it">{t(lines)}</textarea></p>'
                 waits = f"<p>Waits on: {t(', '.join(w['problem'] for w in pv['waits_on']) or 'no problem')}. While it waits its day clock is stopped.</p>{form('/waiting', {'problem': p.id}, box, ('set what it waits on',))}"  # fmt: skip
-            opening = f"<p>The lab first trains the baseline {sub.lab.evaluation.noise_seeds} times to measure its spread from seed to seed. The postdoc can share the budget once these opening runs end.</p>" if sub.lab.lab.phase >= 2 and p.id not in sub.ready | finished else ""  # fmt: skip
+            opening = f"<p>The lab first trains the baseline {sub.lab.evaluation.noise_seeds} times to measure its spread from seed to seed. The postdoc can share the budget once these opening runs have ended and a short settling time has passed.</p>" if sub.lab.lab.phase >= 2 and p.id not in sub.ready | finished else ""  # fmt: skip
             out.append(f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>{opening}{waits}"
                        f"<p>Pool left: {pool['node_hours']:g} node-hours, {pool['trials']} trials, {pool['days']} days. Next trial blocked by: {t(gate['code']) if gate else 'nothing'}.</p>"
                        f"<p>Current best: {t(best['candidate']) + ' (full score ' + fmt(best['full_rounded']) + ', rounded)' if best else 'the baseline'}. Students: {', '.join(self.link(s) for s in on) or 'none'}.</p>"
