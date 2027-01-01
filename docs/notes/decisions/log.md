@@ -6002,10 +6002,20 @@ quiet moment instead.
   one can exist only after the group has ended (POSIX.1-2017, Base Definitions, Sec. 4.14), so the reader then counts
   as gone. Low: "replace" for a student that does not exist answered with the sentence for a record that cannot be
   read and wrote a warning at each request, so a stand-in could fill the log; it is refused as "no agent" now, as
-  pause and stop do. The grace of one second had no test and has two. A test replaced a system call for the whole
+  pause and stop do. The grace of one second had no test and has one with two cases. A test replaced a system call for the whole
   process and now replaces only the console's own check. The entry said that every refusal about a session record is
   the fixed sentence; the sentence above now says which.
-- **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. A refusal
+- **After the fourth review (no high or medium finding, four low).** The rule for a stuck reader has one case left
+  in which it takes another group for the old reader's; it is listed below, and the comment that claimed otherwise is
+  corrected. The test of the grace depended on how fast a process starts, more than its text said; its timing no
+  longer does. Two texts said more than the code does (that no record is read before an agent is refused as "no
+  agent": the lab reads all records to find the agent, and raises and logs nothing for an unreadable one) and are
+  corrected.
+- **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. The rule
+  for a stuck reader can take an unrelated group of processes of the same user for the old reader's: the numbers of
+  processes must first wrap around, the old reader's number must go to a new group, and the first process of that
+  group must have ended while another still runs. No page then reads files, and the usage files are not read, for as
+  long as that group lives. A refusal
   of a command for another reason than a session record can still name a path of this machine, and so can a refusal,
   and the `agent.died` event, when a record becomes unreadable while a command is already running (an edit by hand or
   a disk error at that moment). The block
