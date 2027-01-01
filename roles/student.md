@@ -285,7 +285,7 @@ must come from the scorer.
   your work proved wrong, and add what you learned, your next ideas, the traps in your code, and your open items.
   Keep it short enough that the next agent can read it in full (the tool refuses a note that is too long, or one
   for an approach that has not ended, or while a candidate of yours is under hidden evaluation: then the note waits for the verdict,
-  the lab wakes you when it is released, and you write the note after it, so that it tells the verdict truthfully). A note is owed for each problem on which an approach of yours has ended, so if you have ended approaches on two problems the lab asks for the notes one after the other (the answer's `next` names the one still owed) and replaces you after the last. Then stop: put your next ideas in the note, and do not propose another
+  the lab wakes you when it is released, and you write the note after it, so that it tells the verdict truthfully). A note is owed for each problem on which an approach of yours has ended, so if you have ended approaches on two problems the lab asks for the notes one after the other (the answer's `next` names the one still owed) and replaces you after the last; a note covers every approach of yours that has ended on its problem by then, so an approach that ends later is owed a note of its own. Then stop: put your next ideas in the note, and do not propose another
   approach, intent or trial (the lab refuses them). *Why:* the lab replaces you with a fresh student once the note is written.
 
 ## If the postdoc proposes that you move (phase 3)

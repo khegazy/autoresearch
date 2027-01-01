@@ -1823,7 +1823,7 @@ class FlowTools:
         One note is owed for each problem on which an approach of the caller has ended (:meth:`~autoresearch.submission.Submission.unwritten_notes`, also the Stop
         gate's, D-286). While a note for another problem is still owed (``rest``, read before this note is written), the answer's ``next`` names it and no marker is written; the marker comes with the last note.
         The writes go in this order: (1) the note, (2) the caller's own record of it (:meth:`~autoresearch.submission.Submission.notes_written`: the note is shared by the
-        problem's students, so only the lab's per-student file says what this student wrote), (3) with the last note, the ``handoff`` marker. A crash after (1) leaves the note
+        problem's students, so only the lab's per-student file says what this student wrote: the ids of the caller's approaches on the problem that had ended when it was written), (3) with the last note, the ``handoff`` marker. A crash after (1) leaves the note
         written and not recorded: the gate asks for it again and the repeat is a harmless rewrite. A crash after (2) and before (3) leaves every note recorded and no marker: the
         student is not leaving and has an ended approach, so the gate asks again (:meth:`~autoresearch.submission.Submission.unwritten_notes`) and the next call writes the marker.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
@@ -1834,7 +1834,8 @@ class FlowTools:
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
         decisions = read_decisions(sub.decisions.path)
-        ended = approach.id in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
+        ends = {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
+        ended = approach.id in ends
         evaluating = self.view.evaluating(student=agent.lab_id)  # the student's, not the approach's: the Stop gate lets an ended approach rest while a candidate of the student is judged (D-283)  # fmt: skip
         if not ended or evaluating:
             why = f"your candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so write it after the release. " if evaluating else ""  # fmt: skip
@@ -1861,7 +1862,7 @@ class FlowTools:
         rest = [a for a, _ in sub.unwritten_notes(agent.lab_id) if a.problem != approach.problem]  # read before this note is written: the notes owed for other problems (D-286); none means this is the last, and the marker, with it the replacement, comes now  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
-        sub.notes_written(agent.lab_id, add=approach.id)
+        sub.notes_written(agent.lab_id, add=[a.id for a in list_records(sub.notebook, Approach) if a.student == agent.lab_id and a.problem == approach.problem and a.id in ends])  # fmt: skip  # this note covers every approach of the caller that has ended on the problem by now; one that ends later is owed its own
         # One note settles the owed approaches on its problem. No marker while another problem's note is owed, and none at all for the one
         # exception to a fresh agent at every approach end (owner, Q-PLAN-10 (c); R5-30): no marker, so no replacement.
         if moved is not None:

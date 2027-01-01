@@ -871,6 +871,27 @@ def test_a_crash_between_the_last_note_and_its_marker_is_asked_for_again_and_the
     assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
 
 
+def test_an_approach_that_ends_after_the_note_of_its_problem_is_owed_a_note_of_its_own(tmp_path):  # fmt: skip
+    """A note covers the approaches that had ended on its problem when it was written (``Submission.notes_written``), so a later end there is not hidden while another note is owed."""
+    lab = world(tmp_path)
+    two_problems(lab, "stops")
+    student = make_agent("student1-g1")
+    lab.flow.write_handoff(
+        student, handoff_note("A-001")
+    )  # P-001 is noted, P-002 is owed
+    lab.flow.tag_work(
+        "professor", "refinement_reversal", "A-003", "wrong"
+    )  # A-003, on P-001, ends now
+    assert (
+        "Write the handoff note for A-003" in stop_gate(lab)["reason"]
+    )  # the gate asks for A-003 (P-001) and A-002 (P-002) in the order of their files
+    first = lab.flow.write_handoff(student, handoff_note("A-003"))
+    assert "A-002 (P-002)" in first["next"] and not lab.sub.leaving("student1-g1")
+    assert "Write the handoff note for A-002" in stop_gate(lab)["reason"]
+    assert "next" not in lab.flow.write_handoff(student, handoff_note("A-002"))
+    assert lab.sub.leaving("student1-g1") and notes(lab)["P-001"] == ("student1-g1", "A-003")  # fmt: skip
+
+
 def test_a_peer_rewriting_the_problems_note_does_not_make_the_students_first_note_owed_again(tmp_path):  # fmt: skip
     """The note ``HO-P-001`` is shared by the problem's students: what this student has written is the lab's own file (``Submission.notes_written``), not the note's ``student``."""
     lab = world(tmp_path)
