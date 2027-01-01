@@ -232,6 +232,10 @@ class Child:
         first ask whether any process has the pid. If one has, it cannot be our group: while any member of our group lives, its id is not
         given to another process (as a process id or as a group id), and our leader, a member, is reaped; so that process proves our group is gone.
 
+        One case remains. If our group has ended, the process ids wrap, and the id goes to a new group leader of the same user, and that
+        leader exits while a member of its group lives, then no process has the id but the group does, and the answer is "alive" for as long
+        as that unrelated group lives (it ends when that group ends).
+
         Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse" (as in :meth:`kill`): a process id that is the id of a live
         process group is not reused until the group's lifetime ends. ``kill(pid, 0)`` (``os.kill``) and ``kill(-pgid, 0)`` (``os.killpg``) only
         test. ``ProcessLookupError`` says that nothing has the id; ``PermissionError`` from either call says that the id is another user's.
@@ -244,7 +248,7 @@ class Child:
         except PermissionError:
             return False  # another user's process has the id
         except ProcessLookupError:
-            pass  # no process has the id: only our group can still hold it
+            pass  # no process has the id; a group with this id is ours, or (ids wrapped, see the docstring) an unrelated one whose leader has exited
         try:
             os.killpg(self.proc.pid, 0)
         except (ProcessLookupError, PermissionError):

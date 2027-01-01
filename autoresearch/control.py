@@ -1035,7 +1035,8 @@ class Control:
         """Return the agents whose records can be read; with ``agent`` given, first refuse one that is not among them.
 
         The one check behind the "no agent" answer of ``pause``, ``stop``, ``resume`` and ``replace``. An agent without a folder,
-        without its ``resume.json`` yet, or whose own record cannot be read is not among the records, and nothing is read for it.
+        without its ``resume.json`` yet, or whose own record cannot be read is not among the records. The agent is refused before the command's own lookups and before its lock; ``Sessions.load``
+        opens every record, the unreadable one included, and no error is raised or logged for a record that cannot be read.
 
         Raises
         ------

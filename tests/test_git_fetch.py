@@ -13,6 +13,7 @@ copy, and a ref that is not a commit is refused.
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -602,25 +603,43 @@ def test_the_timeout_holds_with_and_without_max_bytes_and_git_is_waited_for(tmp_
 
 
 def test_max_bytes_gives_git_one_second_to_exit_after_its_output_ended(tmp_path, monkeypatch):  # fmt: skip
-    """``timeout=0.5`` with a fake ``git`` that closes its output at once (D-285).
+    """``timeout=3`` with a fake ``git`` whose times are fixed points around the deadline, not delays from its start (D-285).
 
-    Exit 0.6 s later, after the deadline but inside the 1 s grace: the output is returned (margin 0.4 s, and independent of how long the
-    process took to start, since the grace counts from the end of the output). Never exits (sleeps 30 s): ``TimeoutExpired`` after the
-    grace, not at once and far before 30 s (a loaded runner may take seconds to start or to kill a process), and no child is left.
+    The test passes ``D``, the wall-clock time 3 s from now, in ``env``. ``lab_git``'s own deadline is ``D`` plus the few microseconds between
+    the two clock readings. The fake git writes "hello", closes its output at ``D - 0.3 s``, and ends at ``D + 0.4 s`` (part 1) or sleeps 30 s
+    (part 2). Margins: a start-up of less than 2.7 s (a slow runner) still closes the output before the deadline, so the read loop reaches the
+    end of the output; git then has 1 s from that moment, and it exits 0.3 s before that, so the output is returned (part 1). Without the grace
+    the wait would be 0.3 s and part 1 would fail. Part 2 asserts only that ``TimeoutExpired`` comes long before the 30 s sleep ends (the grace
+    ends at about ``D + 0.7 s``; 20 s leaves room for a loaded runner to kill a process) and that no child is left.
     """
     fake = tmp_path / "bin"
     fake.mkdir()
-    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
-    (fake / "git").write_text("#!/bin/sh\necho hello\nexec 1>&-\nexec sleep 0.6\n")
+    (tmp_path / "git.py").write_text(
+        "import os, time\n"
+        "deadline = float(os.environ['DEADLINE'])\n"
+        "os.write(1, b'hello\\n')\n"
+        "time.sleep(max(deadline - 0.3 - time.time(), 0))\n"
+        "os.close(1)\n"
+        "time.sleep(max(deadline + float(os.environ['EXIT_AFTER']) - time.time(), 0))\n"
+    )
+    (fake / "git").write_text(
+        f"#!/bin/sh\nexec {sys.executable} {tmp_path / 'git.py'}\n"
+    )
     (fake / "git").chmod(0o755)
-    assert lab_git(tmp_path, "status", timeout=0.5, max_bytes=100) == "hello"
-    no_child_left()
-    (fake / "git").write_text("#!/bin/sh\necho hello\nexec 1>&-\nexec sleep 30\n")
-    start = time.monotonic()
-    with pytest.raises(subprocess.TimeoutExpired):
-        lab_git(tmp_path, "status", timeout=0.5, max_bytes=100)
-    assert 0.9 <= time.monotonic() - start < 15
-    no_child_left()
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    for exit_after in ("0.4", "30"):
+        start = time.monotonic()
+        env = {"DEADLINE": str(time.time() + 3), "EXIT_AFTER": exit_after}
+        if exit_after == "0.4":
+            assert (
+                lab_git(tmp_path, "status", timeout=3, max_bytes=100, env=env)
+                == "hello"
+            )
+        else:
+            with pytest.raises(subprocess.TimeoutExpired):
+                lab_git(tmp_path, "status", timeout=3, max_bytes=100, env=env)
+            assert time.monotonic() - start < 20
+        no_child_left()
 
 
 def test_max_bytes_works_when_the_pipe_has_a_descriptor_of_1024_or_more(tmp_path):
