@@ -5852,7 +5852,8 @@ quiet moment instead.
   digest commentary, closing summaries, reasons in the decision log, a direction's title and goal). Shown as typed: a
   report's tables and an approval request's proposed change, which are data and not prose (a report's claim and summary
   are filled, though the same hash covers them: the hash check does not depend on what is displayed); the current
-  values shown beside a proposed change, so that the two compare like for like; the titles and authors of references;
+  values shown beside a proposed change, so that the two compare like for like; what a problem waits on, in its edit
+  box, because a filled box would write the values back; the titles and authors of references;
   an alert's scope, which holds paths; and the lab's own event summaries. Nothing new is shown to anyone: `fill` gives a candidate's rounded overall score only after
   its release. A candidate's placeholder that stays as typed is followed by "(verdict not released yet)" while the
   candidate is under evaluation and by "(not judged: no score)" otherwise; agents already see both states on the
@@ -5898,6 +5899,13 @@ quiet moment instead.
   titles and authors of references; both are listed now. Low: the answer's read of the thread checks the reply's shape
   and catches only the errors a read can raise, so a programming error is loud and a malformed reply keeps the question
   open; two of the new fills had no test and have one.
+- **After the fourth review (no high finding, two medium).** Medium: the lab tells a follow-up from other messages by
+  the asking agent's session record, and when that record could not be read the answer found no follow-up and marked
+  the question answered; that case now counts as a thread that could not be read. The list of texts shown as typed
+  lacked what a problem waits on, in its edit box. Low: the page and the answer each read a thread with a check of
+  their own, so a malformed reply that the answer survived could still break the page; one reader now decides for
+  both whether a thread is readable. A comment said an answer is never refused; it is never refused because of a
+  follow-up.
 - **Known limits, left as they are.** Marking a digest read is dated now as well, so marking an older digest, or a digest
   while a memo is written, can hide the newer one; this was so before this entry. A student's one-line claim is cut to
   200 characters before the console sees it, so a placeholder cut in the middle stays as typed. A question stays open
