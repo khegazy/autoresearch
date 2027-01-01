@@ -96,6 +96,24 @@ def test_a_lab_wide_pause_and_resume_while_away_keeps_the_limit_and_off_resumes_
     assert {states(three)[a][0] for a in (S1, S2, S3)} == {"running"}
 
 
+@pytest.mark.parametrize("how", ["not a record", "an error of the file system"])
+def test_away_off_while_the_pause_file_cannot_be_read_queues_nobody_and_says_nothing_of_the_file(
+    three, how
+):
+    """D-286: an unreadable ``state/pause.json`` counts as a pause (``Control.held_by_pause``), as in ``resume <agent>``: the held-back students stay paused until the lab-wide ``resume``, and the answer holds no path."""
+    three.control.command("away", {"state": "on"})
+    three.waiting = {S1}
+    three.control.away_cycle()
+    assert states(three)[S1] == ("paused", "away")
+    pause_file = three.sessions.state / "pause.json"
+    pause_file.write_text('{"SECRET-CONTENT": not json') if how == "not a record" else pause_file.mkdir()  # fmt: skip
+    three.waiting = set()
+    answer = three.control.command("away", {"state": "off"})
+    assert answer["ok"] is True and answer["reason"].startswith("away mode is off; resuming: nobody")  # fmt: skip
+    assert "SECRET-CONTENT" not in str(answer) and str(three.sessions.state) not in str(answer)  # fmt: skip
+    assert states(three)[S1] == ("paused", "away") and three.control.queue == []
+
+
 def test_a_successor_of_a_replaced_student_does_not_start_while_away(three):
     three.control.command("away", {"state": "on"})
     three.control.replace(

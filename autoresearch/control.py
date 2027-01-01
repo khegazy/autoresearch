@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -85,7 +85,6 @@ from autoresearch.sessions import (
     STALL_PAUSE_HOURS,
     AdmissionDelayed,
     ResumeRecord,
-    ResumeRecordError,
     Sessions,
     admission_order,
     free_memory_gib,
@@ -759,13 +758,18 @@ class Control:
     # ------------------------------------------------------------------------- commands
 
     def command(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
-        """Run the owner's command ``name`` with ``args``; return ``{"ok": bool, "reason": str}`` (spec Section 7).
+        """Run the owner's command ``name`` with ``args``; return ``{"ok": bool, "reason": str}`` (spec Section 7), and ``"detail"`` too for an error that is not a sentence.
 
-        A refusal (an unknown name or argument, a wrong type, an agent that does not exist, a
-        move the agent's state does not allow) is ``ok: False`` with its reason; so is an
-        unexpected error, which is also logged with its traceback. Nothing is raised. A session record that cannot be
-        read is answered with one fixed sentence: the error of :class:`~autoresearch.sessions.ResumeRecordError` holds the
-        file's path and may quote the file, so it goes to the log only (a warning).
+        A refusal the lab wrote as a sentence for a person (a ``ValueError`` or ``KeyError``: an unknown name or argument, a
+        wrong type, an agent that does not exist, a move the agent's state does not allow) is ``ok: False`` with that
+        sentence as ``reason``. Every other error (a ``RuntimeError``, which includes ``SessionStartError`` and
+        :class:`~autoresearch.sessions.ResumeRecordError`, an ``OSError``, a pydantic ``ValidationError``, a bug) may hold
+        a path, a line of a file or the output of podman or git, and the professor may be a stand-in agent that must not
+        see such text (R-VIEW). It is answered with one fixed ``reason`` that names only the error type, and the full text
+        is logged once (a warning, or the traceback for an unexpected exception). Nothing is raised.
+
+        Who reads which key: ``reason`` is for every reader, and the console shows it and nothing else. ``detail`` is the
+        text that was logged; only the owner's command line (``control.sock``) prints it, and the console never shows it.
         """
         try:
             if name not in COMMANDS:
@@ -829,25 +833,24 @@ class Control:
                 "ok": True,
                 "reason": method(agent, hold_queue=args.get("hold_queue", False)),
             }
-        except ResumeRecordError as error:  # before ``RuntimeError``, which it is
-            logger.warning("command %s: %s", name, error)
-            return {"ok": False, "reason": "a session record cannot be read; the lab manager's log has the file and the error"}  # fmt: skip
-        except (
-            ValueError,
-            KeyError,
-            RuntimeError,
-            OSError,
-        ) as error:  # includes SessionStartError
-            return {
-                "ok": False,
-                "reason": str(error.args[0] if isinstance(error, KeyError) else error),
-            }
         except Exception as error:
-            logger.exception("command %s failed", name)
-            return {
-                "ok": False,
-                "reason": f"internal error: {type(error).__name__}: {error}",
-            }
+            # The lab wrote the text of a ``ValueError`` or ``KeyError`` for a person. Every other error may hold a path, a
+            # line of a file or the output of podman or git; pydantic's error is a ``ValueError`` that quotes its input.
+            if isinstance(error, ValueError | KeyError) and not isinstance(error, ValidationError):  # fmt: skip
+                return {"ok": False, "reason": str(error.args[0] if isinstance(error, KeyError) else error)}  # fmt: skip
+            # the error and what it was raised from (``replace`` wraps the start's error in one)
+            causes, cause = [], error
+            while cause is not None:
+                causes.append(f"{type(cause).__name__}: {cause}")
+                cause = cause.__cause__
+            detail = "; caused by ".join(causes)
+            if isinstance(
+                error, RuntimeError | OSError | ValidationError
+            ):  # the expected ones: no traceback
+                logger.warning("command %s failed: %s", name, detail)
+            else:
+                logger.exception("command %s failed: %s", name, detail)
+            return {"ok": False, "reason": f"the command failed ({type(error).__name__}); the lab manager's log has the error", "detail": detail}  # fmt: skip
 
     def is_away(self) -> bool:
         """Whether away mode is on (Phase 3). An unreadable ``state/away.json`` counts as on, so that nothing starts by mistake; ``away off`` rewrites it."""
@@ -1026,7 +1029,11 @@ class Control:
         with self._lock:
             busy = {a for _, a in self.queue} | self._starting | self._start_failed
         back = {a for a, r in records.items() if (r.state, r.stop_reason) == ("paused", reason) and a not in busy} | set(extra)  # fmt: skip
-        if read_pause(self.state) is not None or not back:
+        try:
+            paused = read_pause(self.state) is not None
+        except ValueError:  # a file that cannot be read counts as a pause (:meth:`held_by_pause`): nothing is queued, and the error does not reach ``away off``
+            paused = True
+        if paused or not back:
             return []
         self._queue_staggered(list(back), self.clock())
         return admission_order(back)
@@ -1299,9 +1306,12 @@ class Control:
             self._start_failed -= set(wanted)  # the owner asks again
             if agent is not None:
                 self._owner_resumed[agent] = records[agent].stopped_at
-                self._set_resumed(
-                    agent, True
-                )  # the pause file keeps it, so a restart of ``serve`` does not undo it
+                with contextlib.suppress(
+                    ValueError
+                ):  # a pause file that cannot be read holds every start (:meth:`held_by_pause`, which tells the owner): the agent stays queued and held until the lab-wide ``resume``; the error holds the file's path and is not the answer
+                    self._set_resumed(
+                        agent, True
+                    )  # the pause file keeps it, so a restart of ``serve`` does not undo it
             self.queue += [
                 (now, a)
                 for a in admission_order(wanted)
@@ -1351,7 +1361,8 @@ class Control:
         ResumeRecordError
             If the successor's record exists and cannot be read.
         RuntimeError
-            If the successor's proxy socket could not be made.
+            If the successor's proxy socket could not be made, or the successor could not be started (a ``ValueError`` or
+            ``OSError`` of the start, its cause; its text may name a path, which :meth:`command` does not show).
         """
         self.known(agent)
         with self._replace_lock:
@@ -1392,6 +1403,11 @@ class Control:
                 return (
                     f"{agent} was replaced by {new}; {new} waits for memory ({delay})"
                 )
+            except (
+                ValueError,
+                OSError,
+            ) as error:  # such as the check of the private token file, which names the file's path: ``command`` shows a ``ValueError`` as it is, so it is made an error it does not show
+                raise RuntimeError(f"{new} could not be started") from error
             return f"{agent} was replaced by {new}, which is running"
 
     def status(self) -> str:
@@ -2352,7 +2368,7 @@ async def serve_control(control: Control, sockets: Path) -> None:
     """Serve ``POST /control/<command>`` on ``<sockets>/control.sock`` (mode 0600, in the 0700 folder) until cancelled.
 
     The body is a JSON object of arguments (at most 64 KiB, may be empty); the answer is
-    ``{"ok": bool, "reason": str}`` with status 200 for a command that ran or was refused, and
+    ``{"ok": bool, "reason": str}`` (and ``"detail"`` for an error that is not a sentence, :meth:`Control.command`) with status 200 for a command that ran or was refused, and
     400, 404, 405 or 413 for a request that is not a command. Commands run in worker threads, so a
     long ``stop`` does not hold up a ``pause``.
     """

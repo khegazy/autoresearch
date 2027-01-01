@@ -659,6 +659,9 @@ def test_the_cold_start_events_are_emitted_once_each_and_a_takeover_is_a_decisio
     assert events(lab).count(("agent.died", "student1-g1")) == 1
     summary = {e["event"]: e["summary"] for e in read_jsonl(lab.state / "events.jsonl")}
     assert "some-other-node" in summary["lab_manager.takeover"]
+    assert summary["lab_manager.restarted"].endswith(
+        "1 agent could not be resumed: student1-g1"
+    )  # a rehearsal says "; not resumed: ..." after its own notice (D-286)
     (entry,) = read_jsonl(lab.root / "notebook" / "decisions.jsonl")
     assert (entry["kind"], entry["by"], entry["target"]) == (
         "takeover",

@@ -1457,6 +1457,59 @@ def test_a_reload_that_refuses_puts_lab_yaml_back(tmp_path):
     assert "rule.md" not in git("ls-files")
 
 
+def git_out(rig, *args):
+    return subprocess.run(["git", "-C", rig.lab.private, *args], capture_output=True, text=True, check=True).stdout  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "kind", ["a sentence (ValueError)", "detail (any other error)"]
+)
+def test_a_refused_reload_shows_the_standin_neither_the_private_repositorys_path_nor_the_names_of_its_files(tmp_path, caplog, kind):  # fmt: skip
+    """D-286: ``check_config_repos`` names the private repository and the first lines of ``git status``; a file of planted methods would give itself away."""
+    rig = settings_rig(tmp_path)
+    (rig.lab.private / "methods").mkdir()
+    (rig.lab.private / "methods" / "planted.yaml").write_text("x: 1\n")
+    text = f"{rig.lab.private} has uncommitted changes; commit them before the lab starts:\n{git_out(rig, 'status', '--porcelain', '--untracked-files=all', '--', 'methods')}"  # fmt: skip
+    rig.control.reload_answer = {"ok": False, "reason": text} if kind.startswith("a sentence") else {"ok": False, "reason": "the command failed (RuntimeError); the lab manager's log has the error", "detail": f"RuntimeError: {text}"}  # fmt: skip
+    got = rig.act("/settings", **{"acceptance.delta": "0.2"})
+    assert got.status_code == 409 and "not applied: the lab manager refused the new settings; its log has why" in got.text  # fmt: skip
+    assert "planted.yaml" not in got.text and str(rig.lab.private) not in got.text and "methods" not in got.text  # fmt: skip
+    assert (
+        "planted.yaml" in caplog.text and str(rig.lab.private) in caplog.text
+    )  # the log has them
+    assert (
+        git_out(rig, "status", "--porcelain", "--", "lab.yaml") == ""
+    )  # the files are put back, as before
+
+
+def test_a_lab_yaml_that_does_not_parse_shows_the_standin_no_quoted_line(
+    tmp_path, caplog
+):
+    """D-286: ruamel's error quotes the line of the file, and here the file holds a key twice."""
+    rig = settings_rig(tmp_path)
+    file = rig.lab.private / "lab.yaml"
+    file.write_text(file.read_text() + "SECRET-LINE: 1\nSECRET-LINE: 2\n")
+    owner_commit(rig, "a key twice")
+    got = rig.act("/settings", **{"acceptance.delta": "0.2"})
+    assert got.status_code == 409 and "not applied: the lab manager refused the new settings; its log has why" in got.text  # fmt: skip
+    assert "SECRET-LINE" not in got.text and "SECRET-LINE" in caplog.text
+    assert rig.control.commands == []
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_no_page_shows_the_detail_of_a_refused_command(tmp_path, who):
+    """D-286: ``detail`` is for the owner's command line; the buttons of both consoles show ``reason`` only."""
+    rig = Rig(tmp_path, who)
+    assert rig.login().status_code == 303
+    rig.control.command = lambda name, args: {"ok": False, "reason": "the command failed (OSError); the lab manager's log has the error", "detail": "OSError: /secret/private/secrets/token: denied"}  # fmt: skip
+    for path, fields in (
+        ("/agent", {"agent": "student1-g1", "button": "resume"}),
+        ("/away", {"button": "off"}),
+    ):
+        got = rig.act(path, **fields)
+        assert got.status_code == 409 and "the command failed (OSError)" in got.text and "/secret/" not in got.text and "denied" not in got.text  # fmt: skip
+
+
 # ----------------------------------------------------------------------------- relay
 
 
