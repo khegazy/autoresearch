@@ -6053,8 +6053,9 @@ quiet moment instead.
   written.
 - **A pause file that cannot be read.** `resume` of one agent, and `away off`, failed with the text of the read error,
   which names the file. Such a file already counts as a pause that holds every start and tells the owner so. Now
-  `resume` queues the agent, which stays held until the lab-wide `resume` rewrites the file, and `away off` queues
-  nothing and is not stopped by the error.
+  `resume` queues the agent, which stays held until the lab-wide `resume` rewrites the file (the answer is "started
+  nobody", and the owner is told of the file by the existing event), and `away off` queues nothing and is not stopped
+  by the error.
 - **Git never looks above the folder the lab gives it.** `lab_git` runs git in a folder. If that folder held no
   repository, git answered from the first repository above it, so a missing clone under the owner's checkout could
   have been answered by the checkout itself, and a fetch would have written refs there. `lab_git` now sets
@@ -6068,9 +6069,10 @@ quiet moment instead.
   student's choice stands" when its window ends (Plan L196). If the professor is at that moment deciding whether the
   problem is finished, a new approach would start on a problem that is about to be closed. While a `problem_finished`
   request of the note's problem is open, the lab now leaves the note proposed and writes nothing. An approval abandons
-  the note (D-279); a rejection or a send-back ends the hold, and the window expires at the next step.
-  `records.finished_problems` takes the decision to select as an argument, so the open requests and the approved ones
-  are found by one rule.
+  the note (D-279); a rejection or a send-back ends the hold, and the window expires at the next step. The hold only
+  keeps the lab from deciding by itself: the postdoc can still agree to the note, and its role tells it not to while
+  its own finish request is open. `records.finished_problems` takes the decision to select as an argument, so the open
+  requests and the approved ones are found by one rule.
 - **A closing report of an approach that never ran a trial can be accepted.** A student whose approach ended before
   any trial ran must still write a closing report, and that report names no trial. The postdoc's acceptance of a
   report that names nothing was refused as "unreviewed", so such a report could only be returned, for ever. Now a
@@ -6100,18 +6102,28 @@ quiet moment instead.
   page reads that decision; that was not true until now. (3) The meeting page, the stand-in's role and the postdoc's
   role say that a decision written in a meeting goes into the meeting's file and the thread only: it sets no mark and
   decides no request. A stand-in had taken it for a mark.
-- **Restart message.** The event of a restart that could not resume every agent now names them ("not resumed: a, b").
-  The fault behind the report (the message counted agents that were never meant to be resumed) was already fixed.
+- **Restart message.** In a rehearsal, the event of a restart put the names of the agents that were not resumed
+  directly after the rehearsal note, where they read as part of that note. They now follow "; not resumed:". The text
+  outside a rehearsal is unchanged.
 - **Tests only.** The helper of the `rread` compose tests gave every test the deadline the lab computes for its number
   of items (11 seconds for two), and a test of two items once passed it on a loaded machine. The helper now waits up
   to the lab's cap of 30 seconds, and only the test about the deadline itself (100 items) passes the computed one.
 - **Known limits, left as they are.** A `ValueError` the lab wrote is still shown as it is, so each such sentence must
   stay free of paths; the reviews read the ones a console command can reach, and a new one is not checked by any test.
-  The first prompt of a successor names only the last note its predecessor wrote, not every note. The warning for a
-  damaged `notes_written` file is written once per process. A student that was moved and has another ended approach
-  now owes that approach's note before its marker, which is one more note than before. The report tables are shown as
-  JSON text, not as a drawn table. `lab_git` still keeps all of git's output in memory for its callers other than the
-  console's code change.
+  A trial cancelled while it waited can have run for up to about 30 seconds without the lab knowing: the job reads the
+  cancel file at the start of a step and then every 30 seconds, and a cancelled trial's files are no longer read. Such
+  a trial counts as not run, so the closing report of its approach can be accepted without a review of that code; it
+  has no score, so no result escapes a review. Two refusals lost guidance on the console that the lab itself had
+  written, because they are raised as errors that can also carry foreign text: "run replace again" when the proxy
+  cannot open a successor's socket, and the count of a lab-wide pause or stop that failed for some agents. The command
+  line, the log and the `agent.died` event still have them. The first prompt of a successor names only the last note
+  its predecessor wrote, not every note. The warning for a damaged `notes_written` file is written once per file and
+  kind of error in each run of the lab manager. A student that was moved and has another ended approach now owes that
+  approach's note before its marker, which is one more note than before. The report tables are shown as JSON text, not
+  as a drawn table. `lab_git` still keeps all of git's output in memory for its callers other than the console's code
+  change. The rule "no test setting changes while a candidate has no verdict" still exists in three places (the
+  reload, the settings form, the agents' view); merging them needs a change of the reload's signature and is on the
+  list for later.
 - **Reverse if:** the owner wants the site file to live inside a larger repository (then the ceiling needs an
   exception for that folder), wants a student replaced after its first note, or wants the error text of a failed
   command on the console when no stand-in holds the professor's seat.
