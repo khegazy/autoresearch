@@ -1821,7 +1821,11 @@ class FlowTools:
         evaluation (:meth:`~autoresearch.lab_view.LabView.evaluating`): the lab wakes the student when the verdict is released. All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
         One note is owed for each problem on which an approach of the caller has ended (:meth:`~autoresearch.submission.Submission.unwritten_notes`, also the Stop
-        gate's, D-286). While one is still owed after this note, the answer's ``next`` names it and no marker is written; the marker comes with the last note.
+        gate's, D-286). While a note for another problem is still owed (``rest``, read before this note is written), the answer's ``next`` names it and no marker is written; the marker comes with the last note.
+        The writes go in this order: (1) the note, (2) the caller's own record of it (:meth:`~autoresearch.submission.Submission.notes_written`: the note is shared by the
+        problem's students, so only the lab's per-student file says what this student wrote), (3) with the last note, the ``handoff`` marker. A crash after (1) leaves the note
+        written and not recorded: the gate asks for it again and the repeat is a harmless rewrite. A crash after (2) and before (3) leaves every note recorded and no marker: the
+        student is not leaving and has an ended approach, so the gate asks again (:meth:`~autoresearch.submission.Submission.unwritten_notes`) and the next call writes the marker.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
         approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
         refused), and if that move keeps its session (``move.keeps_session``, set at the accept: the problem waited on the one moved to) the
@@ -1854,8 +1858,10 @@ class FlowTools:
             size := sum(len(item) for items in fields.values() for item in items)
         ) > limit:  # characters of the note, not of its encoding
             raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
+        rest = [a for a, _ in sub.unwritten_notes(agent.lab_id) if a.problem != approach.problem]  # read before this note is written: the notes owed for other problems (D-286); none means this is the last, and the marker, with it the replacement, comes now  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
+        sub.notes_written(agent.lab_id, add=approach.id)
         # One note settles the owed approaches on its problem. No marker while another problem's note is owed, and none at all for the one
         # exception to a fresh agent at every approach end (owner, Q-PLAN-10 (c); R5-30): no marker, so no replacement.
         if moved is not None:
@@ -1865,7 +1871,6 @@ class FlowTools:
                 self.rewrite(settled)
                 return {"handoff": record.id, "path": record_path(record), **({"next": f"write the handoff note for {', '.join(settled.notes_due)} too"} if settled.notes_due else {"session": f"you keep this session: {approach.problem} waited on {moved.to_problem} when you moved there"})}  # fmt: skip
         # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
-        rest = sub.unwritten_notes(agent.lab_id)  # an ended approach on another problem still owes its note (D-286): the marker, and with it the replacement, comes with the last one  # fmt: skip
         if not rest:
             marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
             marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1874,7 +1879,7 @@ class FlowTools:
             moved is not None
         ):  # after the marker: a crash in between leaves a student that is replaced, never one that keeps its session unasked
             self.rewrite(settled)
-        return {"handoff": record.id, "path": record_path(record), **({"next": f"write the handoff note for {', '.join(f'{a.id} ({a.problem})' for a, _ in rest)} too; the lab replaces you after the last note"} if rest else {})}  # fmt: skip
+        return {"handoff": record.id, "path": record_path(record), **({"next": f"write the handoff note for {', '.join(f'{a.id} ({a.problem})' for a in rest)} too; the lab replaces you after the last note"} if rest else {})}  # fmt: skip
 
     def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
         """Agree to an approach or object to it (the reason is required); the window of ``objection_turns`` turns is closed by :meth:`step`."""
