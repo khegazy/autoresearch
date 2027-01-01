@@ -168,6 +168,12 @@ NAME = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z](?:[A-Za-z_]*[A-Za-z])?[0-9]*[A-Za-z_]*(?![A-Za-z0-9_])"
 )
 PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
+# The two notes :meth:`FlowTools.fill` writes after a candidate placeholder without a released score (under evaluation, not judged), and the pattern that
+# reads a placeholder with such a note back, so that a text already filled (an agent quotes one) is filled again to the current state, not twice.
+FILL_NOTES = ("verdict not released yet", "not judged: no score")
+FILLED = re.compile(
+    PLACEHOLDER.pattern + rf"( \((?:{'|'.join(map(re.escape, FILL_NOTES))})\))?"
+)
 # A lab id (``T-000123``, ``C-P-001-01``, ``D-2026-12-14``): the only digits allowed outside a placeholder.
 LAB_ID = re.compile(
     rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
@@ -917,17 +923,18 @@ class FlowTools:
         evaluator version that scored it, ``{{C-...:full}}`` the released rounded score of the candidate. A
         placeholder that names a hidden run, an unscored trial or a measure nobody scored stays as typed, and so
         does everything else; so does one of a candidate without a released score, followed by a note that says why
-        (``verdict not released yet``, ``not judged: no score``). The placeholder stays in the text, so a caller that
-        looks for a left-over one (the meeting request) still finds it. Fill a text once: a second fill adds the note again.
+        (:data:`FILL_NOTES`). The placeholder stays in the text, so a caller that looks for a left-over one (the
+        meeting request) still finds it. A candidate placeholder that already has one of the notes is filled again as
+        if it had none, so filling is idempotent and a note an agent quoted is rewritten to the candidate's state now.
         """
 
         def value(match: re.Match[str]) -> str:
-            what, metric = match.groups()
+            what, metric, note = match.groups()
             if not self.names(what, metric):
                 return match[0]
             if what.startswith("T-"):
                 mean, version = self.trials.working_mean([what], metric), self.trials.score(what)["evaluator_version"]  # fmt: skip
-                return f"{mean:.6g} (evaluator {version[:12]})"
+                return f"{mean:.6g} (evaluator {version[:12]}){note or ''}"
             problem = what[2:].rsplit("-", 1)[0]  # C-P-001-01 -> P-001
             row = next(
                 (r for r in self.trials.ranked(problem) if r["candidate"] == what), None
@@ -936,9 +943,9 @@ class FlowTools:
                 return match[0]
             if row["full_rounded"] is not None:
                 return f"{row['full_rounded']:g}"
-            return f"{match[0]} ({'verdict not released yet' if row['status'] == 'under_evaluation' else 'not judged: no score'})"  # the leaderboard shows every agent both, so the note tells no one more (R-VIEW)
+            return f"{{{{{what}:{metric}}}}} ({FILL_NOTES[row['status'] != 'under_evaluation']})"  # the leaderboard shows every agent both, so the note tells no one more (R-VIEW)
 
-        return PLACEHOLDER.sub(value, text)
+        return FILLED.sub(value, text)
 
     def post_checkpoint(self, agent: Agent, a: PostCheckpoint) -> dict[str, Any]:
         """Write the student's summary of an approach: what it tried, its best trials, its dead ends, what it does next and why.

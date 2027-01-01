@@ -179,7 +179,20 @@ def test_an_agent_text_that_names_hidden_runs_in_placeholders_is_shown_as_typed_
         "{{H-000001:rel_l2}} {{H-000003:full}} {{L-000001:rel_l2}} {{C-P-001-05:full}}"
     )
     question(rig.lab, f"see {typed}")
+    threads = {**THREADS, 101: {**THREADS[101], "messages": [*THREADS[101]["messages"], {"id": 9, "from_agent": "api-student1-g1", "text": f"msg {typed}", "created_at": "2026-12-14T10:06:00Z"}]}}  # fmt: skip
+    serve_threads(rig.lab, threads)
+    rig.control.sessions.api = (
+        rig.lab.thread_client
+    )  # a thread message is shown under "Messages" of /meetings/R-0001
+    approach, body = find_record(rig.lab.notebook, Approach, "A-001")
+    write_record(
+        rig.lab.notebook, approach.model_copy(update={"claim": f"note {typed}"}), body
+    )
     before = crawl(rig)
+    assert all(
+        "{{C-P-001-05:full}}" in before[page]
+        for page in ("/meetings/R-0001", "/experiments/A-001")
+    )  # as typed, with no note
     assert "{{C-P-001-05:full}}" in before["/needs"] and ("{{H-000001:rel_l2}}" in before["/needs"]) == (who == "professor")  # fmt: skip  # the stand-in's page masks a hidden id (R-VIEW)
     plant_hidden(rig.lab)
     after = crawl(rig)

@@ -380,13 +380,17 @@ def test_a_memo_marked_read_on_needs_you_leaves_and_write_memo_counts_it_as_seen
     assert rig.login().status_code == 303
     page = rig.get("/needs").text
     assert "Refinement memo MEMO-0002" in page and "MEMO-0001" not in page and 'action="/memo_read"' in page  # fmt: skip
-    assert rig.act("/memo_read", memo="MEMO-0002").status_code == 200
-    assert [(d.by, d.target) for d in rig.decisions("digest_read")] == [("professor", "MEMO-0002")]  # fmt: skip
+    assert memo()[
+        "ok"
+    ]  # the postdoc writes MEMO-0003 after the page was drawn: it still lists A-001 as ended
+    stale = rig.act("/memo_read", memo="MEMO-0002")  # the button of the old page
+    assert stale.status_code == 409 and "not the newest memo" in stale.text
+    assert rig.decisions("digest_read") == [] and "Refinement memo MEMO-0003" in rig.get("/needs").text  # a decision dated now would hide MEMO-0003 unseen  # fmt: skip
+    assert rig.act("/memo_read", memo="MEMO-0003").status_code == 200
+    assert [(d.by, d.target) for d in rig.decisions("digest_read")] == [("professor", "MEMO-0003")]  # fmt: skip
     assert "Refinement memo" not in rig.get("/needs").text
-    assert memo()["ok"] and list_records(lab.notebook, Memo)[2].refinements_ended == []
-    assert (
-        "Refinement memo" not in rig.get("/needs").text
-    )  # the third lists nothing under way, nothing ended and no change waiting
+    assert memo()["ok"] and list_records(lab.notebook, Memo)[3].refinements_ended == []  # D-254: the ended one was seen  # fmt: skip
+    assert "Refinement memo" not in rig.get("/needs").text  # the fourth lists nothing under way, nothing ended and no change waiting  # fmt: skip
 
 
 def test_an_empty_newest_memo_is_not_listed_on_needs_you(tmp_path):
