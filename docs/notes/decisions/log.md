@@ -5799,9 +5799,13 @@ quiet moment instead.
   student cannot start a new intent without the note. The code never refused that, for any kind of end: `post_intent`
   and `write_approach_note` refuse only a student that is leaving or owes a note after a move. The texts now say what
   is enforced: the student cannot go idle without the note, and an approach it proposes before the note is abandoned
-  when it is replaced. The exception for a pending verdict is worded as built (any candidate of the student). Two tests
-  were added: a successor's first stop is not asked for a note of its predecessor's ended approach, and the gate asks
-  for the note once the verdict is released.
+  when it is replaced if it is still `proposed`, and handed to the successor if the postdoc agreed to it meanwhile. The
+  exception for a pending verdict is worded as built (any candidate of the student). Two tests were added: a
+  successor's first stop is not asked for a note of its predecessor's ended approach, and the gate asks for the note
+  once the verdict is released.
+- **After the fourth review (no high or medium finding, one low, about a text).** The sentence above first said that
+  every approach proposed before the note is abandoned; only one still `proposed` is, as the specification's row
+  already said.
 - **Known limits, left as they are.** A student with two ended approaches on two problems is asked for one note only,
   as before for two rejecting marks. `write_handoff` accepts a note for an ended approach while its candidate is under
   evaluation, though the gate lets that student rest until the verdict.
