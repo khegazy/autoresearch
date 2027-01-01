@@ -5906,6 +5906,10 @@ quiet moment instead.
   their own, so a malformed reply that the answer survived could still break the page; one reader now decides for
   both whether a thread is readable. A comment said an answer is never refused; it is never refused because of a
   follow-up.
+- **After the fifth review (no high or medium finding, three low).** The page and the answer caught different errors
+  of the same read (the page lacked the operating-system error of the thread read and the error of an asker id that
+  is no agent's, which no lab can produce today because only the postdoc asks); both now catch the same. One new test
+  case guards nothing this change altered; it is kept as extra cover.
 - **Known limits, left as they are.** Marking a digest read is dated now as well, so marking an older digest, or a digest
   while a memo is written, can hide the newer one; this was so before this entry. A student's one-line claim is cut to
   200 characters before the console sees it, so a placeholder cut in the middle stays as typed. A question stays open

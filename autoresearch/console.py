@@ -997,7 +997,10 @@ class Console:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
                 try:
                     shown, unread = self.follow_ups(q, reads.get("threads", {}).get(int(q.thread_id or 0), [])), ""  # fmt: skip
-                except ResumeRecordError:  # the asker's record cannot be read, so no message can be told to be a follow-up
+                except (
+                    ResumeRecordError,
+                    ValueError,
+                ):  # the asker's record cannot be read (or its id is no agent's), so no message can be told to be a follow-up; ``/answer`` catches the same
                     shown, unread = [], f"<p class=\"err\">The postdoc's follow-ups of {t(q.id)} could not be read.</p>"  # fmt: skip
                 follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{self.by(q.originator, m.get('text', ''))}" for m in shown)  # fmt: skip
                 out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{self.by(q.originator, q.text)}{follow}{unread}{form('/answer', {'question': q.id, 'seen': str(max((m['id'] for m in shown if isinstance(m.get('id'), int)), default=0))}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
@@ -1244,7 +1247,11 @@ class Console:
         for number in wanted.get("threads", []):
             try:
                 out["threads"][number] = self.thread(number)
-            except (httpx.HTTPError, ValueError) as error:
+            except (
+                httpx.HTTPError,
+                OSError,
+                ValueError,
+            ) as error:  # all that :meth:`thread` raises, as ``/answer`` catches
                 out["notes"].append(f"Thread {number} could not be read from the lab server ({type(error).__name__}).")  # fmt: skip
         if wanted.get(
             "events"
