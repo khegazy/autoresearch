@@ -6082,9 +6082,9 @@ quiet moment instead.
   started does not count as run; a trial that failed at an unknown point does. The acceptance must carry the verdict
   `bad` and no `affects_others`, since the report can claim no result. If the approach did run a trial or has a
   candidate, the refusal stays and says that the report must name them, so a student cannot escape the code review by
-  leaving its trials out; when the trial found is still in flight the refusal adds that it must end or be cancelled
-  first, because a closing report cannot be sent again before. A trial record that has no state yet (the lab manager
-  died while it was being made) counts as run. The first build took the report's own lists as the proof; an automated
+  naming none of its trials; when a trial of the approach is still in flight the refusal adds that a closing report
+  can be sent again only after it ended or was cancelled. A trial record that has no state yet (the lab manager died
+  while it was being made) counts as run. The first build took the report's own lists as the proof; an automated
   security review caught it before it left the branch.
 - **One handoff note for each problem, recorded by the lab for each student.** A student with ended approaches on two
   problems was asked for one note and then replaced, so the second problem got no note. The rule now has one source,
@@ -6095,11 +6095,12 @@ quiet moment instead.
   for that, and an automated security review caught it. The lab now keeps its own list for each student
   (`state/agents/<id>/notes_written`, written by `write_handoff` only): the ids of the student's approaches that had
   ended on the note's problem when the note was written, which are the ones the note can tell of. Two ended approaches
-  on one problem are so covered by one note, and an approach that ends on that problem after the note is owed a note
-  of its own; a first version recorded the problem and would have missed it, which the second review found. The order
-  of the writes is the note, the list, the marker. A lab manager that dies between the last note and the marker leaves
-  a student with all notes recorded that is not leaving; for that case the last ended approach is owed again, the
-  repeated `write_handoff` rewrites the note and writes the marker, and the student is replaced as before this entry.
+  on one problem are so covered by one note, and an approach that ends on that problem after the note, while the
+  student still owes another note, is owed a note of its own; a first version recorded the problem and would have
+  missed it, which the second review found. The order of the writes is the note, the list, the marker. A lab manager
+  that dies between the last note and the marker leaves a student with all notes recorded that is not leaving; for
+  that case the last ended approach is owed again, the repeated `write_handoff` rewrites the note and writes the
+  marker, and the student is replaced as before this entry.
 - **Three console texts.** (1) A report's `tables` were not shown at all on "Needs you", so the professor marked a
   report without its numbers. They are shown there and in a candidate's block, as indented JSON with the placeholders
   filled by the same rule as the claim and the summary, under a line that says the record holds them as typed; the
@@ -6120,13 +6121,20 @@ quiet moment instead.
   to the lab's cap of 30 seconds, and only the test about the deadline itself (100 items) passes the computed one.
 - **Known limits, left as they are.** A `ValueError` the lab wrote is still shown as it is, so each such sentence must
   stay free of paths; the reviews read the ones a console command can reach, and a new one is not checked by any test.
-  A student can still submit a trial after the postdoc accepted its closing report and before the professor's mark, so
-  an approach can end with a trial that no review covered and no report cites; this held before for closing reports
-  that name trials, and it is on the list for later. A trial cancelled while it waited can have run for up to about 30
-  seconds without the lab knowing: the job reads the cancel file at the start of a step and then every 30 seconds, and
-  a cancelled trial's files are no longer read. Such a trial counts as not run, so the closing report of its approach
-  can be accepted without a review of that code; it has no score, so no result escapes a review. Two refusals lost
-  guidance on the console that the lab itself had written, because they are raised as errors that can also carry
+  An approach that ends after the student's last note, in the time before the lab replaces the student, gets no note:
+  a student that is leaving is not asked again, because holding its replacement until it answers could leave a slot
+  that is never replaced; this held before this entry, and the third review found it. After a stop of the lab manager
+  between the last note and the marker, the note asked for again is that of the last ended approach in the order of
+  the ids, which need not be the one written last. A closing report that names some of the approach's trials is
+  reviewed for the commits of those only, as before. A student can still submit a trial after the postdoc accepted its
+  closing report and before the professor's mark, so an approach can end with a trial that no review covered and no
+  report cites; this held before for closing reports that name trials, and it is on the list for later. A trial
+  cancelled while it waited can have run for up to about 30 seconds without the lab knowing: the job reads the cancel
+  file at the start of a step and then every 30 seconds, and a cancelled trial's files are no longer read; and a trial
+  counts as started by the start time in its result file, which the lab writes just after the state, so a stop of the
+  lab manager between the two has the same effect. Such a trial counts as not run, so the closing report of its
+  approach can be accepted without a review of that code; it has no score, so no result escapes a review. Two refusals
+  lost guidance on the console that the lab itself had written, because they are raised as errors that can also carry
   foreign text: "run replace again" when the proxy cannot open a successor's socket, and the count of a lab-wide pause
   or stop that failed for some agents. The command line, the log and the `agent.died` event still have them. The first
   prompt of a successor names only the last note its predecessor wrote, not every note. The warning for a damaged
