@@ -95,7 +95,9 @@ from autoresearch.records import (
     Assignment,
     Candidate,
     Commit,
+    Decision,
     Finding,
+    Handoff,
     IdeaCard,
     Meeting,
     Move,
@@ -1612,12 +1614,31 @@ class Submission:
         return gone
 
     def owed_notes(self, student: str) -> list[Move]:
-        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, oldest first: the one rule of "a moved student owes its note".
+        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, in approach-id order: the one rule of "a moved student owes its note".
 
         While one is owed the Stop gate blocks the student, its next step is refused (:meth:`refuse_if_leaving`), the postdoc can propose no
         further move, and ``write_handoff`` for an approach of ``notes_due`` settles the note of that approach's problem.
         """
         return [m for m in list_records(self.notebook, Move) if m.student == student and m.status == "accepted" and m.notes_due]  # fmt: skip
+
+    def unwritten_notes(self, student: str) -> list[tuple[Approach, Decision]]:
+        """Return ``(approach, ending decision)`` for each ended approach of ``student`` whose problem's handoff note is still unwritten, oldest first: the one rule of "a note is owed for each problem on which an approach ended" (D-286).
+
+        The ends are :func:`~autoresearch.records.approach_ends` over all reports (``a.student`` is the ownership test: a replaced student's
+        ended approaches stay its own and are never its successor's). A problem is settled once its note (``HO-<problem>``) names the
+        student and one of the student's ended approaches: a student with two ended approaches on one problem owes that note once, as before. A problem left by
+        a move, and an approach whose note was written after a move, are not counted: :meth:`owed_notes` owes those.
+        The Stop gate asks for the first entry, and ``write_handoff`` writes the leaving marker only when none is left.
+        """
+        left, noted = self.left_problems(student), self.noted(student)
+        ends = approach_ends(
+            list_records(self.notebook, Report), read_decisions(self.decisions.path)
+        )
+        mine = [
+            a for a in list_records(self.notebook, Approach) if a.student == student
+        ]
+        written = {h.problem for h in list_records(self.notebook, Handoff) if h.student == student and h.approach in {x for x, _ in ends}}  # fmt: skip
+        return [(a, d) for a in mine if a.problem not in left | written and a.id not in noted for x, d in ends if x == a.id]  # fmt: skip
 
     def noted(self, student: str) -> set[str]:
         """Return the approaches of ``student`` whose handoff note was written after a move (``move.noted``): never owed again, and no reason to rest."""
