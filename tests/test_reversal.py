@@ -871,7 +871,7 @@ def test_a_crash_between_the_last_note_and_its_marker_is_asked_for_again_and_the
     assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
 
 
-def test_an_approach_that_ends_after_the_note_of_its_problem_is_owed_a_note_of_its_own(tmp_path):  # fmt: skip
+def test_an_approach_that_ends_after_the_note_of_its_problem_is_owed_its_own_note_while_another_note_is_still_owed(tmp_path):  # fmt: skip
     """A note covers the approaches that had ended on its problem when it was written (``Submission.notes_written``), so a later end there is not hidden while another note is owed."""
     lab = world(tmp_path)
     two_problems(lab, "stops")

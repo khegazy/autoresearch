@@ -1821,7 +1821,7 @@ class FlowTools:
         evaluation (:meth:`~autoresearch.lab_view.LabView.evaluating`): the lab wakes the student when the verdict is released. All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
         One note is owed for each problem on which an approach of the caller has ended (:meth:`~autoresearch.submission.Submission.unwritten_notes`, also the Stop
-        gate's, D-286). While a note for another problem is still owed (``rest``, read before this note is written), the answer's ``next`` names it and no marker is written; the marker comes with the last note.
+        gate's, D-286). While a note for another problem is still owed (``rest``, read before this note is written), the answer's ``next`` names it and no marker is written; the marker comes with the last note. An approach that ends after the last note (after the marker) gets no note: the student is leaving and is not asked again (known limit, D-286).
         The writes go in this order: (1) the note, (2) the caller's own record of it (:meth:`~autoresearch.submission.Submission.notes_written`: the note is shared by the
         problem's students, so only the lab's per-student file says what this student wrote: the ids of the caller's approaches on the problem that had ended when it was written), (3) with the last note, the ``handoff`` marker. A crash after (1) leaves the note
         written and not recorded: the gate asks for it again and the repeat is a harmless rewrite. A crash after (2) and before (3) leaves every note recorded and no marker: the
