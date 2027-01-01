@@ -135,7 +135,8 @@ def lab_git(
         If git exits with a non-zero status by itself (not through the kill of ``max_bytes``); the message holds its standard error, and
         ``returncode`` is the exit code.
     subprocess.TimeoutExpired
-        If git runs longer than ``timeout`` seconds (it is killed and waited for first).
+        If git runs longer than ``timeout`` seconds (it is killed and waited for first). With ``max_bytes``, git gets up to one second more to exit
+        after its output has ended, so output that ended just before the deadline is kept; a git that closed its output and does not exit is killed after that second.
     """
     git = shutil.which("git")
     if git is None:

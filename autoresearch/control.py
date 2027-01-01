@@ -84,6 +84,7 @@ from autoresearch.sessions import (
     FUTURE_SKEW_S,
     STALL_PAUSE_HOURS,
     AdmissionDelayed,
+    ResumeRecord,
     ResumeRecordError,
     Sessions,
     admission_order,
@@ -1030,6 +1031,24 @@ class Control:
         self._queue_staggered(list(back), self.clock())
         return admission_order(back)
 
+    def known(self, agent: str | None) -> dict[str, ResumeRecord]:
+        """Return the agents whose records can be read; with ``agent`` given, first refuse one that is not among them.
+
+        The one check behind the "no agent" answer of ``pause``, ``stop``, ``resume`` and ``replace``. An agent without a folder,
+        without its ``resume.json`` yet, or whose own record cannot be read is not among the records, and nothing is read for it.
+
+        Raises
+        ------
+        ValueError
+            If ``agent`` is not an agent id, or has no readable record.
+        """
+        records, _ = self.sessions.load()
+        if agent is not None:
+            role_of(agent)
+            if agent not in records:
+                raise ValueError(f"no agent {agent!r}")
+        return records
+
     def _stop_agents(
         self,
         agent: str | None,
@@ -1059,11 +1078,7 @@ class Control:
                         self.sessions
                     )  # the pause it replaces, if a usage pause, ends here
                 write_durable(self.state / "pause.json", PauseRecord(cause=cause, since=utc_now(), hold_queue=hold_queue, trigger=trigger, reason=reason).model_dump_json(indent=2) + "\n")  # fmt: skip
-        records, _ = self.sessions.load()
-        if agent is not None:
-            role_of(agent)
-            if agent not in records:
-                raise ValueError(f"no agent {agent!r}")
+        records = self.known(agent)
         wanted = [agent] if agent else list(records)
         # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
         # pause changes the reason; a stop ends the pause). A usage pause never replaces another
@@ -1241,13 +1256,10 @@ class Control:
         ValueError
             If the agent is unknown, ``replaced``, running, a checker whose assignment is over (``submitted`` or ``limit_reached``), or a replace successor never started (run ``replace`` again).
         """
-        records, _ = self.sessions.load()
+        records = self.known(agent)
         # Replace successors that never started (the socket was refused): successor -> the agent it replaces.
         unstarted = {new: a for a, r in records.items() if r.state == "replaced" and (new := self.sessions.successor(a)) in records and records[new].stop_reason == "created"}  # fmt: skip
         if agent is not None:
-            role_of(agent)
-            if agent not in records:
-                raise ValueError(f"no agent {agent!r}")
             if records[agent].state == "replaced":
                 raise ValueError(f"{agent} was replaced and cannot be resumed")
             if records[agent].state == "running":
@@ -1334,10 +1346,13 @@ class Control:
         Raises
         ------
         ValueError
-            If ``agent`` is not a student, or its successor has started already.
+            If ``agent`` has no readable record (:meth:`known`), is not a student, or its successor has started already.
+        ResumeRecordError
+            If the successor's record exists and cannot be read.
         RuntimeError
             If the successor's proxy socket could not be made.
         """
+        self.known(agent)
         with self._replace_lock:
             new = self.sessions.replace(agent, cause=cause, wind_down=self.wind_down)
             self.abandon(agent, new)

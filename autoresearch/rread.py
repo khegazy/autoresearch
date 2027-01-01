@@ -228,12 +228,23 @@ class Child:
         group kill ends the leader at once, and a git stuck in the kernel lives on (its kill pending, adopted by init). So after the leader
         is gone (:meth:`~subprocess.Popen.poll` first, which also reaps it), the group is asked with signal 0.
 
-        Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse" (as in :meth:`kill`): a process group ID is not reused while any
-        member lives, so the leader's pid still names the group; ``kill(-pgid, 0)`` (``os.killpg``) only tests it. ``ProcessLookupError`` says
-        that no member is left, and ``PermissionError`` that the pid is now another user's group, not ours.
+        Once the leader is reaped, its pid can be given to an unrelated process, and the group test would then say "alive" for good. So
+        first ask whether any process has the pid. If one has, it cannot be our group: while any member of our group lives, its id is not
+        given to another process (as a process id or as a group id), and our leader, a member, is reaped; so that process proves our group is gone.
+
+        Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse" (as in :meth:`kill`): a process id that is the id of a live
+        process group is not reused until the group's lifetime ends. ``kill(pid, 0)`` (``os.kill``) and ``kill(-pgid, 0)`` (``os.killpg``) only
+        test. ``ProcessLookupError`` says that nothing has the id; ``PermissionError`` from either call says that the id is another user's.
         """
         if self.proc.poll() is None:
             return True
+        try:
+            os.kill(self.proc.pid, 0)
+            return False  # an unrelated process has the id
+        except PermissionError:
+            return False  # another user's process has the id
+        except ProcessLookupError:
+            pass  # no process has the id: only our group can still hold it
         try:
             os.killpg(self.proc.pid, 0)
         except (ProcessLookupError, PermissionError):

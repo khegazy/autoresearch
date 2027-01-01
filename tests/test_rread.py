@@ -1167,3 +1167,25 @@ def test_a_child_whose_leader_ended_is_alive_while_a_member_of_its_group_runs(tm
             pass
     wait_for(lambda: not child.alive(), "the group to be empty")
     child.close()
+
+
+def test_a_child_whose_pid_went_to_an_unrelated_process_is_not_alive(monkeypatch):
+    """After the leader is reaped its pid may be given to another process; the group test would then say "alive" for good (``Child.alive``, D-285).
+
+    The child's group is empty; its ``pid`` is set to that of a sleeper that leads a session of its own, which is what reuse would give.
+    """
+    monkeypatch.setattr(rread, "CHILD", ["sh", "-c", "exit 0"])
+    child = rread.Child({"op": "none"}, 30)
+    sleeper = None
+    try:
+        child.proc.wait(timeout=30)
+        assert not child.alive()  # the group is empty
+        sleeper = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        assert os.killpg(sleeper.pid, 0) is None  # the group test alone says alive
+        child.proc.pid = sleeper.pid
+        assert not child.alive()
+    finally:
+        if sleeper is not None:
+            sleeper.kill()
+            sleeper.wait(timeout=30)
+        child.close()

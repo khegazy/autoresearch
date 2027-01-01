@@ -13,6 +13,7 @@ copy, and a ref that is not a commit is refused.
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -598,6 +599,28 @@ def test_the_timeout_holds_with_and_without_max_bytes_and_git_is_waited_for(tmp_
         with pytest.raises(subprocess.TimeoutExpired):
             lab_git(tmp_path, "status", timeout=0.5, **bound)
         no_child_left()
+
+
+def test_max_bytes_gives_git_one_second_to_exit_after_its_output_ended(tmp_path, monkeypatch):  # fmt: skip
+    """``timeout=0.5`` with a fake ``git`` that closes its output at once (D-285).
+
+    Exit 0.6 s later, after the deadline but inside the 1 s grace: the output is returned (margin 0.4 s, and independent of how long the
+    process took to start, since the grace counts from the end of the output). Never exits (sleeps 30 s): ``TimeoutExpired`` after the
+    grace, not at once and far before 30 s (a loaded runner may take seconds to start or to kill a process), and no child is left.
+    """
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    (fake / "git").write_text("#!/bin/sh\necho hello\nexec 1>&-\nexec sleep 0.6\n")
+    (fake / "git").chmod(0o755)
+    assert lab_git(tmp_path, "status", timeout=0.5, max_bytes=100) == "hello"
+    no_child_left()
+    (fake / "git").write_text("#!/bin/sh\necho hello\nexec 1>&-\nexec sleep 30\n")
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        lab_git(tmp_path, "status", timeout=0.5, max_bytes=100)
+    assert 0.9 <= time.monotonic() - start < 15
+    no_child_left()
 
 
 def test_max_bytes_works_when_the_pipe_has_a_descriptor_of_1024_or_more(tmp_path):
