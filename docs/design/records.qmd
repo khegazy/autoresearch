@@ -67,8 +67,8 @@ from `decisions.jsonl`, and commits anything left as "cold-start recovery".
   `next_step` and `why` 1 to 400, and all its prose at most 2000; an idea is at most 3 lines and 600 characters with up to 8
   `prompted_by` entries; a direction's title is one line of at most 120 characters and its goal at most 1000; a closing summary
   is one line of 1 to 600. No record of these kinds was written before these caps, so none fails to load.
-- **New fields.** `Checkpoint.why` (A) and `Request.closing_summary` (P). `approach_ended(report, mark)` (the one rule for
-  "this mark ended the approach") moved here from `lab_view.py`, because `Submission.summary_due` needs it and `lab_view`
+- **New fields.** `Checkpoint.why` (A) and `Request.closing_summary` (P). `approach_ends(reports, decisions)` (the one rule for
+  "this approach has ended": by a mark, or by the professor's stop, D-283; it replaced `approach_ended(report, mark)`) moved here from `lab_view.py`, because `Submission.summary_due` needs it and `lab_view`
   imports `submission`.
 - **Hash encoding.** There is one encoding (`canonical_sha256`): JSON with sorted keys, no
   spaces, non-ASCII characters left as they are, encoded as UTF-8. Floats, tuples and

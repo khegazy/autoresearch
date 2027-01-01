@@ -5751,3 +5751,33 @@ quiet moment instead.
   cleared in a lab that runs without the owner is Q-PERM-2.
 - **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change
   with it.
+
+**D-283. A professor's stop ends an approach: the student hands off and is replaced (lead, 1 Jan 2027; follows D-050, D-264, D-279).**
+- **What the third graduation run showed.** At the wind-down of run 3 the stand-in stopped two approaches that had no scored
+  trial yet (the console's "stop this approach", D-264). Their students could not end them. A closing report that names no
+  trial cannot be accepted by the postdoc, so it never reached the professor for a mark, and `write_handoff` asked for a
+  report the professor had rejected or an approved closing report. Two handoff notes were never written, and a student in
+  that state can never be replaced in the normal way. The stand-in's experience report names it as the second thing to
+  change.
+- **Decision.** An approach the professor stopped (`approach_stop`), and a refinement the professor reversed
+  (`refinement_reversal`, the same stop), has ended, exactly as one ended by a rejecting mark or an approved closing
+  report. Its student writes its handoff note, which needs no closing report, and is then replaced by a fresh student, as
+  after every approach (D-050). This replaces a detail of D-264 as built, under which the stopped student kept its session,
+  owed no note and could propose another approach; that detail was the lead's and not an owner decision.
+- **One rule.** `records.approach_ends(reports, decisions)` returns every end as the approach and the decision that made
+  it (the professor's current ending mark, or the stop decision), and replaces `approach_ended(report, mark)`. The Stop
+  gate, `flow_status`, the board, `write_handoff`, the closing of a replaced student's approaches, `tag_work`,
+  `finish_problem`, the refinement memo, the approach page and `summary_due` all read it. The stop is read from the
+  decision log, which labs already run hold, so nothing is migrated.
+- **What a reader sees.** The approach shows as "ended (stopped by the professor)" with the task "writing the handoff
+  note". The stop news tells the student to write the note and that no closing report is needed; the text before the
+  professor's reason is kept short, because an event summary is cut at 200 characters. `finish_problem` still lists reports
+  only, so a stop is never named there. The key figures of the console count a stopped approach as a finished experiment.
+- **Two texts corrected with it.** The restart event said "0 of 92 agents were not resumed", where 92 was the number of
+  all session records ever made; it now says how many agents could not be resumed and names them. The ping for a refused
+  tool call said "the student is to ask the postdoc" for any agent; for an agent that is not a student it now says that only
+  the owner can allow the call, at the agent's terminal (D-282).
+- **Not changed.** A report that names no trial still cannot be accepted, and no new way brings such a report to the
+  professor. A stopped approach still owes no summary.
+- **Reverse if:** the owner wants a stopped student to keep its session; the stop would then need its own way to record
+  what the student learned.

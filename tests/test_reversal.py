@@ -719,12 +719,12 @@ def test_a_stop_ends_one_approach_cancels_its_unfinished_trials_and_leaves_its_w
 
 
 def test_the_stop_news_tells_the_student_to_write_its_handoff_note(tmp_path):
-    """D-283: the one announcement names the ended approach, the handoff note and the replacement; an event summary is cut to 200 characters, so the reason follows them."""
+    """D-283: the one announcement names the ended approach and the handoff note; an event summary is cut to 200 characters, so the text before the reason is short."""
     lab = world(tmp_path)
     lab.flow.tag_work("professor", "approach_stop", "A-001", "stale")
     [news] = tagged_events(lab)
     assert news["summary"].startswith("the professor stopped A-001 after ") and news["summary"].endswith("Reason: stale")  # fmt: skip
-    assert "it has ended: student1-g1 writes its handoff note with write_handoff (no closing report is needed) and is then replaced" in news["summary"]  # fmt: skip
+    assert "it has ended, so student1-g1 writes its handoff note (write_handoff; no closing report). Reason: stale" in news["summary"]  # fmt: skip
     assert "write_handoff" in news_for(lab, "student1-g1")
     note = WriteHandoff(
         approach="A-001",
@@ -735,7 +735,7 @@ def test_the_stop_news_tells_the_student_to_write_its_handoff_note(tmp_path):
     )
     assert lab.flow.write_handoff(make_agent("student1-g1"), note)["handoff"] == "HO-P-001"  # no report: the stop is the end  # fmt: skip
     lab.flow.tag_work("professor", "refinement_reversal", "A-003", "wrong")
-    assert "has ended: student1-g1 writes its handoff note (write_handoff) and is replaced" in tagged_events(lab)[-1]["summary"]  # fmt: skip
+    assert "was reversed and has ended, so student1-g1 writes its handoff note" in tagged_events(lab)[-1]["summary"]  # fmt: skip
 
 
 @pytest.mark.parametrize(

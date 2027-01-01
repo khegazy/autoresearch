@@ -3355,12 +3355,12 @@ class FlowTools:
                 kind == "approach_stop"
             ):  # nothing is tagged: the approach stopped, its work stands
                 tagged, students = [], {approach.student, "postdoc"}
-                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours and it has ended: {approach.student} writes its handoff note with write_handoff (no closing report is needed) and is then replaced. Reason: {reason}"  # fmt: skip
+                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours; it has ended, so {approach.student} writes its handoff note (write_handoff; no closing report). Reason: {reason}"  # fmt: skip
             else:
                 tagged = sorted(t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent")  # fmt: skip
                 evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
                 students = {approach.student, *(k for f in evidence for k, v in f.responses.items() if v.response in RELIED)}  # fmt: skip
-                summary = f"the refinement {target} was reversed, has ended: {approach.student} writes its handoff note (write_handoff) and is replaced; {milli / 1000:g} node-hours written off; its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
+                summary = f"the refinement {target} was reversed and has ended, so {approach.student} writes its handoff note; its {milli / 1000:g} node-hours are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
         elif kind == "alert_hold":
             alert, _ = sub.find(Alert, target)
             if alert.id in sub.cleared_alerts(
