@@ -244,6 +244,49 @@ def test_a_note_on_an_open_problem_still_follows_the_normal_window(tmp_path):
     )
 
 
+def held_note(lab, objected: bool) -> tuple[str, str]:
+    """Propose a note, let the postdoc object if ``objected``, open a finish request of P-001 and run the step after the two postdoc turns of the window; return the note and the request ids."""
+    note = lab.call(lab.agent, "write_approach_note", **APPROACH)["approach"]
+    if objected:
+        assert lab.call(POSTDOC, "agree_approach", approach=note, decision="object", reason="r")["ok"]  # fmt: skip
+    request = finish_problem(lab, decision=None)
+    for _ in range(2):
+        lab.route(POSTDOC, "GET", "/lab/v1/hooks/stop")
+    lab.flow.step()
+    return note, request
+
+
+def disagreements(lab) -> int:
+    """Count the ``method_disagreement`` decisions and ``method.disagreement`` events."""
+    return len(decisions(lab, "method_disagreement")) + len([e for e in read_jsonl(lab.sub.events.path) if e["event"] == "method.disagreement"])  # fmt: skip
+
+
+@pytest.mark.parametrize("objected", [False, True])
+def test_an_open_finish_request_holds_the_window_of_a_proposed_note_and_an_approval_abandons_it(tmp_path, objected):  # fmt: skip
+    """D-286: past its two postdoc turns the note stays proposed, with no disagreement written, while the request is open; the approval then abandons it."""
+    lab = make_phase1(tmp_path)
+    note, request = held_note(lab, objected)
+    assert find_record(lab.notebook, Approach, note)[0].status == "proposed" and disagreements(lab) == 0  # fmt: skip
+    lab.flow.step()  # held again at every step
+    assert find_record(lab.notebook, Approach, note)[0].status == "proposed"
+    approve(lab, request)
+    lab.flow.step()
+    assert find_record(lab.notebook, Approach, note)[0].status == "abandoned" and disagreements(lab) == 0  # fmt: skip
+
+
+@pytest.mark.parametrize("value", ["reject", "send_back"])
+@pytest.mark.parametrize("objected", [False, True])
+def test_after_a_rejection_or_send_back_the_held_window_expires_as_before(tmp_path, objected, value):  # fmt: skip
+    """D-286: the hold ends with the decision; at the next step the note stands, and a disagreement is written only if the postdoc objected."""
+    lab = make_phase1(tmp_path)
+    note, request = held_note(lab, objected)
+    assert find_record(lab.notebook, Approach, note)[0].status == "proposed"  # held while the request is open  # fmt: skip
+    approve(lab, request, value)
+    lab.flow.step()
+    assert find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"  # fmt: skip
+    assert len(decisions(lab, "method_disagreement")) == objected and disagreements(lab) == 2 * objected  # fmt: skip
+
+
 @pytest.mark.parametrize("who", ["professor", "stand_in"])
 def test_the_two_consoles_show_and_decide_a_finish_request(tmp_path, who):
     lab = make_phase1(tmp_path)

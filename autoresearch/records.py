@@ -1706,12 +1706,14 @@ def approach_ends(
 
 def finished_problems(
     pairs: Iterable[tuple["ApprovalRequest", Decision | None]],
+    decision: str | None = "approve",
 ) -> set[str]:
-    """Return the targets of the ``problem_finished`` requests of ``pairs`` (request, decision or ``None``) whose decision is ``approve`` (D-280).
+    """Return the targets of the ``problem_finished`` requests of ``pairs`` (request, decision or ``None``) whose decision is ``decision`` (D-280).
 
-    The one rule of "finished": ``Submission.closed_problems`` explains it, and the graduation report counts with it.
+    The default, ``approve``, is the one rule of "finished": ``Submission.closed_problems`` explains it, and the graduation report counts with it.
+    ``None`` selects the requests still open, which ``FlowTools.expire_windows`` reads to hold the window of a note whose problem may be finished.
     """
-    return {r.subject.target for r, d in pairs if r.subject.type == "problem_finished" and d is not None and d.value == "approve"}  # fmt: skip
+    return {r.subject.target for r, d in pairs if r.subject.type == "problem_finished" and (d.value if d else None) == decision}  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------
