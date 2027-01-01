@@ -242,6 +242,9 @@ def test_a_note_on_an_open_problem_still_follows_the_normal_window(tmp_path):
     assert (
         find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"
     )
+    assert told(lab, note) == [{"agent": lab.agent.lab_id, "by": "lab_manager"}]  # the student is told once, with no finish request  # fmt: skip
+    lab.flow.step()
+    assert len(told(lab, note)) == 1
 
 
 def held_note(lab, objected: bool) -> tuple[str, str]:
@@ -254,6 +257,11 @@ def held_note(lab, objected: bool) -> tuple[str, str]:
         lab.route(POSTDOC, "GET", "/lab/v1/hooks/stop")
     lab.flow.step()
     return note, request
+
+
+def told(lab, note: str) -> list[dict]:
+    """Return the ``data`` of the ``request.replied`` events the lab manager addressed about ``note``: what wakes its student."""
+    return [e["data"] for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied" and e["subject"] == note and e["data"]["by"] == "lab_manager"]  # fmt: skip
 
 
 def disagreements(lab) -> int:
@@ -304,6 +312,9 @@ def test_a_student_whose_note_is_held_may_rest_and_is_held_no_more_after_a_rejec
     assert (
         find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"
     )
+    assert told(lab, note) == [{"agent": lab.agent.lab_id, "by": "lab_manager"}]  # the expiry wakes the resting student, once  # fmt: skip
+    lab.flow.step()
+    assert len(told(lab, note)) == 1
     assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "block"  # not held any more: it goes on with its approach  # fmt: skip
 
 

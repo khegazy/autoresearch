@@ -1951,7 +1951,7 @@ class FlowTools:
         """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2).
 
         A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its request is closed first, and its student is told (``request.replied``, as ``agree_approach`` tells it): no new approach starts on it, and no ``method_disagreement`` is raised.
-        While a ``problem_finished`` request of the note's problem is still open (``Submission.deciding_problems``), the window is held (D-286): the lab does not let it expire, so the note does not become ``student_choice_stands`` by itself, and no disagreement is written, while the professor decides. The postdoc can still agree to the note (``agree_approach`` refuses only a problem already finished), and should not while its own finish request is open. A rejection or a send back ends the hold, and the window then expires as usual.
+        While a ``problem_finished`` request of the note's problem is still open (``Submission.deciding_problems``), the window is held (D-286): the lab does not let it expire, so the note does not become ``student_choice_stands`` by itself, and no disagreement is written, while the professor decides. At every expiry the student is told (``request.replied`` from ``lab_manager``), since the hold may have let it rest. The postdoc can still agree to the note (``agree_approach`` refuses only a problem already finished), and should not while its own finish request is open. A rejection or a send back ends the hold, and the window then expires as usual.
         """
         proposed = [
             a
@@ -1979,6 +1979,7 @@ class FlowTools:
                 and self.view.postdoc_turns(since[approach.id])
                 >= self.sub.lab.communication.objection_turns
             ):
+                emit(self.sub.events, "request.replied", approach.id, f"the objection window on {approach.id} has ended; your choice stands, so you can start work on it", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip  # before the status change, so a crash repeats the news and never loses it: the student may be resting (``LabView.stop``) and nothing else wakes it
                 self.rewrite(
                     approach.model_copy(update={"status": "student_choice_stands"})
                 )

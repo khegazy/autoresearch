@@ -524,7 +524,7 @@ class LabView:
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(getattr(current_mark(decisions, r.id), "value", None) in (None, "accepted_by_postdoc") for r in reports)  # a report is in: waiting for the postdoc's verdict or the professor's mark; a returned, sent back or approved-to-go-on one leaves the student its work
             or queue_held(sub.state_dir)
-            or any(a.student == me and a.status == "proposed" and a.problem in sub.deciding_problems() for a in list_records(sub.notebook, Approach))  # its note waits: the lab holds the objection window while the professor decides to finish the problem (D-286); an approval abandons the note and tells the student (``request.replied``), a rejection or send back lets the window expire at the next step and tells it nothing
+            or any(a.student == me and a.status == "proposed" and a.problem in sub.deciding_problems() for a in list_records(sub.notebook, Approach))  # its note waits: the lab holds the objection window while the professor decides to finish the problem (D-286); an approval abandons the note and tells the student (``request.replied``), a rejection or send back lets the window expire at the next step, which tells it the same way (``request.replied``)
             or not self.working_on(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
             or judged  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
             or (self.checkers is not None and sub.lab.lab.phase >= 2 and self.checkers.awaited_by(me))  # a review or audit of its work is pending; ``review.submitted`` and ``audit.submitted`` wake it (spec Sec. 5.4, finding 10)
