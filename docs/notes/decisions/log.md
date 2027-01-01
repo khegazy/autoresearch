@@ -6043,7 +6043,15 @@ quiet moment instead.
   once, and it is also returned under a second key, `detail`, which only the owner's command line prints; the console
   shows the reason and nothing else. The separate sentence D-285 added for an unreadable session record is replaced by
   this rule. `replace` turns an error of the successor's start into an error the rule does not show, because the check
-  of the private token file names that file's path in a `ValueError`.
+  of the private token file names that file's path in a `ValueError`; the cause stays in its text, so the log and the
+  event of a replacement the lab started itself still name it.
+- **A record that fails to load no longer quotes its content.** The first review found the rule above open at one
+  place. The error for a notebook record that fails validation was a `ValueError` the lab wrote around the text of
+  pydantic's error, and that text quotes the values of the record's fields. A command that lists such records (`away
+  on` and `off`, `replace`, `resume` of a student while away) returned it as the reason, and every console page that
+  lists the record showed it. The error now names the file, the fields and pydantic's message for each, without the
+  values (`records.validation_text`, which the console's own refusal of a bad form also uses). The sentence for a
+  damaged `state/lab_manager_api_id` file names the file relative to the private folder.
 - **The settings form never says why a reload was refused.** The planning agent found that the stand-in's form for the
   test settings showed the lab manager's refusal as it was. A reload refuses while the private repository has files
   that are not committed and names them, so the stand-in could read the names of the owner's private files; a
@@ -6054,8 +6062,8 @@ quiet moment instead.
 - **A pause file that cannot be read.** `resume` of one agent, and `away off`, failed with the text of the read error,
   which names the file. Such a file already counts as a pause that holds every start and tells the owner so. Now
   `resume` queues the agent, which stays held until the lab-wide `resume` removes the file (the answer is "started
-  nobody", and the owner is told of the file by the existing event), and `away off` queues nothing and is not stopped
-  by the error.
+  nobody; held: state/pause.json cannot be read; the lab-wide resume removes it"), and `away off` queues nothing and
+  is not stopped by the error.
 - **Git never looks above the folder the lab gives it.** `lab_git` runs git in a folder. If that folder held no
   repository, git answered from the first repository above it, so a missing clone under the owner's checkout could
   have been answered by the checkout itself, and a fetch would have written refs there. `lab_git` now sets
@@ -6121,14 +6129,16 @@ quiet moment instead.
   to the lab's cap of 30 seconds, and only the test about the deadline itself (100 items) passes the computed one.
 - **Known limits, left as they are.** A `ValueError` the lab wrote is still shown as it is, so each such sentence must
   stay free of paths; the reviews read the ones a console command can reach, and a new one is not checked by any test.
-  An approach that ends after the student's last note, in the time before the lab replaces the student, gets no note:
-  a student that is leaving is not asked again, because holding its replacement until it answers could leave a slot
-  that is never replaced; this held before this entry, and the third review found it. After a stop of the lab manager
-  between the last note and the marker, the note asked for again is that of the last ended approach in the order of
-  the ids, which need not be the one written last. A closing report that names some of the approach's trials is
-  reviewed for the commits of those only, as before. A student can still submit a trial after the postdoc accepted its
-  closing report and before the professor's mark, so an approach can end with a trial that no review covered and no
-  report cites; this held before for closing reports that name trials, and it is on the list for later. A trial
+  A `KeyError` that comes from a fault in the code, and not from a lookup the lab refuses, is answered with its key as
+  if it were a sentence, and nothing is logged for it. The new wording of the restart event in a rehearsal has no
+  test. An approach that ends after the student's last note, in the time before the lab replaces the student, gets no
+  note: a student that is leaving is not asked again, because holding its replacement until it answers could leave a
+  slot that is never replaced; this held before this entry, and the third review found it. After a stop of the lab
+  manager between the last note and the marker, the note asked for again is that of the last ended approach in the
+  order of the ids, which need not be the one written last. A closing report that names some of the approach's trials
+  is reviewed for the commits of those only, as before. A student can still submit a trial after the postdoc accepted
+  its closing report and before the professor's mark, so an approach can end with a trial that no review covered and
+  no report cites; this held before for closing reports that name trials, and it is on the list for later. A trial
   cancelled while it waited can have run for up to about 30 seconds without the lab knowing: the job reads the cancel
   file at the start of a step and then every 30 seconds, and a cancelled trial's files are no longer read; and a trial
   counts as started by the start time in its result file, which the lab writes just after the state, so a stop of the
