@@ -241,8 +241,8 @@ def test_a_returned_report_is_revised_once_while_the_revision_waits(tmp_path):
     [
         ("approved_by_professor", "screen", "block"),
         ("sent_back_by_professor", "screen", "block"),
-        ("rejected_by_professor", "screen", "allow"),
-        ("approved_by_professor", "close", "allow"),
+        ("rejected_by_professor", "screen", "note"),
+        ("approved_by_professor", "close", "note"),
     ],
 )
 def test_a_report_the_professor_has_settled_does_not_let_the_student_stop(
@@ -250,15 +250,24 @@ def test_a_report_the_professor_has_settled_does_not_let_the_student_stop(
 ):
     """Spec Sec. 5.4: a student may stop while "its report is submitted". Once the professor has settled a
     report, the student has work again (sent back, or approved and the approach goes on) and is blocked.
-    A rejected report or an approved closing report ends the approach: the lab replaces the student
-    (research_flow.md, D-050), so it may stop. (Changed from the review: the reviewer expected a block
-    for a rejected report too; that would hold a student whose approach has ended.)"""
+    A rejected report or an approved closing report ends the approach: the student is blocked until it
+    writes the handoff note (D-050, D-283), and may stop once it has (the lab then replaces it)."""
     lab = make_phase1(tmp_path)
     lab.write_report("RP-001", stage=stage)
     append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-001", value="accepted_by_postdoc", verdict="good", record_sha256="b" * 64)  # fmt: skip
     append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value=mark, record_sha256="b" * 64, **({} if mark == "approved_by_professor" else {"reason": "no"}))  # fmt: skip
     status, body = lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")
-    assert status == 200 and body["decision"] == decision, body
+    assert status == 200 and body["decision"] == "block", body
+    if decision == "note":
+        assert body["reason"] == "Write the handoff note for A-001: call write_handoff."
+        marker = (
+            lab.sub.state_dir / "agents" / lab.agent.lab_id / "handoff"
+        )  # what write_handoff leaves
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("problems/P-001/handoff.md")
+        assert (
+            lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "allow"
+        )
 
 
 # ---------------- finding 8: a hidden run with a near-zero measured charge changes the pool count

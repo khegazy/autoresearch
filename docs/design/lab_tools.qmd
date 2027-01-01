@@ -118,8 +118,9 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
 3. **Stop.** The postdoc may always stop, and each stop writes the journal event `postdoc.turn`.
    A student may stop while it has a trial in flight (including `submit_unknown`), an open or
    held request, an open approval request, or a report that is in: waiting for the postdoc or the
-   professor, or one whose approach ended (rejected by the professor, or a closing report he approved;
-   the lab then replaces the student, D-050). A report returned by the postdoc, sent back by the
+   professor. An approach that ended (a report the professor rejected, a closing report he approved,
+   or the professor's stop or reversal; D-050, D-283) blocks the student until it writes the handoff note
+   with `write_handoff`; after the note it may stop, and the lab replaces it. A report returned by the postdoc, sent back by the
    professor, or approved and not closing leaves the student its work, so the student is blocked. The block
    is a JSON `decision: block` with the reason. After 8 blocks in a row the ninth stop is allowed
    and the journal gets `agent.stop_gate_exhausted`; any PostToolUse call resets the count.

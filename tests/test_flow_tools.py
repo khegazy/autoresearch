@@ -1923,6 +1923,28 @@ def test_a_stopped_approach_with_no_trial_takes_its_handoff_note_and_its_student
     assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
 
 
+def test_an_approach_ended_by_a_report_of_its_earlier_student_is_noted_by_its_successor(
+    tmp_path,
+):
+    """The one rule reads every report: the report that ended A-001 was written by student1-g1, but A-001 was handed to student2-g1, which is blocked on the note and may write it."""
+    lab = lab_with(tmp_path)
+    ended(lab)
+    write_record(lab.notebook, find_record(lab.notebook, Approach, "A-001")[0].model_copy(update={"student": PEER.lab_id}))  # fmt: skip
+    body = lab.route(PEER, "GET", "/lab/v1/hooks/stop")[1]
+    assert body == {"decision": "block", "reason": "Write the handoff note for A-001: call write_handoff."}  # fmt: skip
+    assert lab.call(PEER, "write_handoff", approach="A-001", **NOTE)["ok"]
+
+
+def test_a_student_whose_ended_approachs_candidate_awaits_the_verdict_may_rest_first(
+    tmp_path,
+):
+    """The note must tell the verdict, so the gate does not ask for it until ``verdict.released`` wakes the student."""
+    lab = lab_with(tmp_path)
+    ended(lab)
+    candidate(lab)
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "allow"
+
+
 def test_a_lab_stopped_before_the_change_reads_the_stop_as_an_end(tmp_path):
     """Labs already run hold only the decision and an abandoned approach (no new field, no event): the handoff is accepted all the same."""
     lab = lab_with(tmp_path)

@@ -458,7 +458,7 @@ class LabView:
         queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
         with an extension requested ... usage pause, an approval pending, queue held"), it sees no problem (:meth:`problems_of`; the first
         live run, 17 Dec 2026: students started before the postdoc's first problem were blocked until the gate let them go,
-        at every nudge; ``budget.allocated`` wakes them), or, from phase 2, a review or audit the lab started for its work is not yet submitted (:meth:`~autoresearch.checkers.Checkers.awaited_by`; ``review.submitted`` and ``audit.submitted`` wake it), or a report is in (waiting for a verdict or for the professor's mark: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked. Before any of this, a student that is not yet leaving and has an own approach that ended (a rejecting mark, an approved closing report, or the professor's stop or reversal: :func:`~autoresearch.records.approach_ends`, D-050, D-283) is blocked with "Write the handoff note for <approach>: call write_handoff" (a stop adds that no closing report is needed) until the note is written; a student that moved away from the approach's problem owes it by the rules of :meth:`~autoresearch.submission.Submission.owed_notes`. Once the note is written the student rests until the lab replaces it,
+        at every nudge; ``budget.allocated`` wakes them), or, from phase 2, a review or audit the lab started for its work is not yet submitted (:meth:`~autoresearch.checkers.Checkers.awaited_by`; ``review.submitted`` and ``audit.submitted`` wake it), or a report is in (waiting for a verdict or for the professor's mark: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked. Before any of this, a student that is not yet leaving and has an own approach that ended (a rejecting mark, an approved closing report, or the professor's stop or reversal: :func:`~autoresearch.records.approach_ends`, D-050, D-283) is blocked (unless a candidate of its work awaits the hidden evaluation: the note must tell the verdict, ``verdict.released`` wakes it) with "Write the handoff note for <approach>: call write_handoff" (a stop adds that no closing report is needed) until the note is written; a student that moved away from the approach's problem owes it by the rules of :meth:`~autoresearch.submission.Submission.owed_notes`. Once the note is written the student rests until the lab replaces it,
         and after :data:`STOP_LIMIT` blocks in a row it is allowed and ``agent.stop_gate_exhausted`` is raised.
         The count of blocks is a file (:meth:`blocks_file`).
         """
@@ -506,12 +506,15 @@ class LabView:
         )
         reports = [r for r in list_records(sub.notebook, Report) if r.originator == me]
         decisions = read_decisions(sub.decisions.path)
-        ends = approach_ends(reports, decisions)
+        ends = approach_ends(
+            list_records(sub.notebook, Report), decisions
+        )  # every report: ``a.student == me`` below is the ownership test
         # An own approach that has ended (a mark or the professor's stop, D-050, D-283) is followed by its handoff note before the student rests (spec: "the
         # student cannot go idle ... without it"). Once the note is written the student is leaving, ``left`` and ``noted`` are empty and it rests until replaced.
         # ``write_handoff`` is callable here: its only refusals are a move proposal waiting for the student's answer (its text says to answer it), an over-long
-        # note and a problem left by a move (excluded by ``left`` and ``noted``).
-        if not sub.leaving(me) and (owed := [(a.id, d) for a in list_records(sub.notebook, Approach) if a.student == me and a.problem not in left and a.id not in noted for x, d in ends if x == a.id]):  # fmt: skip
+        # note and a problem left by a move (excluded by ``left`` and ``noted``). A student whose candidate awaits the hidden evaluation rests first: the
+        # note must tell the verdict, and ``verdict.released`` wakes it (D-085).
+        if not sub.leaving(me) and not self.evaluating(me) and (owed := [(a.id, d) for a in list_records(sub.notebook, Approach) if a.student == me and a.problem not in left and a.id not in noted for x, d in ends if x == a.id]):  # fmt: skip
             stopped = (
                 "; no closing report is needed" if owed[0][1].kind != "mark" else ""
             )

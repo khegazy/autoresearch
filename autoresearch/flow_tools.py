@@ -1806,12 +1806,7 @@ class FlowTools:
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
         decisions = read_decisions(sub.decisions.path)
-        own = [
-            r
-            for r in list_records(sub.notebook, Report)
-            if r.originator == agent.lab_id
-        ]
-        if approach.id not in {a for a, _ in approach_ends(own, decisions)}:
+        if approach.id not in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}:  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
             evaluating = self.view.evaluating(approach=approach.id)
             why = f"its candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so finish the approach first. " if evaluating else ""  # fmt: skip
             raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor, or the professor stopped it")  # fmt: skip
@@ -3563,7 +3558,8 @@ class FlowTools:
         # and its session is kept if one of those problems waits on the new one now (owner, Q-PLAN-10 (c)): read here, once, so a wait set or
         # cleared after the student agreed changes nothing.
         noted = sub.noted(move.student)
-        due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and x.status != "abandoned" and x.id not in noted]  # fmt: skip
+        ended = {a for a, _ in approach_ends(list_records(sub.notebook, Report), read_decisions(sub.decisions.path))}  # fmt: skip
+        due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and (x.status != "abandoned" or x.id in ended) and x.id not in noted]  # fmt: skip
         keeps = any(move.to_problem in {w.problem for w in sub.find(Problem, p)[0].waits_on} for p in left)  # fmt: skip
         # The decision, then the news, then the record: a crash leaves the proposal open and the repeated answer writes what is missing (the
         # news may then come twice, with the same answer). An answer that differs from the decision is refused, so no two answers are ever told.

@@ -380,6 +380,22 @@ def test_a_leaving_student_does_not_answer(tmp_path):
     assert list_records(lab.notebook, Move)[0].status == "open" and problem_moves(lab) == []  # fmt: skip
 
 
+def test_a_move_accepted_after_a_stop_still_owes_the_note_of_the_stopped_approach(
+    tmp_path,
+):
+    """D-283: a stop sets the approach ``abandoned``, but it has ended, so the move's ``notes_due`` names it (else the note is lost and the student is never replaced)."""
+    lab = moving(tmp_path, ended=False)
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-001", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    write_record(lab.notebook, lab.sub.find(Approach, "A-001")[0].model_copy(update={"status": "abandoned"}))  # fmt: skip
+    assert propose(lab)["ok"]
+    assert "answer the postdoc's proposal" in refused(lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE)  # fmt: skip
+    assert answer(lab)["ok"]
+    [move] = list_records(lab.notebook, Move)
+    assert move.notes_due == ["A-001"]
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["reason"].startswith("Write the handoff note for A-001")  # fmt: skip
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["ok"]
+
+
 def test_a_proposal_may_wait_with_a_report_for_the_professors_mark_and_is_accepted_once_the_approach_ended(tmp_path):  # fmt: skip
     lab = moving(tmp_path, ended=False)
     lab.write_report("RP-001", stage="screen")
