@@ -97,7 +97,9 @@ def test_the_reason_must_say_something_and_may_not_name_a_hidden_run(rv, void):
         ("x" * 1001, "reason"),
     ):
         got = void("RV-001", reason)
-        assert not got["ok"] and text in got["reason"], got
+        assert not got["ok"] and text in got.get("detail", got["reason"]), (
+            got
+        )  # pydantic's error quotes its input, so it is in ``detail`` (D-286)
     assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is None
     assert rv.events("review.voided") == [] and read_decisions(rv.sub.decisions.path)[-1].kind != "review_voided"  # nothing was written  # fmt: skip
 

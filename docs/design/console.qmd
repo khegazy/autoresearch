@@ -217,7 +217,12 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
   (`lab_manager.reload_config`) writes the lab's one `config_reload` decision, `by: stand_in`, holding
   the two commits and the key names that changed, never values (the notebook is readable by every
   agent). If the reload refuses, the files are put back by a second commit, so the repository is clean
-  again. A kill between the steps leaves either uncommitted files (the next start refuses, naming them:
+  again, and the page says only "not applied: the lab manager refused the new settings; its log has why" (the same for
+  a `lab.yaml` that cannot be parsed): the reload's refusal can hold the private repository's path and the names of
+  its uncommitted files, and a parse error quotes a line of the file, none of which the stand-in may see. The text is
+  logged. A value the stand-in typed that is out of range is refused earlier, by a sentence about that value, which stays
+  readable. The same holds for the buttons of the Agents page: both consoles show the `reason` of a refused command and
+  never its `detail` (`Control.command`). A kill between the steps leaves either uncommitted files (the next start refuses, naming them:
   `check_config_repos`) or the committed new settings (the next start reads them; no `config_reload`
   entry was written for that change). The form does not run under the lab's lock, because the reload
   takes it; its own lock allows one change at a time. The list of its keys is `console.TEST_KEYS`, which

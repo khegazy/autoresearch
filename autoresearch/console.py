@@ -193,6 +193,11 @@ HOST = re.compile(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?")
 # ``acceptance/rule.md``, is a file of the private repository, not a ``lab.yaml`` key.
 TEST_KEYS = ("acceptance.delta", "acceptance.alpha", "acceptance.seeds", "evaluation.overfit_gap", "ranking.keys")  # fmt: skip
 SETTING_KEYS = (*TEST_KEYS, "rule_text")
+# What the stand-in's settings form says of a refusal by the lab manager or a file it cannot parse: the text holds the private
+# repository's path, the names of its uncommitted files or a quoted line of ``lab.yaml``, none of which the stand-in may see (R-VIEW).
+SETTINGS_REFUSED = (
+    "not applied: the lab manager refused the new settings; its log has why"
+)
 
 
 class LabYamlRepresenter(RoundTripRepresenter):
@@ -2664,7 +2669,9 @@ class Console:
         Refused for a key outside :data:`SETTING_KEYS` and while any candidate has no verdict
         (Q-TEST-3 (a): a candidate must be judged under the rule it was nominated under). The
         reload refuses files that are not committed, so the commit comes first; if the reload
-        refuses, the files are put back by a second commit. A kill between the steps leaves the
+        refuses, the files are put back by a second commit, and the page says only :data:`SETTINGS_REFUSED` (the same for a
+        ``lab.yaml`` that cannot be parsed); the text of the refusal is logged. A value the stand-in typed that is out of
+        range is refused before anything is written, by a sentence about that value (:meth:`handle`). A kill between the steps leaves the
         next start with a repository that has uncommitted files (it refuses to start, naming them,
         ``check_config_repos``) or with the new settings committed (it starts with them). The
         decision log's ``config_reload`` entry is written by the reload (``by`` ``stand_in``), with
@@ -2694,8 +2701,11 @@ class Console:
         rt.Representer, rt.preserve_quotes, rt.width = LabYamlRepresenter, True, 4096
         try:
             raw = rt.load(file.read_text())
-        except ruamel.yaml.YAMLError as error:  # a key twice, which PyYAML takes and ruamel refuses: fix it by hand
-            raise Refused(409, f"lab.yaml cannot be changed here until it is fixed by hand: {error}") from None  # fmt: skip
+        except ruamel.yaml.YAMLError as error:  # a key twice, which PyYAML takes and ruamel refuses: the owner fixes it by hand; the error quotes a line of the file
+            logger.warning(
+                "settings of the stand-in: lab.yaml cannot be parsed: %s", error
+            )
+            raise Refused(409, SETTINGS_REFUSED) from None
         for key, text in changes.items():
             section, _, name = key.partition(".")
             if key == "rule_text":
@@ -2744,7 +2754,11 @@ class Console:
             notebook_commit(
                 self.private, paths, "test settings of stand_in not applied: restored"
             )
-            raise Refused(409, f"not applied: {answer['reason']}")
+            logger.warning(
+                "settings of the stand-in were not applied: %s",
+                answer.get("detail", answer["reason"]),
+            )  # the reason of a ``ValueError`` is its text; any other error keeps its text in ``detail`` (``Control.command``)
+            raise Refused(409, SETTINGS_REFUSED)
         return f"set {', '.join(k for k in changes if k not in ('ranking.keys', 'rule_text'))}" + (" and the hidden settings" if {"ranking.keys", "rule_text"} & set(changes) else "")  # fmt: skip
 
 

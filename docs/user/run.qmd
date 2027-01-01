@@ -246,6 +246,10 @@ a time; pausing or resuming the whole lab at once is done with the commands belo
    ```bash
    uv run autoresearch void-review ~/projects/autoresearch/private/<lab> RV-0003 --reason "<what the lab got wrong>"
    ```
+5. Read a failure. Most refusals are one plain sentence. If a command fails for another reason (a file that cannot be
+   read, a container that did not start), the answer says "the command failed" and names the error type, and the next
+   line gives the full text, which is also in the lab manager's log. The console shows only the first line, because
+   the professor may be a stand-in agent.
 :::
 
 ### 8. Stop the lab {#stop}

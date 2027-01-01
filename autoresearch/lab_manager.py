@@ -1197,7 +1197,7 @@ async def serve(
         rehearsal = (
             lab.lab_manager.agent_command is not None
         )  # the owner is told in the one event of every start
-        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} agent{'s' * (len(problems) != 1)} could not be resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else "") + (": " + ", ".join(sorted(problems)) if problems else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} agent{'s' * (len(problems) != 1)} could not be resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else "") + ((("; not resumed: " if rehearsal else ": ") + ", ".join(sorted(problems))) if problems else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.
@@ -1399,7 +1399,7 @@ CONTROL_WAIT_S = 300.0  # longer than a start of serve up to its control socket 
 
 
 def send_command(private: Path, command: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Send one command to the running lab manager's ``control.sock`` and return its ``{"ok", "reason"}`` answer.
+    """Send one command to the running lab manager's ``control.sock`` and return its ``{"ok", "reason"}`` answer (with ``"detail"`` for an error that is not a sentence, :meth:`~autoresearch.control.Control.command`).
 
     The socket is found from the lock record (``state/serve.lock``), which names the sockets
     folder. ``serve`` opens it at step 10 of its start, after its servers, so a command sent just after ``start``
@@ -1929,6 +1929,10 @@ def main(argv: list[str] | None = None) -> None:
         except (LockHeld, httpx.HTTPError) as error:
             sys.exit(f"autoresearch {args.command}: {error}")
         print(answer["reason"])
+        if (
+            "detail" in answer
+        ):  # the error's full text: the owner reads it here, the console never shows it (``Control.command``)
+            print(answer["detail"])
         if (
             args.command == "boundary-test"
             and answer["ok"]
