@@ -15,6 +15,7 @@ from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
     Approach,
     Digest,
+    Handoff,
     Move,
     Problem,
     append_decision,
@@ -24,7 +25,16 @@ from autoresearch.records import (
 from autoresearch.submission import SubmitTrial
 
 from helpers import SUBMISSION_LAB, end_job, finish_problem
-from test_flow_tools import APPROACH, BLOCKED, NOTE, PEER, POSTDOC, lab_with, refused
+from test_flow_tools import (
+    APPROACH,
+    BLOCKED,
+    NOTE,
+    PEER,
+    POSTDOC,
+    candidate,
+    lab_with,
+    refused,
+)
 from test_lab_view import news
 
 STUDENT = "student1-g1"
@@ -392,6 +402,26 @@ def test_a_move_accepted_after_a_stop_still_owes_the_note_of_the_stopped_approac
     [move] = list_records(lab.notebook, Move)
     assert move.notes_due == ["A-001"]
     assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["reason"].startswith("Write the handoff note for A-001")  # fmt: skip
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["ok"]
+
+
+def test_a_moved_student_rests_while_a_candidate_is_under_evaluation_and_writes_the_note_after_the_release(tmp_path):  # fmt: skip
+    """D-283: the gate and ``write_handoff`` share one rule. Without a candidate under evaluation the owed note blocks (the test above, and the stop gate test of the move that keeps its session)."""
+    lab = moving(tmp_path)
+    cid = candidate(lab)
+    assert propose(lab)["ok"] and answer(lab)["ok"]
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "allow"  # it rests: the verdict wakes it  # fmt: skip
+    reason = refused(
+        lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert cid in reason and "wakes you when the verdict is released" in reason
+    assert not list_records(lab.notebook, Handoff)
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=cid, value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
+    gate = lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]
+    assert (
+        gate["decision"] == "block"
+        and "Write the handoff note for A-001 (P-001" in gate["reason"]
+    )
     assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["ok"]
 
 

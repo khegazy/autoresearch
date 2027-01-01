@@ -13,6 +13,7 @@ import re
 import pytest
 from autoresearch import console, rread
 from autoresearch.console import chart_svg, moments, summarize
+from autoresearch.flow_tools import FILL_NOTES
 from autoresearch.lab_view import ADDRESSED, LabView
 from autoresearch.pings import emit
 from autoresearch.records import (
@@ -36,7 +37,7 @@ from helpers import (
     plant_lab,
     serve_threads,
 )
-from test_console import EVIL, Rig
+from test_console import EVIL, Rig, question
 
 LINK = re.compile(r'href="(/(?:students|experiments|trials|meetings)/[A-Za-z0-9-]+)"')
 HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}")
@@ -117,8 +118,8 @@ def test_every_page_and_every_linked_page_renders_with_no_script_and_no_style_at
         who == "professor"
     ) and 'name="idea"' in dashboard
     assert (
-        "Needs you</a>: 0 approvals, 1 questions, 0 alerts, 0 reports" in dashboard
-    )  # Q-0001 is answered, not closed
+        "Needs you</a>: 0 approvals, 0 questions, 0 alerts, 0 reports" in dashboard
+    )  # Q-0001 is answered: it leaves "Needs you"
     assert ("held by" in dashboard) == (
         who == "professor"
     ) and "B-000003" in dashboard  # the queue: z1 is running
@@ -131,7 +132,7 @@ def test_the_needs_page_moved_and_the_old_pages_still_answer(tmp_path, monkeypat
     needs = rig.get("/needs").text
     assert (
         "<h1>Needs you</h1>" in needs
-        and "Q-0001" in needs
+        and "Q-0001" not in needs  # answered, so no longer waiting
         and 'action="/raise"' in needs
     )
     for page in ("/agents", "/leaderboard", "/digest", "/message"):
@@ -167,6 +168,37 @@ def test_hidden_runs_with_approach_ids_change_no_byte_of_any_page(
             and str(number) not in seen
         )
     assert "0.12345" not in seen
+
+
+@pytest.mark.parametrize("who", ["stand_in", "professor"])
+def test_an_agent_text_that_names_hidden_runs_in_placeholders_is_shown_as_typed_and_changes_no_byte_when_they_exist(
+    tmp_path, monkeypatch, who
+):
+    """``Console.by`` fills every agent text (D: R-VIEW): a placeholder of a hidden run, or of a candidate nobody knows, stays as typed, with no note, whether or not the run exists."""
+    rig = rig_for(tmp_path, monkeypatch, who)
+    typed = (
+        "{{H-000001:rel_l2}} {{H-000003:full}} {{L-000001:rel_l2}} {{C-P-001-05:full}}"
+    )
+    question(rig.lab, f"see {typed}")
+    threads = {**THREADS, 101: {**THREADS[101], "messages": [*THREADS[101]["messages"], {"id": 9, "from_agent": "api-student1-g1", "text": f"msg {typed}", "created_at": "2026-12-14T10:06:00Z"}]}}  # fmt: skip
+    serve_threads(rig.lab, threads)
+    rig.control.sessions.api = (
+        rig.lab.thread_client
+    )  # a thread message is shown under "Messages" of /meetings/R-0001
+    approach, body = find_record(rig.lab.notebook, Approach, "A-001")
+    write_record(
+        rig.lab.notebook, approach.model_copy(update={"claim": f"note {typed}"}), body
+    )
+    before = crawl(rig)
+    for page in ("/meetings/R-0001", "/experiments/A-001"):  # as typed, with no note
+        assert "{{C-P-001-05:full}}" in before[page], page
+        assert not any(note in before[page] for note in FILL_NOTES), page
+    assert "{{C-P-001-05:full}}" in before["/needs"] and ("{{H-000001:rel_l2}}" in before["/needs"]) == (who == "professor")  # fmt: skip  # the stand-in's page masks a hidden id (R-VIEW)
+    plant_hidden(rig.lab)
+    after = crawl(rig)
+    for path in before:
+        assert after[path] == before[path], path
+    assert "verdict not released" not in after["/needs"] and "not judged" not in after["/needs"]  # fmt: skip
 
 
 def test_hidden_runs_at_a_real_reserved_size_change_only_the_pool_figure_of_the_standins_pages(
@@ -647,6 +679,37 @@ def test_the_direction_form_is_the_owners_and_the_idea_form_is_both(
     )
     assert owner.act("/idea", idea="", belongs_to="P-001").status_code == 400
     assert written(IdeaNote) == [("stand_in", "try Fourier features", [], "P-001")] and "try Fourier features" in owner.get("/").text  # fmt: skip
+
+
+def test_a_phase_two_problem_explains_its_opening_runs_until_it_is_ready_and_no_page_says_more(
+    tmp_path, monkeypatch
+):
+    """Only the noise runs are named: the line appears in phase 2 while the problem is not in ``sub.ready`` and is gone after."""
+    lab = plant_lab(
+        tmp_path / "lab", lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}}
+    )
+    line = (
+        f"The lab first trains the baseline {lab.sub.lab.evaluation.noise_seeds} times"
+    )
+    consoles = [
+        rig_for(tmp_path, monkeypatch, who, lab=lab)
+        for who in ("professor", "stand_in")
+    ]
+    for rig in consoles:
+        assert rig.get("/").text.count(line) == 2  # P-001 and P-002
+    lab.sub.ready.add("P-001")
+    for rig in consoles:
+        assert rig.get("/").text.count(line) == 1
+    lab.sub.ready.add("P-002")
+    for rig in consoles:
+        assert line not in rig.get("/").text
+        assert not any("planted" in text.lower() for text in crawl(rig).values())
+
+
+def test_a_phase_one_problem_has_no_opening_runs_line(tmp_path, monkeypatch):
+    assert (
+        "first trains the baseline" not in rig_for(tmp_path, monkeypatch).get("/").text
+    )
 
 
 def test_the_priority_forms_order_the_open_ideas_for_both_consoles_and_tell_the_postdoc(

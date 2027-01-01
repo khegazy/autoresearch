@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ import pytest
 import yaml
 from autoresearch import console
 from autoresearch.console import (
+    SESSION_S,
     Console,
     console_key,
     draw_standin_password,
@@ -39,7 +41,12 @@ from autoresearch.lab_manager import main, process_start
 from autoresearch.records import (
     Alert,
     Approach,
+    Audit,
     Candidate,
+    Digest,
+    Direction,
+    Finding,
+    IdeaNote,
     Question,
     Report,
     Subject,
@@ -49,7 +56,7 @@ from autoresearch.records import (
     record_sha256,
     write_record,
 )
-from autoresearch.sessions import CHECKER_ROLES
+from autoresearch.sessions import CHECKER_ROLES, ResumeRecordError
 from autoresearch.show import CONSOLE_CSP
 from autoresearch.trial import write_durable
 
@@ -300,6 +307,50 @@ def test_the_login_form_needs_its_own_csrf_token_and_a_password_file(tmp_path):
     assert rig.login().status_code == 503
 
 
+def test_the_login_page_names_the_session_limit_and_a_lost_form_is_shown_not_sent(rig):
+    """D-284: a GET without a session is redirected, and so is a logout; any other POST is answered 401 with the escaped text, and nothing is written."""
+    fresh = Rig(rig.lab.private.parent / "fresh", lab=rig.lab)
+    assert f"A login lasts {SESSION_S // 3600} hours" in fresh.get("/login").text
+    assert fresh.login().status_code == 303
+    token, text = fresh.csrf(), "hello <b>bold</b> H-000001"
+    fresh.now += SESSION_S + 1
+    posts, decisions = list(rig.lab.posts), read_decisions(rig.lab.decisions.path)
+    got = fresh.post("/message", {"csrf": token, "text": text, "csrf2": "x"})
+    assert got.status_code == 401 and "was NOT sent" in got.text
+    assert "hello &lt;b&gt;bold&lt;/b&gt;" in got.text and "<b>bold</b>" not in got.text
+    assert f"A login lasts {SESSION_S // 3600} hours" in got.text and 'action="/login"' in got.text  # fmt: skip
+    assert rig.lab.posts == posts and read_decisions(rig.lab.decisions.path) == decisions and rig.control.commands == []  # fmt: skip
+    for path in ("/", "/needs", "/agents"):
+        assert fresh.get(path).status_code == 303 and fresh.get(path).headers["location"] == "/login"  # fmt: skip
+    assert (
+        fresh.post("/logout", {"csrf": token}).status_code == 303
+    )  # a logout has nothing to lose
+    assert (
+        "<pre>" not in fresh.post("/message", {"text": ""}).text
+    )  # an empty box is not shown
+    fresh.client.cookies.clear()
+    assert (
+        "H-000001" in fresh.post("/message", {"text": text}).text
+    )  # the owner's console does not mask ids
+
+
+def test_a_lost_form_on_the_standins_console_masks_hidden_run_ids(tmp_path):
+    """The lost form's text goes through ``Console.t`` as on every page: a hidden run id is masked for the stand-in."""
+    standin = Rig(tmp_path, "stand_in")
+    got = standin.post("/message", {"text": "see H-000001 and L-000002"})
+    assert got.status_code == 401 and "H-000001" not in got.text and "L-000002" not in got.text and "&lt;hidden&gt;" in got.text  # fmt: skip
+
+
+def test_a_cross_origin_post_without_a_session_is_refused_before_any_text_is_echoed(
+    tmp_path,
+):
+    rig = Rig(tmp_path)
+    got = rig.post(
+        "/message", {"text": "echo me"}, headers={"origin": "http://evil.example"}
+    )
+    assert got.status_code == 403 and "echo me" not in got.text
+
+
 # ------------------------------------------------------------------------ the session
 
 
@@ -481,6 +532,81 @@ def test_the_needs_page_fills_a_reports_placeholders_and_says_what_phase_1_does_
     assert "Phase 1 runs no code review, skeptic audit" in page
 
 
+def test_a_reports_heading_names_the_outcome_of_its_audits_and_the_labs_counts(rig):
+    reported(rig.lab)
+    heading = lambda: re.search(r"<h3>RP-001 .*?</h3>", rig.get("/needs").text)[0]  # noqa: E731
+    assert "audit: none yet" in heading()
+    cells = [
+        {"cell": f"c{i}", "reported": "1", "recomputed": "2", "match": False}
+        for i in (1, 2)
+    ]
+    unequal = {"result": ["T-000002"], "compared_with": ["T-000001"], "equal": False}
+    for number, verdict in ((1, "concerns"), (2, "pass")):
+        write_record(rig.lab.notebook, Audit(id=f"AU-00{number}", originator="skeptic-RP-001", created_at=NOW, rederived=cells if number == 1 else [], compute_compared=[unequal] if number == 1 else [], method_vs_code="m", config_check="c", verdict=verdict, target="RP-001", skeptic="skeptic-RP-001"), "body")  # fmt: skip
+    page = heading()
+    assert 'audit: <strong class="err">concerns</strong> (cells not matching: 2, comparisons with unequal compute: 1), <strong class="ok">pass</strong> (cells not matching: 0, comparisons with unequal compute: 0)' in page  # fmt: skip
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_agent_texts_show_the_values_of_their_placeholders_and_an_unreleased_candidate_stays_as_typed_with_its_note(
+    tmp_path, who
+):
+    """Approval notes, questions and digest commentary are filled as reports are (``Console.by``, D-082); R-VIEW holds on both consoles."""
+    rig = Rig(tmp_path, who)
+    assert rig.login().status_code == 303
+    trial = one_trial(rig.lab)
+    candidate(rig.lab, 1, "accepted")
+    candidate(rig.lab, 2)
+    text = f"rel {{{{{trial}:rel_l2}}}}, released {{{{C-P-001-01:full}}}}, waiting {{{{C-P-001-02:full}}}}"  # fmt: skip
+    hidden = f"{text}, hidden {{{{H-000001:rel_l2}}}}"  # a request that names a hidden run is not shown to the stand-in at all, so only the question and the commentary carry it
+    approval(rig.lab, text)
+    question(rig.lab, hidden)
+    digest = Digest(id="D-2026-12-14", originator="lab_manager", created_at=NOW, period={"start": NOW, "end": NOW}, facts={})  # fmt: skip
+    write_record(rig.lab.notebook, digest, "Digest body line.\n")
+    (rig.lab.notebook / "digests" / "D-2026-12-14.commentary.md").write_text(hidden)
+    filled = "rel 0.25 (evaluator v1), released 0.1, waiting {{C-P-001-02:full}} (verdict not released yet)"
+    needs, digests = rig.get("/needs").text, rig.get("/digest").text
+    assert (
+        needs.count(filled) == 2 and digests.count(filled) == 1
+    )  # the approval and the question; the commentary
+    shown = needs + digests
+    if who == "professor":
+        assert (
+            shown.count("{{H-000001:rel_l2}}") == 2
+        )  # a hidden run's placeholder stays as typed, with no note
+    else:
+        assert "H-000001" not in shown
+    assert (
+        "{{" + trial not in shown and "yet) (verdict" not in shown
+    )  # filled once, so the note is not repeated
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_thread_messages_approach_notes_ideas_and_finding_responses_show_the_values_of_their_placeholders(
+    tmp_path, who
+):
+    """The texts (a direction's title included) of ``/meetings``, ``/experiments``, the dashboard, ``/plan`` and ``/findings`` that are not under ``Console.by`` are filled too."""
+    rig = Rig(tmp_path, who)
+    assert rig.login().status_code == 303
+    lab, trial = rig.lab, one_trial(rig.lab)
+    text = f"rel {{{{{trial}:rel_l2}}}}"
+    question(lab)
+    serve_question_thread(
+        rig, text, 12345, None
+    )  # messages of the question's thread, two of them not text (the server's JSON is not trusted)
+    approach, body = find_record(lab.notebook, Approach, "A-001")
+    write_record(lab.notebook, approach.model_copy(update={"claim": text}), body)
+    write_record(lab.notebook, Direction(id="DIR-01", originator="postdoc", created_at=NOW, title=text, goal="a goal"), "")  # fmt: skip
+    write_record(lab.notebook, IdeaNote(id="N-0009", originator="student1-g1", created_at=NOW, idea=text, belongs_to="P-001"), "")  # fmt: skip
+    write_record(lab.notebook, Finding(id="F-0009", originator="student1-g1", created_at=NOW, problems=["P-001"], claim="plain claim", category="other", evidence_trial_ids=[trial], responses={"student2-g1": {"response": "use", "reason": text, "at": NOW}}), "")  # fmt: skip
+    for page in ("/meetings/Q-0001", "/experiments/A-001", "/", "/findings", "/plan"):
+        got = rig.get(page).text
+        assert "rel 0.25 (evaluator v1)" in got and "{{" + trial not in got, page
+    assert ">12345<" in rig.get("/meetings/Q-0001").text.replace("<pre>", ">").replace(
+        "</pre>", "<"
+    )  # a number is shown, not a crash
+
+
 def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):
     reported(rig.lab)
     sha = re.search(r"record hash <code>([0-9a-f]{64})", rig.get("/needs").text).group(
@@ -502,8 +628,16 @@ def question(lab, text="Which direction?"):
     return lab.call(POSTDOC, "ask_professor", text=text)["question"]
 
 
+def serve_question_thread(rig, *follow_ups):
+    """Serve thread 101 (the first question's) as the_lab.api would: the question, then each of ``follow_ups`` from the postdoc, with ids 2, 3, ..."""
+    messages = [{"id": i, "from_agent": "api-postdoc", "text": text, "created_at": f"t{i}"} for i, text in enumerate(["Which direction?", *follow_ups], 1)]  # fmt: skip
+    serve_threads(rig.lab, {101: {"title": "question", "members": ["api-postdoc"], "messages": messages}})  # fmt: skip
+    rig.control.sessions.api = rig.lab.thread_client
+
+
 def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_it(rig):
     q = question(rig.lab)
+    serve_question_thread(rig)
     assert q in rig.get("/needs").text
     assert rig.act("/answer", question=q, text="").status_code == 400
     assert (
@@ -527,12 +661,12 @@ def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_i
 def test_a_follow_up_shows_under_its_question_and_the_question_waits_again(rig):
     """The live run of 25 Dec 2026: the stand-in's page showed only the first text of Q-0032, not the postdoc's follow-up."""
     q = question(rig.lab)
+    serve_question_thread(rig)
     assert (
         rig.act("/answer", question=q, text="Take the second one.").status_code == 200
     )
     assert find_record(rig.lab.notebook, Question, q)[0].status == "answered"
-    page = rig.get("/needs").text
-    assert q in page and "Follow-up of" not in page
+    assert q not in rig.get("/needs").text  # an answered question leaves "Needs you"
     rig.lab.call(
         POSTDOC, "ask_professor", text="But the second one failed.", question=q
     )
@@ -564,6 +698,148 @@ def test_a_follow_up_shows_under_its_question_and_the_question_waits_again(rig):
     rig.control.sessions.api = rig.lab.thread_client
     page = rig.get("/needs").text
     assert page.count("Follow-up of") == 2 and page.index("An older follow-up.") < page.index("The newest follow-up.")  # fmt: skip
+
+
+def test_an_answer_never_hides_a_follow_up_the_page_did_not_show(rig):
+    """The professor's answer is recorded either way; the question leaves "Needs you" only if no follow-up is newer than the one his page showed."""
+    q = question(rig.lab)
+    serve_question_thread(rig)
+    assert (
+        re.search(r'name="seen" value="([^"]*)"', rig.get("/needs").text)[1] == "0"
+    )  # the page showed no follow-up
+    serve_question_thread(
+        rig, "Hold on, new data."
+    )  # the postdoc follows up before the form is sent
+    for fields in ({"seen": "0"}, {"seen": "x"}, {}):
+        response = rig.act("/answer", question=q, text="Second.", **fields)
+        assert response.status_code == 200 and "a follow-up came after your page was drawn, so it stays on Needs you" in response.text  # fmt: skip
+        assert find_record(rig.lab.notebook, Question, q)[0].status == "open" and q in rig.get("/needs").text  # fmt: skip
+    assert (
+        rig.lab.posts[-1][2]["text"] == "[professor] Second."
+    )  # the answer is never lost
+    page = rig.get("/needs").text
+    assert "Hold on, new data." in page and 'name="seen" value="2"' in page
+    assert rig.act("/answer", question=q, text="Third.", seen="2").status_code == 200
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "answered" and q not in rig.get("/needs").text  # fmt: skip  # he has now seen it
+
+
+class ThreadApi:
+    """The rig's the_lab.api, except that the first read of a thread (the answer's own) does ``get`` (every read with ``always``); otherwise the page reads the real thread."""
+
+    def __init__(self, real, get, always=False):
+        self.real, self.first, self.always = real, get, always
+
+    def post(self, *args, **kwargs):
+        return self.real.post(*args, **kwargs)
+
+    def get(self, *args, **kwargs):
+        first, self.first = self.first, None if not self.always else self.first
+        return first(*args, **kwargs) if first else self.real.get(*args, **kwargs)
+
+
+def reply(status, **body):
+    return lambda *a, **k: httpx.Response(status, request=httpx.Request("GET", "http://lab"), **({"json": body} if body or status == 200 else {}))  # fmt: skip
+
+
+def broken(error):
+    def get(*a, **k):
+        raise error
+
+    return get
+
+
+@pytest.mark.parametrize(
+    "get",
+    [
+        reply(500),
+        broken(OSError("reset")),
+        broken(httpx.ConnectError("down")),
+        reply(200, messages=None),
+        reply(200, messages="abc"),
+        reply(200, messages={"id": 9}),
+        reply(200, messages=[1]),
+        lambda *a, **k: httpx.Response(
+            200, json=[], request=httpx.Request("GET", "http://lab")
+        ),
+    ],
+    ids=[
+        "http500",
+        "oserror",
+        "connect_error",
+        "messages_null",
+        "messages_string",
+        "messages_dict",
+        "messages_list_of_numbers",
+        "not_an_object",
+    ],
+)
+def test_an_answer_whose_thread_cannot_be_read_is_sent_keeps_the_question_open_and_says_so(
+    rig, get, caplog
+):
+    q = question(rig.lab)
+    serve_question_thread(rig)
+    csrf = rig.csrf()  # reads the page, so the broken read comes after it
+    rig.control.sessions.api = ThreadApi(rig.lab.thread_client, get)
+    before = len(rig.lab.posts)
+    with caplog.at_level(logging.WARNING, logger="autoresearch.console"):
+        response = rig.post(
+            "/answer", {"csrf": csrf, "question": q, "text": "Yes.", "seen": "0"}
+        )
+    warned = [r.getMessage() for r in caplog.records if "could not be read after the answer" in r.getMessage()]  # fmt: skip
+    assert len(warned) == 1 and q in warned[0]  # logged once
+    assert (
+        response.status_code == 200
+    )  # as on the normal path: never an error page after the post
+    assert "the thread could not be read, so it stays on Needs you; your answer was sent" in response.text and "a follow-up came" not in response.text  # fmt: skip
+    assert (
+        len(rig.lab.posts) == before + 1
+        and rig.lab.posts[-1][2]["text"] == "[professor] Yes."
+    )  # posted once
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "open"
+
+
+def test_an_answer_cannot_tell_the_follow_ups_when_the_askers_record_cannot_be_read(
+    rig,
+):
+    """The page showed follow-up 2; follow-up 3 came; the postdoc's resume record cannot be read at the answer: the answer is sent and the question stays open."""
+    q = question(rig.lab)
+    serve_question_thread(rig, "two")
+    csrf = rig.csrf()
+    assert 'name="seen" value="2"' in rig.get("/needs").text
+    serve_question_thread(rig, "two", "three")
+
+    def unreadable(agent):
+        raise ResumeRecordError(f"{agent} has no readable record")
+
+    rig.control.sessions.read_record = unreadable
+    response = rig.post("/answer", {"csrf": csrf, "question": q, "text": "Yes.", "seen": "2"})  # fmt: skip
+    assert response.status_code == 200 and "the thread could not be read, so it stays on Needs you" in response.text  # fmt: skip
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "open" and rig.lab.posts[-1][2]["text"] == "[professor] Yes."  # fmt: skip
+    page = rig.get("/needs").text  # the page, too, says so, and its form has seen=0
+    assert f"follow-ups of {q} could not be read" in page and 'name="seen" value="0"' in page and "three" not in page  # fmt: skip
+
+
+@pytest.mark.parametrize("get", [reply(200, messages=None), lambda *a, **k: httpx.Response(200, json=[], request=httpx.Request("GET", "http://lab"))], ids=["messages_null", "not_an_object"])  # fmt: skip
+def test_a_thread_reply_of_the_wrong_shape_gives_the_pages_a_note_and_no_error(
+    rig, get
+):
+    q = question(rig.lab)
+    serve_question_thread(rig, "two")
+    rig.control.sessions.api = ThreadApi(rig.lab.thread_client, get, always=True)
+    for page in ("/needs", f"/meetings/{q}"):
+        got = rig.get(page)
+        assert got.status_code == 200 and "Thread 101 could not be read from the lab server" in got.text, page  # fmt: skip
+
+
+def test_a_forged_seen_of_thousands_of_digits_counts_as_none_seen_and_the_answer_goes_through(
+    rig,
+):
+    q = question(rig.lab)
+    serve_question_thread(rig, "Hold on.")
+    before = len(rig.lab.posts)
+    response = rig.act("/answer", question=q, text="Yes.", seen="9" * 5000)
+    assert response.status_code == 200 and "a follow-up came after" in response.text
+    assert len(rig.lab.posts) == before + 1 and find_record(rig.lab.notebook, Question, q)[0].status == "open"  # fmt: skip
 
 
 def test_a_message_to_the_postdoc_opens_the_thread_once_and_keeps_its_id(rig):
@@ -662,6 +938,27 @@ def test_the_agents_page_says_why_a_student_was_replaced_and_by_whom(rig):
         assert "replaced by student1-g2: its approach ended and it wrote its handoff note" in rig.get(path).text, path  # fmt: skip
 
 
+def test_an_unreadable_successor_record_is_not_reported_as_not_yet_made(rig):
+    """D-281, F: ``Sessions.create`` writes ``resume.json`` last, so a folder without it is being made; a file that is not in the valid records cannot be read."""
+    records, _ = rig.control.sessions.load()
+    records["student1-g4"] = SimpleNamespace(
+        state="replaced", stop_reason="approach_ended"
+    )
+    folder = rig.control.state / "agents" / "student1-g5"
+    folder.mkdir(parents=True)
+    agents = lambda: re.search(r"<td>student1-g4</td><td>\w+</td><td>(.*?)</td>", rig.get("/agents").text)[1]  # noqa: E731  # fmt: skip
+    made, unreadable = "replaced by student1-g5 (not yet made):", "replaced by student1-g5 (its session record cannot be read; it will not be started):"  # fmt: skip
+    assert agents().startswith(made)
+    (folder / "resume.json").write_text("{not json")
+    assert agents().startswith(unreadable)
+    for path in ("/", "/students/student1-g4"):
+        assert unreadable in rig.get(path).text, path
+    records["student1-g5"] = SimpleNamespace(
+        state="running", stop_reason=None
+    )  # once it is valid, nothing is said
+    assert agents().startswith("replaced by student1-g5:")
+
+
 def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):
     log = rig.lab.private / "state" / "proxy" / "requests.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -747,7 +1044,6 @@ def test_the_agents_page_reads_no_agent_file_and_says_when_the_lab_last_read_the
 
 def test_the_digest_page_marks_read_and_disowns_items(rig):
     assert "No digest" in rig.get("/digest").text
-    from autoresearch.records import Digest
 
     digest = Digest(id="D-2026-12-14", originator="lab_manager", created_at=NOW, period={"start": NOW, "end": NOW}, facts={})  # fmt: skip
     write_record(rig.lab.notebook, digest, "Digest body line.\n")
@@ -1338,6 +1634,20 @@ def test_attach_postdoc_runs_tmux_attach_on_the_labs_socket(tmp_path, fake_tmux)
     (private / "state" / "serve.lock").unlink()
     with pytest.raises(SystemExit, match="no lab of this host"):
         main(["attach", str(private), "postdoc"])
+
+
+def test_every_attach_command_quoted_in_the_user_docs_names_an_agent_the_command_accepts(
+    tmp_path,
+):
+    """Run the real check (``choices`` of ``lab_manager.main``) on each quoted command; exit code 2 is argparse's usage error."""
+    quoted = [m for doc in sorted((Path(__file__).parent.parent / "docs" / "user").glob("*")) for m in re.findall(r"autoresearch attach +(\S*/\S*) +([\w-]+)", doc.read_text())]  # fmt: skip
+    assert quoted
+    for _, agent in quoted:
+        with pytest.raises(
+            SystemExit
+        ) as done:  # no lab runs here, so the command ends with "no lab of this host"
+            main(["attach", str(tmp_path / "lab"), agent])
+        assert done.value.code != 2, agent
 
 
 # -------------------------------------------------------------------------- the sockets

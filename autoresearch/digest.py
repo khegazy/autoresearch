@@ -41,6 +41,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from autoresearch.durable import read_jsonl
+from autoresearch.flow_tools import audit_counts
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import run_locked
 from autoresearch.pings import WAIT_RULES, Event, emit, event_class
@@ -319,7 +320,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
         # the catches (D-222), by id: a review's findings and an audit's cells are counted, their text is never read; a failed config check gives its codes, not its keys or details
         facts["checks"] = {
             "reviews": {r.id: {"verdict": r.verdict, "findings": len(r.findings)} for r in records if isinstance(r, Review) and in_period(r.created_at) and r.verdict != "pass" and r.voided is None},
-            "audits": {r.id: {"target": r.target, "verdict": r.verdict, "cells_not_matching": sum(not c.match for c in r.rederived), "comparisons_unequal": sum(not c.equal for c in r.compute_compared)} for r in records if isinstance(r, Audit) and in_period(r.created_at) and r.verdict != "pass"},
+            "audits": {r.id: {"target": r.target, "verdict": r.verdict, **audit_counts(r)} for r in records if isinstance(r, Audit) and in_period(r.created_at) and r.verdict != "pass"},
             "reports": {r.id: sorted({f.check for f in r.check_findings}) for r in records if isinstance(r, Report) and in_period(r.created_at) and r.checks == "failed"},
             "citations_flagged": dict(sorted(Counter(who if isinstance(who := e.data.get("agent") or "unknown", str) else who[0] for e in events if e.event == "citation.flagged" and in_period(e.at)).items())),  # by author: ``data.agent`` lists the author first, then the postdoc
         }  # fmt: skip
@@ -445,7 +446,7 @@ def _text(digest: Digest) -> str:
         lines += ["", f"## Refinement memo {digest.memo}", "",
                   f"- Node-hours spent by each refinement: {', '.join(f'{a} {n}' for a, n in f['memo']['refinements_spent'].items()) or 'none'}.",
                   f"- Direction changes waiting for approval: {', '.join(f'{i} ({ar})' for i, ar in f['memo']['waiting_approvals'].items()) or 'none'}."]  # fmt: skip
-    lines += ["", "## Refusals and security events (counts only)", ""]
+    lines += ["", "## Refusals and security events (counts only)", "", f"Each count is a lab tool call that the lab refused, under the rule named. `invalid` is a wrong call, or one made too early or too late (the agent was told why), and every such call counts. {' and '.join(f'`{r}`' for r in WAIT_RULES)} count at most once an hour for each agent, because an agent that waits keeps asking.", ""]  # fmt: skip
     for title, counts in (
         ("Refusals", f["refusals"]),
         ("Security events", f["security_events"]),

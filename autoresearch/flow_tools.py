@@ -168,6 +168,12 @@ NAME = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z](?:[A-Za-z_]*[A-Za-z])?[0-9]*[A-Za-z_]*(?![A-Za-z0-9_])"
 )
 PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
+# The two notes :meth:`FlowTools.fill` writes after a candidate placeholder without a released score (under evaluation, not judged), and the pattern that
+# reads a placeholder with such a note back, so that a text already filled (an agent quotes one) is filled again to the current state, not twice.
+FILL_NOTES = ("verdict not released yet", "not judged: no score")
+FILLED = re.compile(
+    PLACEHOLDER.pattern + rf"( \((?:{'|'.join(map(re.escape, FILL_NOTES))})\))?"
+)
 # A lab id (``T-000123``, ``C-P-001-01``, ``D-2026-12-14``): the only digits allowed outside a placeholder.
 LAB_ID = re.compile(
     rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
@@ -687,6 +693,11 @@ def audits_of(report: Report, audits: Iterable[Audit]) -> list[Audit]:
     return [a for a in audits if a.target == report.id or a.target in report.candidates]
 
 
+def audit_counts(audit: Audit) -> dict[str, int]:
+    """Return the lab's own counts from an audit's fields (the digest's and the console's one source): the re-derived cells that do not match and the comparisons whose compute was unequal."""
+    return {"cells_not_matching": sum(not c.match for c in audit.rederived), "comparisons_unequal": sum(not c.equal for c in audit.compute_compared)}  # fmt: skip
+
+
 def unaudited(
     notebook: Path,
     reports: Iterable[Report],
@@ -910,22 +921,31 @@ class FlowTools:
 
         ``{{T-...:m}}`` becomes the mean over cases of measure ``m`` of the trial's ``agent_view`` score with the
         evaluator version that scored it, ``{{C-...:full}}`` the released rounded score of the candidate. A
-        placeholder that names a hidden run, an unscored trial, an unreleased candidate or a measure nobody
-        scored stays as typed, and so does everything else.
+        placeholder that names a hidden run, an unscored trial or a measure nobody scored stays as typed, and so
+        does everything else; so does one of a candidate without a released score, followed by a note that says why
+        (:data:`FILL_NOTES`). The placeholder stays in the text, so a caller that looks for a left-over one (the
+        meeting request) still finds it. A candidate placeholder that already has one of the notes is filled again as
+        if it had none, so filling is idempotent and a note an agent quoted is rewritten to the candidate's state now.
         """
 
         def value(match: re.Match[str]) -> str:
-            what, metric = match.groups()
+            what, metric, note = match.groups()
             if not self.names(what, metric):
                 return match[0]
             if what.startswith("T-"):
                 mean, version = self.trials.working_mean([what], metric), self.trials.score(what)["evaluator_version"]  # fmt: skip
-                return f"{mean:.6g} (evaluator {version[:12]})"
+                return f"{mean:.6g} (evaluator {version[:12]}){note or ''}"
             problem = what[2:].rsplit("-", 1)[0]  # C-P-001-01 -> P-001
-            row = next((r for r in self.trials.ranked(problem) if r["candidate"] == what and r["full_rounded"] is not None), None)  # fmt: skip
-            return match[0] if row is None else f"{row['full_rounded']:g}"
+            row = next(
+                (r for r in self.trials.ranked(problem) if r["candidate"] == what), None
+            )
+            if row is None:
+                return match[0]
+            if row["full_rounded"] is not None:
+                return f"{row['full_rounded']:g}"
+            return f"{{{{{what}:{metric}}}}} ({FILL_NOTES[row['status'] != 'under_evaluation']})"  # the leaderboard shows every agent both, so the note tells no one more (R-VIEW)
 
-        return PLACEHOLDER.sub(value, text)
+        return FILLED.sub(value, text)
 
     def post_checkpoint(self, agent: Agent, a: PostCheckpoint) -> dict[str, Any]:
         """Write the student's summary of an approach: what it tried, its best trials, its dead ends, what it does next and why.
@@ -1796,7 +1816,8 @@ class FlowTools:
 
         The note is refused unless the approach is the caller's and has ended (:func:`~autoresearch.records.approach_ends`, the one rule, also the Stop
         gate's): a report of it was marked ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close``, or the professor stopped it
-        (``approach_stop``, or ``refinement_reversal``), which needs no report (D-283). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
+        (``approach_stop``, or ``refinement_reversal``), which needs no report (D-283). It is also refused, ended or not, while a candidate of the caller is under hidden
+        evaluation (:meth:`~autoresearch.lab_view.LabView.evaluating`): the lab wakes the student when the verdict is released. All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
         approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
@@ -1806,10 +1827,11 @@ class FlowTools:
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
         decisions = read_decisions(sub.decisions.path)
-        if approach.id not in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}:  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
-            evaluating = self.view.evaluating(approach=approach.id)
-            why = f"its candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so finish the approach first. " if evaluating else ""  # fmt: skip
-            raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor, or the professor stopped it")  # fmt: skip
+        ended = approach.id in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
+        evaluating = self.view.evaluating(student=agent.lab_id)  # the student's, not the approach's: the Stop gate lets an ended approach rest while a candidate of the student is judged (D-283)  # fmt: skip
+        if not ended or evaluating:
+            why = f"your candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so write it after the release. " if evaluating else ""  # fmt: skip
+            raise Refusal("invalid", f"{approach.id} {'has ended' if ended else 'has not ended'}: {why}{'' if ended else 'write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor, or the professor stopped it'}".rstrip())  # fmt: skip
         fields = {
             n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
         }
@@ -3167,8 +3189,12 @@ class FlowTools:
             )  # before the mark, so the hash of the mark is that of the record the professor sees
         append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip
         if a.accept:
-            failed = any(x.verdict == "fail" for x in audits_of(report, list_records(sub.notebook, Audit)))  # urgent for the professor (owner, Q-TRUST-1 (c); ``pings.route``)  # fmt: skip
-            emit(sub.events, "report.accepted_by_postdoc", report.id, f"{report.id} was accepted by the postdoc ({a.verdict})", data={"stage": report.stage, "problem": report.problem, **({"audit_failed": True} if failed else {})})  # fmt: skip
+            audits = audits_of(report, list_records(sub.notebook, Audit))
+            failed = any(
+                x.verdict == "fail" for x in audits
+            )  # urgent for the professor (owner, Q-TRUST-1 (c); ``pings.route``)
+            outcome = min((x.verdict for x in audits), key=AUDIT_RANK.get, default="none yet")  # the worst audit's verdict, as ``/needs`` shows it  # fmt: skip
+            emit(sub.events, "report.accepted_by_postdoc", report.id, f"{report.id} was accepted by the postdoc ({a.verdict}; audit {outcome})", data={"stage": report.stage, "problem": report.problem, **({"audit_failed": True} if failed else {})})  # fmt: skip
         emit(
             sub.events,
             "report.marked",

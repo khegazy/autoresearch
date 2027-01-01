@@ -1947,6 +1947,23 @@ def test_a_student_whose_ended_approachs_candidate_awaits_the_verdict_may_rest_f
     assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1] == {"decision": "block", "reason": "Write the handoff note for A-001: call write_handoff."}  # fmt: skip
 
 
+def test_a_handoff_of_an_ended_approach_waits_for_the_verdict_of_a_candidate_under_evaluation(
+    tmp_path,
+):
+    """D-283: the Stop gate lets the student rest; the note is refused with the same sentence as before the end, and accepted after the release."""
+    lab = lab_with(tmp_path)
+    ended(lab)  # a rejecting mark ends A-001
+    cid = candidate(lab)
+    reason = refused(
+        lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert cid in reason and "under hidden evaluation" in reason and "wakes you when the verdict is released" in reason and "has not ended" not in reason  # fmt: skip
+    assert not list_records(lab.notebook, Handoff)
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=cid, value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["ok"]
+    assert len(list_records(lab.notebook, Handoff)) == 1
+
+
 def test_a_lab_stopped_before_the_change_reads_the_stop_as_an_end(tmp_path):
     """Labs already run hold only the decision and an abandoned approach (no new field, no event): the handoff is accepted all the same."""
     lab = lab_with(tmp_path)

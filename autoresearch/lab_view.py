@@ -494,9 +494,11 @@ class LabView:
             return {"decision": "allow", "reason": ""}
         if sub.lab.lab.phase >= 2 and (asked := [f.id for f in list_records(sub.notebook, Finding) if f.originator == me and any(not q.answered for q in f.questions)]):  # spec Sec. 5.4, Stop rule: never while a question on its own key finding is unanswered (Plan L401)  # fmt: skip
             return self.gate(me, False, f"Answer the open question on your finding {', '.join(asked)}: call answer_finding_question (lab_state lists the question).")  # fmt: skip
-        if (
-            not sub.leaving(me) and (owed := sub.owed_notes(me))
-        ):  # a moved student writes the note for the problem it left before it rests (R5-30)
+        judged = self.evaluating(me)  # a candidate awaits the hidden evaluation: the student rests first, because the note must tell the verdict and ``verdict.released`` (addressed to the approach's student, on whatever problem it works now) wakes it (D-085, D-283)  # fmt: skip
+        # The two notes below are asked for only of a student that is not leaving and has no candidate under evaluation.
+        free = not sub.leaving(me) and not judged
+        # A moved student writes the note for the problem it left before it rests (R5-30).
+        if free and (owed := sub.owed_notes(me)):
             return self.gate(me, False, f"Write the handoff note for {', '.join(owed[0].notes_due)} ({', '.join(owed[0].left)}, the problem you moved away from): call write_handoff.")  # fmt: skip
         # An approach that ended on a problem the student left, or whose note it wrote after a move, is no reason to rest: it works on.
         left, noted = (
@@ -512,9 +514,8 @@ class LabView:
         # An own approach that has ended (a mark or the professor's stop, D-050, D-283) is followed by its handoff note before the student rests (spec: "the
         # student cannot go idle without it"). Once the note is written the student is leaving, ``left`` and ``noted`` are empty and it rests until replaced.
         # ``write_handoff`` is callable here: its only refusals are a move proposal waiting for the student's answer (its text says to answer it), an over-long
-        # note and a problem left by a move (excluded by ``left`` and ``noted``). A student whose candidate awaits the hidden evaluation rests first: the
-        # note must tell the verdict, and ``verdict.released`` wakes it (D-085).
-        if not sub.leaving(me) and not self.evaluating(me) and (owed := [(a.id, d) for a in list_records(sub.notebook, Approach) if a.student == me and a.problem not in left and a.id not in noted for x, d in ends if x == a.id]):  # fmt: skip
+        # note and a problem left by a move (excluded by ``left`` and ``noted``, and waiting for the verdict of a candidate under evaluation: ``write_handoff``).
+        if free and (owed := [(a.id, d) for a in list_records(sub.notebook, Approach) if a.student == me and a.problem not in left and a.id not in noted for x, d in ends if x == a.id]):  # fmt: skip
             stopped = (
                 "; no closing report is needed" if owed[0][1].kind != "mark" else ""
             )
@@ -528,7 +529,7 @@ class LabView:
             or any(getattr(current_mark(decisions, r.id), "value", None) in (None, "accepted_by_postdoc") for r in reports)  # a report is in: waiting for the postdoc's verdict or the professor's mark; a returned, sent back or approved-to-go-on one leaves the student its work
             or queue_held(sub.state_dir)
             or not self.working_on(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
-            or self.evaluating(me)  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
+            or judged  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
             or (self.checkers is not None and sub.lab.lab.phase >= 2 and self.checkers.awaited_by(me))  # a review or audit of its work is pending; ``review.submitted`` and ``audit.submitted`` wake it (spec Sec. 5.4, finding 10)
         )  # fmt: skip
         return self.gate(me, holds, STUDENT_BLOCK)

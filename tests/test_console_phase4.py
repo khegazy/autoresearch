@@ -75,6 +75,16 @@ def with_library(lab, tmp_path):
     lib.evidence_card(Who(), AddEvidenceCard(key=url, place="Sec. 2", claim=EVIL))
 
 
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_an_evidence_cards_place_is_filled(tmp_path, who):
+    lab = lab2(tmp_path)
+    with_library(lab, tmp_path)
+    url = next(iter(lab.sub.library.entries().entries))
+    lab.sub.library.evidence_card(Who(), AddEvidenceCard(key=url, place=f"see {{{{{scored(lab)}:rel_l2}}}}", claim="c"))  # fmt: skip
+    page = rig_of(tmp_path, who, lab).get("/library").text
+    assert "see 0.2 (evaluator" in page and "{{T-" not in page
+
+
 def plant(lab):
     """Records of every kind the new pages show: a direction, a memo, an idea note and card, a digest and two findings (one with a hidden id in its text)."""
     write_record(lab.notebook, Direction(id="DIR-01", originator="professor", created_at=NOW, title="the direction", goal="find a faster solver"), "")  # fmt: skip

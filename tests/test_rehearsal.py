@@ -53,6 +53,7 @@ from helpers import (
     make_agent,
     make_phase1,
     reap_orphan_zombies,
+    serve_threads,
     write_case_set,
     write_file,
 )
@@ -694,6 +695,9 @@ def standin_console(lab):
     )  # a Unix socket path is at most 107 bytes
     control, loop = ReloadingControl(lab), asyncio.new_event_loop()
     control.decisions = lab.decisions
+    control.sessions.api = getattr(
+        lab, "thread_client", control.sessions.api
+    )  # the threads a test serves (``serve_threads``)
     task = loop.create_task(
         serve_console(
             lab.flow, control, asyncio.Lock(), lab.private, sockets, standin=True
@@ -760,6 +764,8 @@ def test_the_standins_whole_scenario_runs_against_the_real_console_and_relay_ove
     question = lab.call(postdoc, "ask_professor", text="May the students go on?")[
         "question"
     ]
+    # The answer reads the question's thread to see that no follow-up is newer than the page showed (D-284); an unreadable thread would keep it open.
+    serve_threads(lab, {int(find_record(lab.notebook, Question, question)[0].thread_id): {"title": "question", "members": ["api-postdoc"], "messages": [{"id": 1, "from_agent": "api-postdoc", "text": "May the students go on?", "created_at": "t1"}]}})  # fmt: skip
     write_record(lab.notebook, Digest(id="D-2026-12-14", originator="lab_manager", created_at="2026-12-14T10:00:00Z", period={"start": "2026-12-14T10:00:00Z", "end": "2026-12-14T10:00:00Z"}, facts={}), "Digest body.\n")  # fmt: skip
     inbox.mkdir()
     for seq, (name, count) in enumerate(

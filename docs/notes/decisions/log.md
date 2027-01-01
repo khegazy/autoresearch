@@ -5816,3 +5816,108 @@ quiet moment instead.
   professor. A stopped approach still owes no summary.
 - **Reverse if:** the owner wants a stopped student to keep its session; the stop would then need its own way to record
   what the student learned.
+
+**D-284. Eight console and handoff items from the stand-ins' reports (lead, 1 Jan 2027; follows D-082, D-254, D-281, D-283).**
+- **Where they came from.** The stand-in professors of graduation runs 1 and 3 listed, in their experience reports, things
+  that slowed a professor's day. A planning agent read the code for each one first. Two reports were partly wrong and are
+  recorded as such below. Every choice here is the lead's and the owner may change it.
+- **Audit outcomes (item A).** The page "Needs you" already printed each audit's outcome, but after the report's text. The
+  heading of each report now gives the outcome of its audits (`pass`, `concerns` or `fail`) with the lab's own counts of
+  cells not matching and of comparisons with unequal compute, or "none yet", and the ping for a report the postdoc
+  accepted names the worst outcome. The counts have one source, `flow_tools.audit_counts`, which the digest reads too.
+  The grade "blocking or minor" that a stand-in asked for does not exist in an audit record; adding one would change
+  the skeptic's tool and role, and it is not done here.
+- **Stale items (item B).** "Needs you" lists a question only while its status is `open`: an answered one leaves, and the
+  postdoc's follow-up opens it again, as three other readers already counted. The professor's answer is always recorded;
+  the question becomes `answered` only if no follow-up is newer than the newest one his page showed (the form says which),
+  so a follow-up that arrives while he writes is not hidden. A memo has a "mark read" form (`/memo_read`),
+  which writes the existing `digest_read` decision with the memo as its target, so no new kind of decision exists and the
+  rule of D-254 (a refinement that ended stays listed until the professor has marked something read after a memo that
+  lists it) reads it unchanged. Only the newest memo can be marked read (any other is refused with 409): the decision is
+  dated now, so marking an older memo would hide a newer one unseen. The newest memo is not listed when it names nothing
+  under way, nothing ended and nothing waiting; it cannot hide an ended refinement, because every new memo repeats those
+  not yet marked read.
+- **A session that has ended (item C).** The login page always says how long a login lasts. A GET without a session is
+  redirected as before, and so is a logout. Any other POST without a session is answered with status 401 and the login
+  page, which says that the form was not sent and shows the text of the lost form, escaped and under the same masking as
+  every page; nothing is written. The check that refuses a POST from another site still comes first, so no other site
+  can make the console echo text. The lifetime stays 12 hours, and the form is not sent again by the lab, because its
+  token belonged to the ended session. Not chosen: a cookie that outlives the session, to tell "expired" from "never
+  logged in" (it changes what the 12 hours mean), and a longer session.
+- **Placeholders (item D).** An agent's text names a score by a placeholder, and one function, `FlowTools.fill`, replaces
+  it under the viewing rule R-VIEW. Agents read filled text, while the console filled only five places, so the professor
+  saw the typed placeholder in approval notes, questions, digest commentary and elsewhere. The prose an agent wrote is
+  now filled on every page: texts shown under their writer's name in one place (`Console.by`), and the others where
+  they are shown (approach notes, idea notes, thread messages and sections of a meeting file, responses to a finding,
+  digest commentary, closing summaries, reasons in the decision log, a direction's title and goal). Shown as typed: a
+  report's tables and an approval request's proposed change, which are data and not prose (a report's claim and summary
+  are filled, though the same hash covers them: the hash check does not depend on what is displayed); the current
+  values shown beside a proposed change, so that the two compare like for like; what a problem waits on, in its edit
+  box, because a filled box would write the values back; the titles and authors of references;
+  an alert's scope, which holds paths; and the lab's own event summaries. Nothing new is shown to anyone: `fill` gives a candidate's rounded overall score only after
+  its release. A candidate's placeholder that stays as typed is followed by "(verdict not released yet)" while the
+  candidate is under evaluation and by "(not judged: no score)" otherwise; agents already see both states on the
+  leaderboard. A hidden run, an unknown id and an unscored trial get no note, so a note cannot tell them apart. `fill`
+  reads its own note back with the placeholder, so a text filled twice, or a note an agent quoted from a filled text,
+  is brought to the candidate's state now and the note goes once the score is released.
+- **Two terms (item E).** The digest explains its refusal counts in one line (each is a refused call under the rule named;
+  `invalid` is a wrong call or one made too early or too late, and every such call counts; the two waiting rules count at
+  most once an hour). The dashboard says, for a problem that is not ready, that the lab first trains the baseline a set
+  number of times to measure its spread from seed to seed. It names those runs only.
+- **An unreadable successor record (item F).** A replaced student's successor whose session record exists and cannot be
+  read is shown as such, and no longer as "not yet made". A folder without the record is still "not yet made", because
+  the lab writes the record last. Left for later: such an agent has no row of its own on the Agents page.
+- **Quoted commands (item G).** A test calls the real `attach` command with every agent name quoted in the user
+  documentation, so a documented command that the lab would refuse fails the test.
+- **A handoff during an evaluation (item H).** This closes one of the two limits recorded under D-283. `write_handoff` is
+  now refused while a candidate of the student is under hidden evaluation also when the approach has ended, as the Stop
+  gate already lets that student rest until the verdict; the note has to tell the verdict. The refusal reads the
+  student's candidates, not the approach's, in both cases, so that the gate and the tool apply one rule. The gate's
+  exception covers the note owed after a move too: such a student rests until the verdict and can start nothing on its
+  new problem before the note. The other limit
+  stays: a student with two ended approaches on two problems is asked for one note, because the lab keeps no reliable
+  record of which approach a note was written for.
+- **After the first review (one high finding, three medium).** High: with the tool's new refusal, a student that accepted
+  a move while its candidate was under evaluation was asked by the gate for a note the tool refused, until the gate's
+  limit raised a false alarm; the gate's two branches for a note now share one condition. Medium: an answer could hide a
+  follow-up that arrived after the page was shown; marking an older memo read could hide a newer one; and the entry
+  claimed every agent text was filled when five kinds were not. All are fixed as the items above now say. Low: the note
+  after a placeholder could go stale or double (`fill` now reads it back); the rehearsal's check that the stand-in marked
+  a digest read could be met by a memo (it now needs a digest as target); the dashboard's sentence on opening runs said
+  the budget can be shared when they end, while the lab also waits a settling time. Declined: reading the failed records
+  of `Sessions.load` instead of the record's path, because a folder still being made is listed there as a failure too.
+- **After the second review (no high finding, two medium).** Medium: when the thread could not be read after an answer,
+  the page said a follow-up had arrived; it now says the thread could not be read. A direction's title was shown as
+  typed beside its filled goal; it is filled. Low: a failure to read the thread after the answer is posted no longer ends
+  in an error page (the form's `seen` is read before the post, and a thread that cannot be read keeps the question open); a thread
+  message that is not text cannot break the meetings page; one test now also checks that no note was added; and the
+  reason this entry gave for showing tables as typed was reworded, because the hash covers filled texts too.
+- **After the third review (no high finding, two medium, both texts).** The entry said that nothing after the answer is
+  posted can end in an error page; that holds for reading the thread only, and the sentence above now says so (a failure
+  to record the answer in the lab's own files, such as a full disk, still ends in an error page after the post, as
+  before this entry). The list of texts shown as typed lacked the current values beside a proposed change and the
+  titles and authors of references; both are listed now. Low: the answer's read of the thread checks the reply's shape
+  and catches only the errors a read can raise, so a programming error is loud and a malformed reply keeps the question
+  open; two of the new fills had no test and have one.
+- **After the fourth review (no high finding, two medium).** Medium: the lab tells a follow-up from other messages by
+  the asking agent's session record, and when that record could not be read the answer found no follow-up and marked
+  the question answered; that case now counts as a thread that could not be read. The list of texts shown as typed
+  lacked what a problem waits on, in its edit box. Low: the page and the answer each read a thread with a check of
+  their own, so a malformed reply that the answer survived could still break the page; one reader now decides for
+  both whether a thread is readable. A comment said an answer is never refused; it is never refused because of a
+  follow-up.
+- **After the fifth review (no high or medium finding, three low).** The page and the answer caught different errors
+  of the same read (the page lacked the operating-system error of the thread read and the error of an asker id that
+  is no agent's, which no lab can produce today because only the postdoc asks); both now catch the same. One new test
+  case guards nothing this change altered; it is kept as extra cover.
+- **After the automated checks.** One existing test failed in the full suite, which no local run or review had
+  included: the stand-in's whole scenario against the real console (`tests/test_rehearsal.py`). Its stand-in lab server
+  did not serve the question's thread, so under the answer rule the question stayed open. The test now serves the
+  thread as the real server does; no code changed.
+- **Known limits, left as they are.** Marking a digest read is dated now as well, so marking an older digest, or a digest
+  while a memo is written, can hide the newer one; this was so before this entry. A student's one-line claim is cut to
+  200 characters before the console sees it, so a placeholder cut in the middle stays as typed. A question stays open
+  when its thread cannot be read right after an answer, and it then still counts toward the postdoc's limit of open
+  requests until the professor answers again or closes it. The lab's event summaries were not checked for quoted agent text.
+- **Reverse if:** the owner wants the lab to grade audits (a field on the audit record), a session that outlives 12
+  hours, or answered questions kept on "Needs you" until he closes them.
