@@ -38,6 +38,7 @@ silent drop. There is no second list of who may write what.
    `autoresearch/git_fetch.py`, which already turns off every hook and every global and
    system setting, plus `-c core.hooksPath=/dev/null`, and it commits only the named paths
    (`commit --only -- <paths>`), so one writer never commits another writer's half-done file.
+   `lab_git` also tells git never to look for a repository above the folder it is given (`GIT_CEILING_DIRECTORIES`), so a folder that holds no repository is refused and is never answered by an unrelated repository higher up.
 
 If the process dies between step 2 and step 3, the file is on disk and not committed.
 `recover_notebook` runs at cold start and handles this: it creates the repository if it is

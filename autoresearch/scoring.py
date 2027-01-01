@@ -331,7 +331,8 @@ def patch_files(patch: Path, cwd: Path, scope: str | None = None) -> list[str]:
     patch : pathlib.Path
         The diff file.
     cwd : pathlib.Path
-        A folder outside any git work tree (inside one, ``git apply`` skips paths outside the current folder).
+        A folder in which ``git apply`` runs. It may lie inside a git work tree: :func:`~autoresearch.git_fetch.lab_git` sets
+        ``GIT_CEILING_DIRECTORIES``, so git never sees that work tree (it would skip the paths outside the current folder).
     scope : str, optional
         The one file, or the folder, relative to the repository root, that the diff may change.
 

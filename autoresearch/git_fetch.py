@@ -39,6 +39,9 @@ https://git-scm.com/docs, unless noted):
 * ``transfer.fsckObjects=true`` rejects malformed objects (for example the ``.gitmodules``
   and ``.git`` path tricks behind CVE-2018-11235); git 2.51 applies it to a bundle's pack
   too (tested).
+* ``GIT_CEILING_DIRECTORIES=<parent of the folder>`` (``git help git``): git never climbs above the
+  folder it is given, so a folder that holds no repository is refused instead of being answered by the
+  first repository above it (which would receive the refs of a fetch or adopt).
 * ``--no-recurse-submodules``, ``--no-tags``, ``--no-write-fetch-head`` and ``gc.auto=0``
   keep the fetch to the one branch asked for; ``maintenance.auto=false`` keeps git from starting
   its detached maintenance after a commit, merge or fetch (an orphan process the lab never waits for).
@@ -106,7 +109,8 @@ def lab_git(
     Parameters
     ----------
     repo : pathlib.Path
-        The lab's own repository (never an agent's clone).
+        The lab's own repository (never an agent's clone): the top folder of a repository, or for ``clone``, ``init`` and ``apply`` a folder that is
+        meant to be outside any repository. A folder that holds no repository raises ``RuntimeError`` instead of being answered by one above it.
     *args : str
         Arguments after ``git -C <repo> -c <hardened settings>``.
     raw : bool, default False
@@ -150,6 +154,10 @@ def lab_git(
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
+        # Git must not climb above ``repo`` to find a repository (``git help git``, GIT_CEILING_DIRECTORIES: a listed folder is not entered while
+        # looking upward, the current folder itself is never excluded, and links in the entries are resolved). Without it a folder that holds no
+        # repository would be answered by the first repository above it.
+        "GIT_CEILING_DIRECTORIES": str(Path(repo).resolve().parent),
         **(env or {}),
     }
     # Constant arguments plus values validated by the callers.
