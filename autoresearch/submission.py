@@ -1629,20 +1629,23 @@ class Submission:
 
         The note itself (``HO-<problem>``) is shared by the problem's students, and whoever writes next overwrites it, so it cannot say what *this* student wrote.
         A missing file means nothing is written. A file that cannot be read or is not a list of ids is treated the same, so the student is asked for its notes
-        again (never skipped, never an error in the Stop gate), and a warning is logged once per file.
+        again (never skipped, never an error in the Stop gate), and a warning is logged once per file and error type in a process (:data:`warn_once`).
         """
         path = self.state_dir / "agents" / student / "notes_written"
         try:
-            found = set(json.loads(path.read_text()))
-            if not all(isinstance(x, str) for x in found):
+            data = json.loads(path.read_text())
+            if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
                 raise TypeError("not a list of approach ids")
+            found = set(data)
         except FileNotFoundError:
             found = set()
         except (OSError, ValueError, TypeError) as err:
             warn_once(
                 "%s is unreadable (%s): %s is asked for its handoff notes again",
                 path,
-                err,
+                type(
+                    err
+                ).__name__,  # text, not the exception: the same damaged file gives the same arguments, so it is logged once
                 student,
             )
             found = set()
@@ -1670,7 +1673,8 @@ class Submission:
         mine = [
             a for a in list_records(self.notebook, Approach) if a.student == student
         ]
-        written = {a.problem for a in mine if a.id in self.notes_written(student)}
+        done = self.notes_written(student)
+        written = {a.problem for a in mine if a.id in done}
         owed = [(a, d) for a in mine if a.problem not in left and a.id not in noted for x, d in ends if x == a.id]  # fmt: skip
         return [(a, d) for a, d in owed if a.problem not in written] or ([] if self.leaving(student) else owed[-1:])  # fmt: skip
 
