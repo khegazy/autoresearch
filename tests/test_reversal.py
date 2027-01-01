@@ -888,7 +888,9 @@ def test_a_peer_rewriting_the_problems_note_does_not_make_the_students_first_not
     assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
 
 
-@pytest.mark.parametrize("damage", ["missing", "not json", "not a list of ids"])
+@pytest.mark.parametrize(
+    "damage", ["missing", "not json", "not a list of ids", "an object", "a string"]
+)
 def test_a_missing_or_malformed_record_of_the_written_notes_asks_for_the_note_again_and_raises_nothing(tmp_path, caplog, damage):  # fmt: skip
     lab = world(tmp_path)
     two_problems(lab, "stops")
@@ -898,7 +900,14 @@ def test_a_missing_or_malformed_record_of_the_written_notes_asks_for_the_note_ag
         written.unlink(missing_ok=True)
     else:
         written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_text("{oops" if damage == "not json" else "[1, 2]")
+        written.write_text(
+            {
+                "not json": "{oops",
+                "not a list of ids": "[1, 2]",
+                "an object": '{"A-000001": 1}',
+                "a string": '"A-000001"',
+            }[damage]
+        )
     assert (
         "Write the handoff note for A-001" in stop_gate(lab)["reason"]
     )  # asked again, never skipped
@@ -907,6 +916,17 @@ def test_a_missing_or_malformed_record_of_the_written_notes_asks_for_the_note_ag
         make_agent("student1-g1"), handoff_note("A-001")
     )  # the repeat rewrites the file
     assert written.read_text() == '["A-001"]' and "Write the handoff note for A-002" in stop_gate(lab)["reason"]  # the file is the lab's: a JSON list of approach ids  # fmt: skip
+
+
+def test_a_damaged_record_of_the_written_notes_logs_one_warning_however_often_it_is_read(tmp_path, caplog):  # fmt: skip
+    """``warn_once`` is a module-level cache keyed on its arguments: the path is unique to this test, and the same damaged file gives the same arguments."""
+    lab = world(tmp_path)
+    written = lab.sub.state_dir / "agents" / "student1-g1" / "notes_written"
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("{oops")
+    for _ in range(3):
+        assert lab.sub.notes_written("student1-g1") == set()
+    assert caplog.text.count("is unreadable") == 1
 
 
 def test_while_a_candidate_is_under_evaluation_neither_note_is_asked_for_and_after_the_verdict_both_are(tmp_path):  # fmt: skip
