@@ -524,6 +524,7 @@ class LabView:
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(getattr(current_mark(decisions, r.id), "value", None) in (None, "accepted_by_postdoc") for r in reports)  # a report is in: waiting for the postdoc's verdict or the professor's mark; a returned, sent back or approved-to-go-on one leaves the student its work
             or queue_held(sub.state_dir)
+            or any(a.student == me and a.status == "proposed" and a.problem in sub.deciding_problems() for a in list_records(sub.notebook, Approach))  # its note waits: the lab holds the objection window while the professor decides to finish the problem (D-286); an approval abandons the note and tells the student (``request.replied``), a rejection or send back lets the window expire at the next step, which tells it the same way (``request.replied``)
             or not self.working_on(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
             or judged  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
             or (self.checkers is not None and sub.lab.lab.phase >= 2 and self.checkers.awaited_by(me))  # a review or audit of its work is pending; ``review.submitted`` and ``audit.submitted`` wake it (spec Sec. 5.4, finding 10)
@@ -854,7 +855,10 @@ class LabView:
         if sub.agent_state(me) != "running":
             task = f"session {sub.agent_state(me)}"
         elif ended:
-            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if (approach.problem not in sub.left_problems(me) and approach.id not in sub.noted(me)) or any(approach.id in m.notes_due for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
+            owed = {a.id for a, _ in sub.unwritten_notes(me)} | {
+                x for m in sub.owed_notes(me) for x in m.notes_due
+            }  # the one rule of "a note is owed" (D-286)
+            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if approach.id in owed else "done; you moved to another problem" if approach.problem in sub.left_problems(me) or approach.id in sub.noted(me) else "done; its handoff note is written"  # fmt: skip
         elif (
             approach.status == "abandoned"
         ):  # before the rules of live work: a request or trial of the student is not this approach's task

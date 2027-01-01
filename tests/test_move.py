@@ -593,3 +593,21 @@ def test_each_role_is_offered_its_own_move_tool_at_phase_three(tmp_path):
     lab = moving(tmp_path)
     assert {t["name"] for t in lab.list(POSTDOC)} >= {"propose_move"} and "answer_move" not in {t["name"] for t in lab.list(POSTDOC)}  # fmt: skip
     assert {t["name"] for t in lab.list(lab.agent)} >= {"answer_move"} and "propose_move" not in {t["name"] for t in lab.list(lab.agent)}  # fmt: skip
+
+
+def test_the_note_of_another_problem_does_not_write_the_marker_while_the_note_after_a_move_is_owed(tmp_path):  # fmt: skip
+    """D-286: the student left P-001 by a move (A-001's note is owed); A-002, on the problem it moved to, ends afterwards. Writing A-002's note first must not make the student leave with A-001's note unwritten."""
+    lab = moving(tmp_path)
+    proposal = propose(lab)
+    assert proposal["ok"], proposal
+    assert answer(lab)["ok"]
+    second, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, second.model_copy(update={"id": "A-002", "problem": "P-002", "status": "abandoned"}), body)  # fmt: skip  # as a stop leaves it (D-283)
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-002", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    [move] = list_records(lab.notebook, Move)
+    assert move.notes_due == ["A-001"] and "A-001" in lab.view.stop(lab.agent)["reason"]  # the gate asks for A-001 first  # fmt: skip
+    got = lab.call(lab.agent, "write_handoff", approach="A-002", **NOTE)  # but the student writes A-002's note  # fmt: skip
+    assert "A-001 (P-001)" in got["next"] and not lab.sub.leaving(STUDENT), got  # fmt: skip
+    assert "A-001" in lab.view.stop(lab.agent)["reason"]
+    last = lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
+    assert "next" not in last and lab.sub.leaving(STUDENT) and lab.view.stop(lab.agent)["decision"] == "allow"  # fmt: skip

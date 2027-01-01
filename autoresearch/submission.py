@@ -1617,7 +1617,7 @@ class Submission:
         return gone
 
     def owed_notes(self, student: str) -> list[Move]:
-        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, in approach-id order: the one rule of "a moved student owes its note".
+        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, oldest first (in the order of the move files, ``moves/MV-<n>.md``; each move's ``notes_due`` lists its approaches in the order of their files, problem first and then id): the one rule of "a moved student owes its note".
 
         While one is owed the Stop gate blocks the student, its next step is refused (:meth:`refuse_if_leaving`), the postdoc can propose no
         further move, and ``write_handoff`` for an approach of ``notes_due`` settles the note of that approach's problem.
@@ -1656,7 +1656,7 @@ class Submission:
         return found
 
     def unwritten_notes(self, student: str) -> list[tuple[Approach, Decision]]:
-        """Return ``(approach, ending decision)`` for each ended approach of ``student`` that no note of it has covered yet, oldest first: the one rule of "a note is owed for each problem on which an approach ended" (D-286).
+        """Return ``(approach, ending decision)`` for each ended approach of ``student`` that no note of it has covered yet, in the order of their files (problem, then approach id, as text; ``list_records`` reads in path order, ``problems/<problem>/approaches/<id>.md``): the one rule of "a note is owed for each problem on which an approach ended" (D-286).
 
         The ends are :func:`~autoresearch.records.approach_ends` over all reports (``a.student`` is the ownership test: a replaced student's
         ended approaches stay its own and are never its successor's). An approach is settled once a note of the student covered it (:meth:`notes_written`, the lab's own record, not the shared note): one note covers every approach of the student that had ended on its problem when it was written, so two ends on one problem owe one note, as before, and an end after the note is owed again while another note is still owed. A problem left by
@@ -1668,7 +1668,7 @@ class Submission:
 
         Two known limits (D-286, no code change). (1) A student that is leaving is not asked (the Stop gate, ``LabView.stop``, asks only a student that is not leaving),
         so an approach that ends between the ``handoff`` marker and the replacement gets no note from anyone: a successor does not inherit an ended approach. (2) The crash
-        rule asks again for the last ended approach in approach-id order, which need not be the note written last; the repeat still writes the marker.
+        rule asks again for the last ended approach in that order (problem, then id), which need not be the note written last; the repeat still writes the marker.
         """
         left, noted = self.left_problems(student), self.noted(student)
         ends = approach_ends(
@@ -4274,6 +4274,14 @@ class Submission:
         way go on to their end: their shares, trials, reports and candidates are not touched.
         """
         return finished_problems(self.approvals())
+
+    def deciding_problems(self) -> set[str]:
+        """Return the problems whose ``problem_finished`` request the professor has not decided yet (D-286): the one rule of "a finish is being decided".
+
+        While it is open the lab holds the objection window of a ``proposed`` note of the problem (``FlowTools.expire_windows``), and its student may rest
+        (``LabView.stop``): the note cannot move until the professor decides.
+        """
+        return finished_problems(self.approvals(), None)
 
     def open_problems(self, methods: dict[str, PlantedMethod] | None) -> None:
         """From phase 2, give each open problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).

@@ -837,6 +837,8 @@ def test_two_ended_approaches_on_two_problems_owe_two_notes_asked_for_one_after_
     assert first["handoff"] == "HO-P-001" and "A-002 (P-002)" in first["next"]
     assert not lab.sub.leaving("student1-g1") and "student1-g1" not in lab.view.finished_students()  # fmt: skip
     assert stop_gate(lab) == {"decision": "block", "reason": "Write the handoff note for A-002: call write_handoff" + ended + "."}  # fmt: skip
+    task = {a["approach"]: a["task"] for a in lab.view.student_view("student1-g1")["approaches"]}  # the column follows the one rule: A-001's note is recorded, A-002's is still owed  # fmt: skip
+    assert task["A-001"] == "done; its handoff note is written" and task["A-002"] == "writing the handoff note", task  # fmt: skip
     last = lab.flow.write_handoff(student, handoff_note("A-002"))
     assert last["handoff"] == "HO-P-002" and "next" not in last
     assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
