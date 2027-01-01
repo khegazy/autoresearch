@@ -47,7 +47,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    `budget_request`, the `template` and `trial_steps` of your trials (`read_rules` lists the lab's templates, the keys
    each lets you override and its most steps), and what it builds on. The note goes to the
    postdoc, who agrees to it or objects. If the postdoc objects you may still proceed after the objection
-   window, and the objection is recorded. A new note on the same problem replaces every note of yours there that is
+   window, and the objection is recorded. While the professor is deciding a request to finish your problem, the lab holds the window: the note stays proposed and you wait. A new note on the same problem replaces every note of yours there that is
    still waiting for the postdoc (each becomes `abandoned`); an objection to the old note carries over to the new one
    until the postdoc agrees to it. Change the plan later with `amend_approach`; touching the success test,
    the evaluation or the pool needs the postdoc.

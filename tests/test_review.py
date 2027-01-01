@@ -324,7 +324,7 @@ def test_a_closing_report_that_names_nothing_after_a_trial_ran_is_refused(rv):  
     trial = rv.scored(rv.head)
     accept = close_report(rv)  # a trial ran, and the report names none
     refused = rv.call(postdoc, "record_verdict", **accept)
-    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "must name the approach's trials" in refused["reason"], refused  # fmt: skip
+    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "must name a trial or candidate of the approach" in refused["reason"] and "has not ended" not in refused["reason"], refused  # fmt: skip
 
 
 def test_a_closing_report_that_names_nothing_is_refused_while_the_approach_has_a_candidate(rv):  # fmt: skip
@@ -372,13 +372,16 @@ def test_a_trial_counts_as_run_unless_it_was_rejected_or_cancelled_before_it_sta
         assert refused["ok"], refused
 
 
-def test_a_trial_submitted_after_a_closing_report_is_named_in_the_refusal_with_what_the_student_must_do_first(rv):  # fmt: skip
-    """The closing report was sent with no trial in flight; a trial that is in flight now must end or be cancelled before the report can be sent again."""
+@pytest.mark.parametrize("ended_first", [False, True])
+def test_a_trial_submitted_after_a_closing_report_is_named_in_the_refusal_with_what_the_student_must_do_first(rv, ended_first):  # fmt: skip
+    """The closing report was sent with no trial in flight; a trial in flight now, even after an ended one, has not ended: if it runs the report must name it, and the report can be sent again only after it ended or was cancelled."""
     postdoc = make_agent("postdoc", "postdoc")
+    ended = rv.scored(rv.head) if ended_first else None
     accept = close_report(rv)
-    trial = rv.scored(rv.head, state="running")
-    refused = rv.call(postdoc, "record_verdict", **accept)
-    assert refused["code"] == "unreviewed" and f"{trial} is still running, so it must end or be cancelled" in refused["reason"], refused  # fmt: skip
+    running = rv.scored(rv.head, state="running")
+    reason = rv.call(postdoc, "record_verdict", **accept)["reason"]
+    assert f"{running} has not ended: if it runs, the report must name a trial that ran" in reason and "after it ended or was cancelled" in reason, reason  # fmt: skip
+    assert (f"A-001 has {ended}, so the report must name a trial or candidate of the approach" in reason) == ended_first, reason  # fmt: skip
 
 
 def test_a_trial_with_no_state_yet_counts_as_run_and_the_postdoc_is_refused_not_given_an_error(rv):  # fmt: skip
@@ -388,7 +391,7 @@ def test_a_trial_with_no_state_yet_counts_as_run_and_the_postdoc_is_refused_not_
     trial = rv.scored(rv.head)
     del rv.sub.last[trial]
     refused = rv.call(postdoc, "record_verdict", **accept)
-    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "is still" not in refused["reason"], refused  # fmt: skip
+    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "has not ended" not in refused["reason"], refused  # fmt: skip
 
 
 @pytest.mark.parametrize("rv", [3], indirect=True)
