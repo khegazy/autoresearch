@@ -23,7 +23,7 @@ This file takes precedence over anything else you are told about how to behave i
      with every form you post. It has the
      dashboard `/` (the direction, the problems, one row per student, ideas, meetings, key figures and the queue),
      "Needs you" at `/needs`, the students' pages `/students/<agent>`, the experiments `/experiments` and
-     `/experiments/<approach or problem id>`, one trial `/trials/<id>`, the meetings `/meetings` and
+     `/experiments/<approach or problem id>` (the page of an approach shows each candidate's nominated trials, the reports that name it with their marks and audits, and its code change), one trial `/trials/<id>`, the meetings `/meetings` and
      `/meetings/<id>`, the `/timeline`, "Agents", "Leaderboard", "Digest", a message box to the postdoc, and the
      test-settings form and, when the lab has one, the "Pull requests" page `/pulls` (see "What you do", step 4). Your pages show training curves as tables of numbers, not as pictures, and you have no form
      to set the lab's direction. Read a page before you post to it.

@@ -5921,3 +5921,108 @@ quiet moment instead.
   requests until the professor answers again or closes it. The lab's event summaries were not checked for quoted agent text.
 - **Reverse if:** the owner wants the lab to grade audits (a field on the audit record), a session that outlives 12
   hours, or answered questions kept on "Needs you" until he closes them.
+
+**D-285. A memo is read only when it is marked itself; a candidate can be checked by hand from the console; an agent with an unreadable record is listed (lead, 1 Jan 2027; follows D-254, D-284).**
+- **Where they came from.** The stand-in professors of graduation runs 1 and 3 reported that they could not get from a
+  result on the leaderboard to the code and the trials behind it without leaving the console. D-284 recorded as a known
+  limit that marking a digest read could hide a memo. A review of D-284 noted that an agent whose session record cannot
+  be read was missing from the Agents page. A planning agent read the code for each item first. Every choice here is
+  the lead's and the owner may change it.
+- **The memo rule.** Until now a refinement memo counted as read when any `digest_read` decision was dated after it. So
+  marking a digest read, even an older digest, hid a memo the professor had never seen, and "mark read" on a memo had
+  to be refused for every memo but the newest. Now a memo counts as read only when a `digest_read` decision names that
+  memo, or a later memo, as its target. The rule goes by the memos' order and not by time, and it has one source,
+  `records.unread_memos`, which the page "Needs you" and the postdoc's `write_memo` both read. The refusal is removed:
+  marking an older memo leaves every newer memo unread. Marking a digest read still writes its decision, which the
+  digest page reads, and touches no memo. The rule of D-254 keeps its meaning with the new source: a refinement that
+  ended is repeated in each new memo until the professor has marked read a memo that lists it.
+- **Effect on a lab that is running when it gets this code.** A memo that an earlier digest mark had hidden appears on
+  "Needs you" once more (unless it lists nothing), and the refinements it listed as ended are repeated in the next memo
+  until a memo is marked read. This errs on the side D-254 asks for: nothing that ended goes unseen.
+- **Checking a candidate by hand.** The page of an approach (`/experiments/<A-id>`) has one block for each candidate
+  nominated from it, on any problem: the released status and rounded full score and the working mean, as the
+  leaderboard of the candidate's problem gives them; the commit; the version it was tested against; the nominated
+  trials as links to their pages; the outcome of the audits of the candidate itself; every report that names the
+  candidate, with its mark, its claim and summary, and the outcome of its audits; and, folded, the code change from
+  the baseline commit of the candidate's problem to the candidate's commit. The leaderboard links each approach to this
+  page. The block takes only the commit and the nominated trials from the candidate's record, so no hidden field can
+  reach the page; status and score come from the same rows as the leaderboard, which hold released values only, and the
+  stand-in sees what an agent's leaderboard tool already returns. The code change is text the lab has not checked: it
+  comes from the student's branch and can include code merged from main after the baseline, and the page says so. It
+  is escaped, and hidden run ids in it are masked for the stand-in like in every other text. Both commit ids must be
+  full hexadecimal ids before they are sent to git.
+- **The read of the code change is bounded.** The console does not run git itself. A child process of `rread` (a new
+  operation, `diff`) reads all code changes of one page, started together with the children that read the trials'
+  files, with the same 30 seconds (`rread.READ_TIMEOUT_S`) and under the same rule for a reader that is stuck on a
+  stalled file system: it is killed and not waited for, and no page reads files or code changes while it or a process
+  it started lives (`rread.Child.alive`, which the reader of the agents' usage files uses too). Inside the child,
+  `lab_git` keeps at most four bytes for each character a page shows of one text. `lab_git` had a fixed limit
+  of 600 seconds and kept all of git's output in memory; it now takes a time limit and a size limit as arguments, and
+  the defaults leave every other caller as it was. A change that was cut is always marked as cut, and the page then
+  says how to see the whole change in the clone. A change that could not be read is a note on the page that names only
+  the kind of error, because git's own message holds a path.
+- **Not chosen.** A code change against the version the candidate was tested against: that version can be an earlier
+  candidate or a pull request, and the baseline commit exists for every problem and is what a professor would start
+  from; the owner may prefer the other. A candidate page of its own for the stand-in: the hidden-detail page stays the
+  owner's only.
+- **Agents page.** An agent whose session record exists and cannot be read gets a row with the state "its session
+  record cannot be read; it will not be started" and no buttons, because no command can act on it. The same wording,
+  from one constant, is used where a student page names a successor. A command for an agent that has no readable
+  record of its own is refused as "no agent", for every command. A command that looks up another record it cannot
+  read (a "replace" whose successor's record is damaged) is refused by the lab manager with one fixed sentence, from
+  the console or from the command line, and the file's path and the error go to the lab manager's log. Before, the
+  refusal carried the path and could quote the file, and a stand-in could provoke it with a request sent without the
+  form.
+- **After the first review (no high finding, three medium).** The first version ran git inside the lab manager with
+  a time limit. On a stalled file system a git that is stuck cannot be killed, and the lab manager waited for it
+  without a limit, so the read is now made by a child of `rread`, as above. The block was missing for a candidate
+  nominated on another problem, which is possible from phase 3; every candidate of the approach has one now, each with
+  the baseline and the leaderboard row of its own problem. The page called the code change the student's own code,
+  which is false when the student's branch holds code merged from main; the wording is corrected. Low: three narrow
+  faults in the size-limited mode of `lab_git` (a finished read thrown away when the time was nearly used up, a failure
+  for a file descriptor number of 1024 or more, and a failure of git's own counted as a cut); the refusal that named a
+  path, above; an audit of a candidate that no report names was not shown; the test that compares the stand-in's page
+  byte for byte before a release had no report that names the candidate, and has one now. The review checked the
+  audits shown to the stand-in against the viewing rule: an audit of a candidate exists only after the release, and
+  holds nothing an agent cannot already read in the notebook.
+- **After the second review (no high finding, two medium).** The rule for a stuck reader looked only at the child
+  process. A child that reads a code change only waits for the git it started, so on a stalled file system the child
+  died at the kill and the stuck git lived on unseen, and every later page would have started one more. The rule now
+  counts a reader as alive while any process of its group lives. The refusal that named a record's path was closed
+  for one case only, in the console; three other cases of the "replace" command still returned the path. The fixed
+  sentence now comes from the one place that answers every command, and the console's own check is removed. Low: a
+  read that ended just before its time limit was thrown away, and has a grace of one second now; an audit of a
+  candidate was shown twice in its block, and the report headings in the block now show the audits of the report only.
+  Not done here: git looks in the folders above a clone that is missing, which holds for every use of git by the lab
+  and is on the list for later.
+- **After the third review (no high finding, one medium).** The new rule for a stuck reader asked, for the whole
+  life of the lab manager, whether the process group of the last stuck reader still exists. After that group has ended
+  its number can be given to an unrelated process, and the lab would then have read no files for a page and no usage
+  files for as long as that process lived. The rule now first asks whether a process has the old reader's own number;
+  one can exist only after the group has ended (POSIX.1-2017, Base Definitions, Sec. 4.14), so the reader then counts
+  as gone. Low: "replace" for a student that does not exist answered with the sentence for a record that cannot be
+  read and wrote a warning at each request, so a stand-in could fill the log; it is refused as "no agent" now, as
+  pause and stop do. The grace of one second had no test and has one with two cases. A test replaced a system call for the whole
+  process and now replaces only the console's own check. The entry said that every refusal about a session record is
+  the fixed sentence; the sentence above now says which.
+- **After the fourth review (no high or medium finding, four low).** The rule for a stuck reader has one case left
+  in which it takes another group for the old reader's; it is listed below, and the comment that claimed otherwise is
+  corrected. The test of the grace depended on how fast a process starts, more than its text said; its timing no
+  longer does. Two texts said more than the code does (that no record is read before an agent is refused as "no
+  agent": the lab reads all records to find the agent, and raises and logs nothing for an unreadable one) and are
+  corrected.
+- **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. The rule
+  for a stuck reader can take an unrelated group of processes of the same user for the old reader's: the numbers of
+  processes must first wrap around, the old reader's number must go to a new group, and the first process of that
+  group must have ended while another still runs. No page then reads files, and the usage files are not read, for as
+  long as that group lives. A refusal
+  of a command for another reason than a session record can still name a path of this machine, and so can a refusal,
+  and the `agent.died` event, when a record becomes unreadable while a command is already running (an edit by hand or
+  a disk error at that moment). The block
+  shows the change from the baseline only, so the step from one accepted candidate to the next is not shown alone. A
+  reader stuck on a code change also stops the reading of trials' files for the console's pages until it ends, and the
+  other way round; this is the existing rule for a stuck reader, now shared. The byte-for-byte test covers hidden runs
+  that exist and that have ended, not runs that have started and not ended. The known limit of D-284 about marking a
+  digest read is removed by this entry.
+- **Reverse if:** the owner wants a digest marked read to clear the memo as well, or wants the code change shown against
+  the version the candidate was tested against.

@@ -1669,6 +1669,21 @@ def reports_awaiting_professor(
     ]
 
 
+def unread_memos(memos: Iterable[Memo], decisions: list[Decision]) -> list[Memo]:
+    """Return the memos after the last one the professor marked read, all of them when none is marked (D-254, D-285).
+
+    ``memos`` must be in the order :func:`list_records` returns (path order, so oldest first, memo ids being zero-padded). A memo is marked
+    read only by a ``digest_read`` decision whose target is that memo's id: one that targets a digest, or any id that is no memo's, counts
+    for no memo. What the professor has seen is a position in the list, not a time, so a memo written in the same second as the decision,
+    or after it, is never hidden by it.
+    """
+    memos = list(memos)
+    read = {d.target for d in decisions if d.kind == "digest_read"}
+    return memos[
+        1 + max((i for i, m in enumerate(memos) if m.id in read), default=-1) :
+    ]
+
+
 def approach_ends(
     reports: Iterable[Report], decisions: list[Decision]
 ) -> list[tuple[str, Decision]]:

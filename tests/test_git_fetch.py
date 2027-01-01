@@ -13,6 +13,8 @@ copy, and a ref that is not a commit is refused.
 
 import os
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -551,3 +553,107 @@ def test_lab_git_adds_env_to_its_fresh_environment_and_inherits_none(
         env={"LAB_GITHUB_TOKEN": "tok", "LANG": "C"},
     )
     assert out == "[tok][][C]"
+
+
+# ------------------------------------------------------------------------------ bounded reads (D-285)
+
+
+def no_child_left():
+    """``os.waitpid`` finds no child of this process, neither running nor a zombie."""
+    with pytest.raises(ChildProcessError):
+        os.waitpid(-1, os.WNOHANG)
+
+
+def test_max_bytes_keeps_the_first_bytes_kills_git_and_leaves_no_child(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    lab_git(repo, "init", "-q")
+    (repo / "big.txt").write_text(
+        "".join(f"line {i:07d}\n" for i in range(200_000))
+    )  # 2.4 MB
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "big")
+    whole = lab_git(repo, "show", "HEAD:big.txt")
+    assert len(whole) > 2_000_000
+    cut = lab_git(repo, "show", "HEAD:big.txt", max_bytes=1000)
+    assert cut == whole[:1000].rstrip("\n") and lab_git(repo, "show", "HEAD:big.txt", max_bytes=1000, raw=True) == whole.encode()[:1000]  # fmt: skip
+    assert (
+        lab_git(repo, "show", "HEAD:big.txt", max_bytes=10_000_000) == whole
+    )  # under the limit: all of it
+    no_child_left()
+    with pytest.raises(
+        RuntimeError, match="rc=128"
+    ) as error:  # git's own failure is still an error
+        lab_git(repo, "show", "no-such-revision", max_bytes=1000)
+    assert error.value.returncode == 128
+    no_child_left()
+
+
+def test_the_timeout_holds_with_and_without_max_bytes_and_git_is_waited_for(tmp_path, monkeypatch):  # fmt: skip
+    """A fake ``git`` that writes nothing and sleeps 30 s; the timeouts are 0.5 s (well under 30 s; a loaded runner may take a few seconds to start a process)."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (fake / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    for bound in ({}, {"max_bytes": 100}):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lab_git(tmp_path, "status", timeout=0.5, **bound)
+        no_child_left()
+
+
+def test_max_bytes_gives_git_one_second_to_exit_after_its_output_ended(tmp_path, monkeypatch):  # fmt: skip
+    """``timeout=3`` with a fake ``git`` whose times are fixed points around the deadline, not delays from its start (D-285).
+
+    The test passes ``D``, the wall-clock time 3 s from now, in ``env``. ``lab_git``'s own deadline is ``D`` plus the few microseconds between
+    the two clock readings. The fake git writes "hello", closes its output at ``D - 0.3 s``, and ends at ``D + 0.4 s`` (part 1) or sleeps 30 s
+    (part 2). Margins: a start-up of less than 2.7 s (a slow runner) still closes the output before the deadline, so the read loop reaches the
+    end of the output; git then has 1 s from that moment, and it exits 0.3 s before that, so the output is returned (part 1). Without the grace
+    the wait would be 0.3 s and part 1 would fail. Part 2 asserts only that ``TimeoutExpired`` comes long before the 30 s sleep ends (the grace
+    ends at about ``D + 0.7 s``; 20 s leaves room for a loaded runner to kill a process) and that no child is left.
+    """
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (tmp_path / "git.py").write_text(
+        "import os, time\n"
+        "deadline = float(os.environ['DEADLINE'])\n"
+        "os.write(1, b'hello\\n')\n"
+        "time.sleep(max(deadline - 0.3 - time.time(), 0))\n"
+        "os.close(1)\n"
+        "time.sleep(max(deadline + float(os.environ['EXIT_AFTER']) - time.time(), 0))\n"
+    )
+    (fake / "git").write_text(
+        f"#!/bin/sh\nexec {sys.executable} {tmp_path / 'git.py'}\n"
+    )
+    (fake / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    for exit_after in ("0.4", "30"):
+        start = time.monotonic()
+        env = {"DEADLINE": str(time.time() + 3), "EXIT_AFTER": exit_after}
+        if exit_after == "0.4":
+            assert (
+                lab_git(tmp_path, "status", timeout=3, max_bytes=100, env=env)
+                == "hello"
+            )
+        else:
+            with pytest.raises(subprocess.TimeoutExpired):
+                lab_git(tmp_path, "status", timeout=3, max_bytes=100, env=env)
+            assert time.monotonic() - start < 20
+        no_child_left()
+
+
+def test_max_bytes_works_when_the_pipe_has_a_descriptor_of_1024_or_more(tmp_path):
+    """``select.select`` fails for such a descriptor; a busy ``serve`` can have many files open."""
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1300:
+        pytest.skip("the hard limit of open files is below 1300")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1300), hard))
+    held = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+    try:
+        assert lab_git(tmp_path, "--version", max_bytes=1000).startswith("git version")
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))

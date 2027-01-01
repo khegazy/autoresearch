@@ -7,7 +7,7 @@ lab's Python with ``-I`` (no ``PYTHON*`` variable, no user site, no working fold
 JSON lines back. At its deadline ``serve`` sends ``SIGKILL`` to its process group (the child leads one) and stops waiting: a child stuck in an
 uninterruptible read ends only when the read returns, and nobody joins it.
 
-Five operations (:data:`OPS`), each a function of the request that runs *in the child*:
+Six operations (:data:`OPS`), each a function of the request that runs *in the child*:
 
 * ``files``: read named files (by default ``started`` and ``exit``) of several folders (one
   line per folder, so the one a stall interrupted is the first without a line); the 30 s of
@@ -22,6 +22,8 @@ Five operations (:data:`OPS`), each a function of the request that runs *in the 
   caller's, because the scorer container legitimately runs for minutes.
 * ``compose``: compose a template's Hydra configuration at a trial's commit, from the lab's own clone, for the config check
   (:func:`compose`; D-211). It is the only operation that reads a student's YAML as a program input, so it runs under an audit hook.
+* ``diff``: the code change between two commits of the lab's project clone, for the console's candidate blocks (:func:`diff`): one line
+  per pair, in a child because the clone is on a file system that can stall and git cannot be interrupted there.
 * ``wandb``: upload runs to Weights & Biases with the W&B Python library (:func:`upload`). It is the only
   operation that is given a secret, the key, and only through ``Child(env=...)``; it reads no trial file (the lab
   passes it numbers that a ``files`` child read).
@@ -218,6 +220,40 @@ class Child:
         # leader; that needs the pid counter to wrap around in between, which is accepted.
         with contextlib.suppress(ProcessLookupError):
             os.killpg(self.proc.pid, signal.SIGKILL)
+
+    def alive(self) -> bool:
+        """Say whether the child, or any process it started, still lives: the test of a stuck reader.
+
+        A ``files`` child reads the files itself, so a stalled read keeps the leader alive. A ``diff`` child only waits for its git: the
+        group kill ends the leader at once, and a git stuck in the kernel lives on (its kill pending, adopted by init). So after the leader
+        is gone (:meth:`~subprocess.Popen.poll` first, which also reaps it), the group is asked with signal 0.
+
+        Once the leader is reaped, its pid can be given to an unrelated process, and the group test would then say "alive" for good. So
+        first ask whether any process has the pid. If one has, it cannot be our group: while any member of our group lives, its id is not
+        given to another process (as a process id or as a group id), and our leader, a member, is reaped; so that process proves our group is gone.
+
+        One case remains. If our group has ended, the process ids wrap, and the id goes to a new group leader of the same user, and that
+        leader exits while a member of its group lives, then no process has the id but the group does, and the answer is "alive" for as long
+        as that unrelated group lives (it ends when that group ends).
+
+        Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse" (as in :meth:`kill`): a process id that is the id of a live
+        process group is not reused until the group's lifetime ends. ``kill(pid, 0)`` (``os.kill``) and ``kill(-pgid, 0)`` (``os.killpg``) only
+        test. ``ProcessLookupError`` says that nothing has the id; ``PermissionError`` from either call says that the id is another user's.
+        """
+        if self.proc.poll() is None:
+            return True
+        try:
+            os.kill(self.proc.pid, 0)
+            return False  # an unrelated process has the id
+        except PermissionError:
+            return False  # another user's process has the id
+        except ProcessLookupError:
+            pass  # no process has the id; a group with this id is ours, or (ids wrapped, see the docstring) an unrelated one whose leader has exited
+        try:
+            os.killpg(self.proc.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
 
     def close(self) -> None:
         """Kill the child if it runs and reap it (``serve``'s shutdown and the tests; waits at most 5 s)."""
@@ -815,11 +851,32 @@ def compose_lines(
     return {item["trial"]: lines.get(item["trial"], {"error": ended}) for item in items}
 
 
+def diff(request: dict[str, Any]) -> None:
+    """Child side of ``diff``: print one line per pair of ``request["items"]`` (``[base, commit]``), in order.
+
+    ``request["repo"]`` is the lab's project clone and ``request["cap"]`` the characters of each change the caller shows. A line is
+    ``{"base", "commit", "text"}``, the output of ``git diff --stat --patch <base> <commit>`` cut to ``cap + 1`` characters (one more than
+    shown, so that the caller's own cut still marks it), or ``{"base", "commit", "error"}`` with the type name of the failure only (git's
+    message holds a path); one pair that fails does not stop the next. Git is run by :func:`~autoresearch.git_fetch.lab_git` with
+    ``max_bytes`` of 4 bytes per character, the most UTF-8 needs, so a huge change never fills this child's memory.
+    """
+    from autoresearch.git_fetch import lab_git
+
+    for base, commit in request["items"]:
+        line: dict[str, Any] = {"base": base, "commit": commit}
+        try:
+            line["text"] = lab_git(Path(request["repo"]), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--", max_bytes=4 * (request["cap"] + 1))[: request["cap"] + 1]  # fmt: skip
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            line["error"] = type(error).__name__
+        print(json.dumps(line), flush=True)
+
+
 OPS = {
     "files": read_files,
     "usage": usage,
     "score": score,
     "compose": compose,
+    "diff": diff,
     "wandb": upload,
 }
 

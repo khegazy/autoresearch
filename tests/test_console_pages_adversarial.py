@@ -15,6 +15,8 @@ from autoresearch import console, rread
 from autoresearch.records import (
     Alert,
     Approach,
+    Audit,
+    Candidate,
     Problem,
     Question,
     Report,
@@ -23,10 +25,11 @@ from autoresearch.records import (
     find_record,
     record_sha256,
     write_record,
+    write_state_json,
 )
 
-from helpers import PROXY_AGENTS, make_agent, plant_hidden, plant_lab
-from test_console_pages import crawl, rig_for
+from helpers import PROXY_AGENTS, make_agent, plant_hidden, plant_lab, wait_for
+from test_console_pages import crawl, git_lab, rig_for
 
 # ------------------------------------------------------------------------------ agent text stays inert
 
@@ -260,3 +263,96 @@ def test_the_student_page_opens_the_approach_the_dashboard_calls_current(
     assert re.search(r'href="/students/student1-g1">student1-g1</a></td>(?:(?!</tr>).)*href="/experiments/A-005"', dashboard)  # fmt: skip
     page = rig.get("/students/student1-g1").text
     assert re.search(r'<article><h3><a href="/experiments/A-005">', page), page
+
+
+# ------------------------------------------------------------------------------ the code change of a candidate (D-285)
+
+
+def unread(lab, tmp_path, monkeypatch, note, who="stand_in"):
+    """The approach page of ``A-001`` (status 200 required), which must hold ``note`` and say that the code change could not be read."""
+    page = rig_for(tmp_path, monkeypatch, who, lab=lab).get("/experiments/A-001")
+    assert page.status_code == 200 and note in page.text
+    assert "The code change could not be read (see the note" in page.text and "<pre> " not in page.text.split("<details>")[1]  # fmt: skip
+    assert (
+        str(tmp_path) not in page.text and "fatal" not in page.text
+    )  # git's own message holds a path
+    return page.text
+
+
+def candidate_of(lab, **changes):
+    """Write a second candidate record beside ``C-P-001-01`` (``changes`` are its fields) and return it."""
+    path = lab.view.trials.candidate_dir / "P-001" / "C-P-001-01.json"
+    c = Candidate.model_validate_json(path.read_bytes()).model_copy(update=changes)
+    write_state_json(lab.view.trials.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
+    return c
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_a_candidate_commit_missing_from_the_clone_is_a_note_and_the_next_one_is_still_read(
+    tmp_path, monkeypatch, who
+):
+    lab, _, _ = git_lab(tmp_path)
+    candidate_of(lab, id="C-P-001-02", number=2, commit="d" * 40)
+    page = rig_for(tmp_path, monkeypatch, who, lab=lab).get("/experiments/A-001")
+    assert page.status_code == 200 and "The code change of commit dddddddddddd could not be read (RuntimeError)" in page.text  # fmt: skip
+    assert "+answer = 42" in page.text and page.text.count("The code change could not be read (see") == 1  # fmt: skip # the first candidate's change is shown, the second one's is not
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_the_audit_of_a_candidate_that_no_report_names_is_shown_in_its_block(tmp_path, monkeypatch, who):  # fmt: skip
+    lab, _, commit = git_lab(tmp_path)
+    candidate_of(lab, id="C-P-001-02", number=2, commit=commit)
+    write_record(lab.notebook, Audit(id="AU-0002", originator="skeptic-C-P-001-02", created_at="2026-12-14T10:00:00Z", method_vs_code="m", config_check="c", verdict="concerns", target="C-P-001-02", skeptic="skeptic-C-P-001-02"), "body")  # fmt: skip
+    text = rig_for(tmp_path, monkeypatch, who, lab=lab).get("/experiments/A-001").text
+    blocks = [b for b in text.split("<article>") if "Audits of this candidate" in b]
+    assert len(blocks) == 2
+    assert "Audits of this candidate: none yet" in blocks[0] and 'Audits of this candidate: <strong class="err">concerns</strong>' in blocks[1]  # fmt: skip
+
+
+def test_a_candidate_of_another_problem_gets_its_block_with_its_own_baseline(tmp_path, monkeypatch):  # fmt: skip
+    """From phase 3 an approach can be nominated on another problem: the block names it, and its change runs from that problem's baseline."""
+    lab, base, _ = git_lab(tmp_path)
+    other, body = find_record(lab.notebook, Problem, "P-002")
+    write_record(lab.notebook, other.model_copy(update={"baseline_commit": base}), body)
+    candidate_of(lab, id="C-P-002-01", problem="P-002", number=1)
+    text = rig_for(tmp_path, monkeypatch, lab=lab).get("/experiments/A-001").text
+    assert "<h3>C-P-002-01, on <a href=\"/experiments/P-002\">P-002</a></h3>" in text and text.count("+answer = 42") == 2  # fmt: skip
+    assert text.count("<details>") == 2 and "on <a" not in text.split("C-P-001-01")[1].split("</h3>")[0]  # fmt: skip
+
+
+def test_a_git_that_does_not_answer_is_a_note_and_a_stuck_reader_blocks_the_next_read(tmp_path, monkeypatch):  # fmt: skip
+    lab, _, _ = git_lab(tmp_path)
+    (lab.root / "project" / "hang").write_text(
+        ""
+    )  # the fake child sleeps until killed (tests/fakes/rread_child.py)
+    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 1.0)
+    rig = rig_for(tmp_path, monkeypatch, lab=lab)
+    first = rig.get("/experiments/A-001")
+    assert first.status_code == 200 and "Reading the code changes took longer than 1 s" in first.text  # fmt: skip
+    wait_for(lambda: rig.console.stuck.proc.poll() is not None, "the killed diff child to end")  # fmt: skip
+    # Its git is stuck in the kernel, so it survives the group kill: the group still has a member (``Child.alive``, tested in tests/test_rread.py).
+    monkeypatch.setattr(rig.console.stuck, "alive", lambda: True)
+    started, real = [], rread.Child
+    monkeypatch.setattr(
+        rread, "Child", lambda *a, **k: started.append(a) or real(*a, **k)
+    )
+    second = rig.get("/experiments/A-001")
+    assert second.status_code == 200 and "still stuck" in second.text and "code changes" in second.text  # fmt: skip
+    assert started == []  # no new child while the stuck one lives
+
+
+@pytest.mark.parametrize("extra", [5000, 4 * console.SHOWN_MAX + 10_000])
+def test_an_oversized_diff_is_cut_at_the_text_cap_and_says_so(
+    tmp_path, monkeypatch, extra
+):
+    """The first size is cut by ``Console.t``; the second is longer than the bytes the ``diff`` child lets ``lab_git`` keep, so git is killed."""
+    lab, base, commit = git_lab(tmp_path, change="B" * (console.SHOWN_MAX + extra) + "\nTAIL-MARK\n")  # fmt: skip
+    code = rig_for(tmp_path, monkeypatch, lab=lab).get("/experiments/A-001").text.split("<details>")[1]  # fmt: skip
+    assert "TAIL-MARK" not in code and "BBBB" in code and "…</pre>" in code
+    assert f"<code>git diff {base[:12]} {commit[:12]}</code>" in code and "longer than shown" in code  # fmt: skip
+
+
+def test_no_time_left_for_the_diffs_is_a_note_and_not_an_error_page(tmp_path, monkeypatch):  # fmt: skip
+    lab, _, _ = git_lab(tmp_path)
+    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 0)
+    unread(lab, tmp_path, monkeypatch, "Reading the code changes took longer than 0 s")

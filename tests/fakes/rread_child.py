@@ -1,6 +1,6 @@
 """A stand-in for ``autoresearch.rread``'s child (tests replace ``rread.CHILD`` with it; see ``conftest.py``).
 
-``files`` and ``usage`` are the real operations, except that ``files`` sleeps until killed (a
+``files``, ``usage`` and ``diff`` are the real operations, except that ``files`` and ``diff`` sleep until killed (a
 read stuck on a stalled file system) if any folder of the request holds a file named ``hang``,
 and ``usage`` does the same when it reaches a folder that holds one (the agents before it have
 printed their lines). For ``usage``, a measured folder holding a file named ``vanish`` reports
@@ -140,4 +140,5 @@ trial.tree_usage = raced_tree_usage(trial.tree_usage)
 rread.OPS["score"] = fake_score
 rread.OPS["files"] = hanging(rread.OPS["files"])
 rread.OPS["wandb"] = faulty_wandb(rread.OPS["wandb"])
+rread.OPS["diff"] = hanging(rread.OPS["diff"])
 rread.main()

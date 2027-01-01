@@ -84,6 +84,8 @@ from autoresearch.sessions import (
     FUTURE_SKEW_S,
     STALL_PAUSE_HOURS,
     AdmissionDelayed,
+    ResumeRecord,
+    ResumeRecordError,
     Sessions,
     admission_order,
     free_memory_gib,
@@ -288,7 +290,7 @@ def read_usage_files(homes: Mapping[str, Path]) -> dict[str, Reading | None]:
         If the child failed.
     """
     global _stuck_reader
-    if _stuck_reader is not None and _stuck_reader.proc.poll() is None:
+    if _stuck_reader is not None and _stuck_reader.alive():
         raise TimeoutError("an earlier reader of the usage files is still stuck")
     child = rread.Child({"op": "files", "cap": USAGE_FILE_BYTES, "names": {"usage": [".lab", "usage.json"]}, "items": [{"trial": a, "folder": str(h)} for a, h in homes.items()]}, rread.READ_TIMEOUT_S)  # fmt: skip
     child.wait()
@@ -761,7 +763,9 @@ class Control:
 
         A refusal (an unknown name or argument, a wrong type, an agent that does not exist, a
         move the agent's state does not allow) is ``ok: False`` with its reason; so is an
-        unexpected error, which is also logged with its traceback. Nothing is raised.
+        unexpected error, which is also logged with its traceback. Nothing is raised. A session record that cannot be
+        read is answered with one fixed sentence: the error of :class:`~autoresearch.sessions.ResumeRecordError` holds the
+        file's path and may quote the file, so it goes to the log only (a warning).
         """
         try:
             if name not in COMMANDS:
@@ -825,12 +829,15 @@ class Control:
                 "ok": True,
                 "reason": method(agent, hold_queue=args.get("hold_queue", False)),
             }
+        except ResumeRecordError as error:  # before ``RuntimeError``, which it is
+            logger.warning("command %s: %s", name, error)
+            return {"ok": False, "reason": "a session record cannot be read; the lab manager's log has the file and the error"}  # fmt: skip
         except (
             ValueError,
             KeyError,
             RuntimeError,
             OSError,
-        ) as error:  # includes ResumeRecordError, SessionStartError
+        ) as error:  # includes SessionStartError
             return {
                 "ok": False,
                 "reason": str(error.args[0] if isinstance(error, KeyError) else error),
@@ -1024,6 +1031,25 @@ class Control:
         self._queue_staggered(list(back), self.clock())
         return admission_order(back)
 
+    def known(self, agent: str | None) -> dict[str, ResumeRecord]:
+        """Return the agents whose records can be read; with ``agent`` given, first refuse one that is not among them.
+
+        The one check behind the "no agent" answer of ``pause``, ``stop``, ``resume`` and ``replace``. An agent without a folder,
+        without its ``resume.json`` yet, or whose own record cannot be read is not among the records. The agent is refused before the command's own lookups and before its lock; ``Sessions.load``
+        opens every record, the unreadable one included, and no error is raised or logged for a record that cannot be read.
+
+        Raises
+        ------
+        ValueError
+            If ``agent`` is not an agent id, or has no readable record.
+        """
+        records, _ = self.sessions.load()
+        if agent is not None:
+            role_of(agent)
+            if agent not in records:
+                raise ValueError(f"no agent {agent!r}")
+        return records
+
     def _stop_agents(
         self,
         agent: str | None,
@@ -1053,11 +1079,7 @@ class Control:
                         self.sessions
                     )  # the pause it replaces, if a usage pause, ends here
                 write_durable(self.state / "pause.json", PauseRecord(cause=cause, since=utc_now(), hold_queue=hold_queue, trigger=trigger, reason=reason).model_dump_json(indent=2) + "\n")  # fmt: skip
-        records, _ = self.sessions.load()
-        if agent is not None:
-            role_of(agent)
-            if agent not in records:
-                raise ValueError(f"no agent {agent!r}")
+        records = self.known(agent)
         wanted = [agent] if agent else list(records)
         # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
         # pause changes the reason; a stop ends the pause). A usage pause never replaces another
@@ -1235,13 +1257,10 @@ class Control:
         ValueError
             If the agent is unknown, ``replaced``, running, a checker whose assignment is over (``submitted`` or ``limit_reached``), or a replace successor never started (run ``replace`` again).
         """
-        records, _ = self.sessions.load()
+        records = self.known(agent)
         # Replace successors that never started (the socket was refused): successor -> the agent it replaces.
         unstarted = {new: a for a, r in records.items() if r.state == "replaced" and (new := self.sessions.successor(a)) in records and records[new].stop_reason == "created"}  # fmt: skip
         if agent is not None:
-            role_of(agent)
-            if agent not in records:
-                raise ValueError(f"no agent {agent!r}")
             if records[agent].state == "replaced":
                 raise ValueError(f"{agent} was replaced and cannot be resumed")
             if records[agent].state == "running":
@@ -1328,10 +1347,13 @@ class Control:
         Raises
         ------
         ValueError
-            If ``agent`` is not a student, or its successor has started already.
+            If ``agent`` has no readable record (:meth:`known`), is not a student, or its successor has started already.
+        ResumeRecordError
+            If the successor's record exists and cannot be read.
         RuntimeError
             If the successor's proxy socket could not be made.
         """
+        self.known(agent)
         with self._replace_lock:
             new = self.sessions.replace(agent, cause=cause, wind_down=self.wind_down)
             self.abandon(agent, new)
