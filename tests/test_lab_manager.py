@@ -432,6 +432,35 @@ def test_the_example_files_load_through_the_real_models(tmp_path):
     check_config_repos(private, lab.paths.site_file)
 
 
+@pytest.mark.parametrize("inside", ["private", "site"])
+def test_a_configuration_folder_inside_another_repository_is_refused_as_not_a_repository(
+    tmp_path, inside
+):
+    """``git`` must not answer for the repository above: each folder must be the top of its own repository."""
+    outer = tmp_path / "outer"
+    (outer / "folder").mkdir(parents=True)
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / ".gitignore").write_text("backups/\nstate/\nsecrets/\nlogin_node.txt\n")
+    (outer / "folder" / ".gitignore").write_text((own / ".gitignore").read_text())
+    for repo in (outer, own):
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["add", "-A"],
+            ["commit", "-qm", "c", "--allow-empty"],
+        ):
+            subprocess.run(
+                ["git", "-C", repo, *args],
+                check=True,
+                env={**os.environ, **GIT_IDENTITY},
+            )
+    private, site = (
+        (outer / "folder", own) if inside == "private" else (own, outer / "folder")
+    )
+    with pytest.raises(ValueError, match="must be a git repository"):
+        check_config_repos(private, site / "perlmutter.yaml")
+
+
 def test_the_hooks_and_role_folders_default_to_the_public_repository(lab):
     lab.write_config()
     _edit(lab, lambda d: [d["paths"].pop(key) for key in ("hooks_dir", "role_dir")])

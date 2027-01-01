@@ -345,7 +345,7 @@ def check_config_repos(private: Path, site_file: Path) -> None:
     Raises
     ------
     ValueError
-        Naming the folder that is not ignored or is a link, or the repository with changes.
+        Naming the folder that is not ignored or is a link, the folder that is not the top of a git repository, or the repository with changes.
     """
     for name in ("backups/x", "state/x", "secrets/x", "login_node.txt"):
         if (
@@ -365,7 +365,13 @@ def check_config_repos(private: Path, site_file: Path) -> None:
     for repo in (private, site_file.parent):
         # `start` writes login_node.txt as soon as serve holds the lock, which is just before
         # this check; its temporary file (write_durable) is not an edit of the configuration.
-        if changes := lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*"):  # fmt: skip
+        try:
+            changes = lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*")  # fmt: skip
+        except (
+            RuntimeError
+        ) as error:  # the site file's folder: ``lab_git`` does not look above it
+            raise ValueError(f"{repo} must be a git repository (its own top folder); refusing to start ({error})") from error  # fmt: skip
+        if changes:
             raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip
 
 
