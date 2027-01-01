@@ -1949,7 +1949,7 @@ class FlowTools:
         """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2).
 
         A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its request is closed first, and its student is told (``request.replied``, as ``agree_approach`` tells it): no new approach starts on it, and no ``method_disagreement`` is raised.
-        While a ``problem_finished`` request of the note's problem is still open (``finished_problems(..., None)``), the window is held (D-286): the note stays ``proposed`` and no disagreement is written, so no approach starts on a problem that is about to be closed. A rejection or a send back ends the hold, and the window then expires as usual.
+        While a ``problem_finished`` request of the note's problem is still open (``finished_problems(..., None)``), the window is held (D-286): the lab does not let it expire, so the note does not become ``student_choice_stands`` by itself, and no disagreement is written, while the professor decides. The postdoc can still agree to the note (``agree_approach`` refuses only a problem already finished), and should not while its own finish request is open. A rejection or a send back ends the hold, and the window then expires as usual.
         """
         proposed = [
             a
@@ -3196,7 +3196,7 @@ class FlowTools:
             else:
                 # The report names nothing. Only a closing report of an approach that never ran a trial and has no candidate, by the lab's records and not the
                 # report's lists, claims no result and needs no review (D-286). A trial that was started counts, whatever its result, and so does (fail closed)
-                # one that failed at an unknown point; a trial rejected, or cancelled before it started, produced nothing to review.
+                # one that failed at an unknown point; a trial rejected, or cancelled with no recorded start (:meth:`~autoresearch.submission.Submission.cancelled_unstarted`), is not counted: it has no score, so no result escapes review. A trial cancelled while queued may still have run for a moment: its job script starts the step if it has not yet seen the ``cancel`` file (it looks every 30 s), and ``apply_files`` ignores a cancelled trial, so no ``started_at`` is recorded; this window is a known limit.
                 ran = [t for t in sub.approach_trials(report.approach, frozenset({"agent"})) if sub.state(t) != "rejected" and not sub.cancelled_unstarted(t)] + [c.id for c in self.trials.candidates() if c.approach == report.approach]  # fmt: skip
                 if report.stage != "close" or ran:
                     raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate" + (f"; {report.approach} has {ran[0]}, so the report must name the approach's trials and candidates, so that their code is reviewed" if report.stage == "close" else ""))  # fmt: skip
