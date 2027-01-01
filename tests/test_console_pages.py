@@ -36,7 +36,7 @@ from helpers import (
     plant_lab,
     serve_threads,
 )
-from test_console import EVIL, Rig
+from test_console import EVIL, Rig, question
 
 LINK = re.compile(r'href="(/(?:students|experiments|trials|meetings)/[A-Za-z0-9-]+)"')
 HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}")
@@ -117,8 +117,8 @@ def test_every_page_and_every_linked_page_renders_with_no_script_and_no_style_at
         who == "professor"
     ) and 'name="idea"' in dashboard
     assert (
-        "Needs you</a>: 0 approvals, 1 questions, 0 alerts, 0 reports" in dashboard
-    )  # Q-0001 is answered, not closed
+        "Needs you</a>: 0 approvals, 0 questions, 0 alerts, 0 reports" in dashboard
+    )  # Q-0001 is answered: it leaves "Needs you"
     assert ("held by" in dashboard) == (
         who == "professor"
     ) and "B-000003" in dashboard  # the queue: z1 is running
@@ -131,7 +131,7 @@ def test_the_needs_page_moved_and_the_old_pages_still_answer(tmp_path, monkeypat
     needs = rig.get("/needs").text
     assert (
         "<h1>Needs you</h1>" in needs
-        and "Q-0001" in needs
+        and "Q-0001" not in needs  # answered, so no longer waiting
         and 'action="/raise"' in needs
     )
     for page in ("/agents", "/leaderboard", "/digest", "/message"):
@@ -167,6 +167,25 @@ def test_hidden_runs_with_approach_ids_change_no_byte_of_any_page(
             and str(number) not in seen
         )
     assert "0.12345" not in seen
+
+
+@pytest.mark.parametrize("who", ["stand_in", "professor"])
+def test_an_agent_text_that_names_hidden_runs_in_placeholders_is_shown_as_typed_and_changes_no_byte_when_they_exist(
+    tmp_path, monkeypatch, who
+):
+    """``Console.by`` fills every agent text (D: R-VIEW): a placeholder of a hidden run, or of a candidate nobody knows, stays as typed, with no note, whether or not the run exists."""
+    rig = rig_for(tmp_path, monkeypatch, who)
+    typed = (
+        "{{H-000001:rel_l2}} {{H-000003:full}} {{L-000001:rel_l2}} {{C-P-001-05:full}}"
+    )
+    question(rig.lab, f"see {typed}")
+    before = crawl(rig)
+    assert "{{C-P-001-05:full}}" in before["/needs"] and ("{{H-000001:rel_l2}}" in before["/needs"]) == (who == "professor")  # fmt: skip  # the stand-in's page masks a hidden id (R-VIEW)
+    plant_hidden(rig.lab)
+    after = crawl(rig)
+    for path in before:
+        assert after[path] == before[path], path
+    assert "verdict not released" not in after["/needs"] and "not judged" not in after["/needs"]  # fmt: skip
 
 
 def test_hidden_runs_at_a_real_reserved_size_change_only_the_pool_figure_of_the_standins_pages(

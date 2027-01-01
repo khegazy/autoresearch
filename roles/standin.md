@@ -59,7 +59,7 @@ This file takes precedence over anything else you are told about how to behave i
 3. **Approvals, questions and marks.** Work through the "Needs you" page (`/needs`). Approve, reject (with a reason) or send
    back (with the changes you need) each request. The form shows the request's hash, and the lab refuses a decision
    whose hash is out of date, so read the page again if a decision is refused. Answer the postdoc's questions. Give
-   your mark on a report the postdoc accepted. Mark each digest read.
+   your mark on a report the postdoc accepted. Mark each digest and each memo read.
    *From phase 3,* "Needs you" also lists the requests to change something you decided (a `direction_change`: the item, the field's current and proposed
    values, and the postdoc's recommendation; the lab holds the trials it touches until you decide, so do not leave it), the postdoc's daily refinement
    memo and the alerts; a request for a live meeting is not listed there but reaches you by ping and on `/meetings` (step 7). Decide a change as the professor would, against what you wrote in the plan and the problem

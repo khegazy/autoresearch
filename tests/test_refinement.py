@@ -359,6 +359,50 @@ def test_needs_you_shows_the_newest_memo_until_a_digest_is_read_after_it(tmp_pat
     assert "MEMO-0001" not in rig.get("/needs").text
 
 
+def test_a_memo_marked_read_on_needs_you_leaves_and_write_memo_counts_it_as_seen(
+    tmp_path,
+):
+    """``/memo_read`` writes the ``digest_read`` decision a digest's "mark read" writes, with the memo as target; the memo leaves "Needs you" and ``write_memo`` (D-254) stops repeating the refinements it reported as ended."""
+    from test_console import Rig
+
+    lab = git_lab3(tmp_path)  # A-001 refines CANDIDATE
+    trial_call(lab, comparison=True)
+    lab.write_report("RP-001", stage="close")
+    append_decision(lab.decisions, kind="mark", by="professor", target="RP-001", value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+
+    def memo() -> dict:
+        return lab.call(POSTDOC, "write_memo", refinements_underway=[], direction_changes_waiting=[])  # fmt: skip
+
+    assert memo()["ok"] and memo()["ok"]  # the second repeats the first's ended list: the professor has not had it  # fmt: skip
+    first, second = list_records(lab.notebook, Memo)
+    assert [x.approach for x in first.refinements_ended] == [x.approach for x in second.refinements_ended] == ["A-001"]  # fmt: skip
+    rig = Rig(tmp_path / "console", lab=lab)
+    assert rig.login().status_code == 303
+    page = rig.get("/needs").text
+    assert "Refinement memo MEMO-0002" in page and "MEMO-0001" not in page and 'action="/memo_read"' in page  # fmt: skip
+    assert rig.act("/memo_read", memo="MEMO-0002").status_code == 200
+    assert [(d.by, d.target) for d in rig.decisions("digest_read")] == [("professor", "MEMO-0002")]  # fmt: skip
+    assert "Refinement memo" not in rig.get("/needs").text
+    assert memo()["ok"] and list_records(lab.notebook, Memo)[2].refinements_ended == []
+    assert (
+        "Refinement memo" not in rig.get("/needs").text
+    )  # the third lists nothing under way, nothing ended and no change waiting
+
+
+def test_an_empty_newest_memo_is_not_listed_on_needs_you(tmp_path):
+    from test_console import Rig
+
+    lab = lab3(tmp_path)
+    period = {"start": NOW, "end": NOW}
+    write_record(lab.notebook, Memo(id="MEMO-0001", originator="postdoc", created_at=NOW, period=period, refinements_ended=[{"approach": "A-002", "reason": "Reversed by the professor."}]))  # fmt: skip
+    rig = Rig(tmp_path / "console", lab=lab)
+    assert rig.login().status_code == 303
+    assert "Refinement memo MEMO-0001" in rig.get("/needs").text
+    write_record(lab.notebook, Memo(id="MEMO-0002", originator="postdoc", created_at="2026-12-14T11:00:00Z", period=period))  # fmt: skip
+    page = rig.get("/needs").text
+    assert "Refinement memo" not in page and "0 memos" in rig.get("/").text
+
+
 def test_needs_you_fills_the_placeholders_of_a_memo(tmp_path):
     from test_console import Rig
 

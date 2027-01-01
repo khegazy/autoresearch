@@ -687,6 +687,11 @@ def audits_of(report: Report, audits: Iterable[Audit]) -> list[Audit]:
     return [a for a in audits if a.target == report.id or a.target in report.candidates]
 
 
+def audit_counts(audit: Audit) -> dict[str, int]:
+    """Return the lab's own counts from an audit's fields (the digest's and the console's one source): the re-derived cells that do not match and the comparisons whose compute was unequal."""
+    return {"cells_not_matching": sum(not c.match for c in audit.rederived), "comparisons_unequal": sum(not c.equal for c in audit.compute_compared)}  # fmt: skip
+
+
 def unaudited(
     notebook: Path,
     reports: Iterable[Report],
@@ -910,8 +915,10 @@ class FlowTools:
 
         ``{{T-...:m}}`` becomes the mean over cases of measure ``m`` of the trial's ``agent_view`` score with the
         evaluator version that scored it, ``{{C-...:full}}`` the released rounded score of the candidate. A
-        placeholder that names a hidden run, an unscored trial, an unreleased candidate or a measure nobody
-        scored stays as typed, and so does everything else.
+        placeholder that names a hidden run, an unscored trial or a measure nobody scored stays as typed, and so
+        does everything else; so does one of a candidate without a released score, followed by a note that says why
+        (``verdict not released yet``, ``not judged: no score``). The placeholder stays in the text, so a caller that
+        looks for a left-over one (the meeting request) still finds it. Fill a text once: a second fill adds the note again.
         """
 
         def value(match: re.Match[str]) -> str:
@@ -922,8 +929,14 @@ class FlowTools:
                 mean, version = self.trials.working_mean([what], metric), self.trials.score(what)["evaluator_version"]  # fmt: skip
                 return f"{mean:.6g} (evaluator {version[:12]})"
             problem = what[2:].rsplit("-", 1)[0]  # C-P-001-01 -> P-001
-            row = next((r for r in self.trials.ranked(problem) if r["candidate"] == what and r["full_rounded"] is not None), None)  # fmt: skip
-            return match[0] if row is None else f"{row['full_rounded']:g}"
+            row = next(
+                (r for r in self.trials.ranked(problem) if r["candidate"] == what), None
+            )
+            if row is None:
+                return match[0]
+            if row["full_rounded"] is not None:
+                return f"{row['full_rounded']:g}"
+            return f"{match[0]} ({'verdict not released yet' if row['status'] == 'under_evaluation' else 'not judged: no score'})"  # the leaderboard shows every agent both, so the note tells no one more (R-VIEW)
 
         return PLACEHOLDER.sub(value, text)
 
@@ -3167,8 +3180,12 @@ class FlowTools:
             )  # before the mark, so the hash of the mark is that of the record the professor sees
         append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip
         if a.accept:
-            failed = any(x.verdict == "fail" for x in audits_of(report, list_records(sub.notebook, Audit)))  # urgent for the professor (owner, Q-TRUST-1 (c); ``pings.route``)  # fmt: skip
-            emit(sub.events, "report.accepted_by_postdoc", report.id, f"{report.id} was accepted by the postdoc ({a.verdict})", data={"stage": report.stage, "problem": report.problem, **({"audit_failed": True} if failed else {})})  # fmt: skip
+            audits = audits_of(report, list_records(sub.notebook, Audit))
+            failed = any(
+                x.verdict == "fail" for x in audits
+            )  # urgent for the professor (owner, Q-TRUST-1 (c); ``pings.route``)
+            outcome = min((x.verdict for x in audits), key=AUDIT_RANK.get, default="none yet")  # the worst audit's verdict, as ``/needs`` shows it  # fmt: skip
+            emit(sub.events, "report.accepted_by_postdoc", report.id, f"{report.id} was accepted by the postdoc ({a.verdict}; audit {outcome})", data={"stage": report.stage, "problem": report.problem, **({"audit_failed": True} if failed else {})})  # fmt: skip
         emit(
             sub.events,
             "report.marked",

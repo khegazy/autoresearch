@@ -652,8 +652,9 @@ def test_trials_that_share_a_commit_and_overrides_are_composed_once_under_a_dead
     monkeypatch.setattr(
         rread,
         "Child",
-        lambda request, timeout, **kw: asked.append((request, timeout))
-        or real(request, timeout, **kw),
+        lambda request, timeout, **kw: (
+            asked.append((request, timeout)) or real(request, timeout, **kw)
+        ),
     )
     got = report(conf_rig, [a, b, c, d], swept=["optim.weight_decay"])
     [(request, timeout)] = asked
@@ -832,6 +833,7 @@ def test_at_phase_one_a_report_is_as_it_was(make_rig):  # noqa: F811
         "stage": "screen",
         "problem": "P-001",
     }
+    assert rig.events("report.accepted_by_postdoc")[0]["summary"].endswith("(good; audit none yet)")  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------ record_verdict
@@ -887,6 +889,7 @@ def test_acceptance_waits_for_the_audit_and_a_failed_audit_does_not_block_it(rig
         "problem": "P-001",
         "audit_failed": True,
     }
+    assert event["summary"] == "RP-001 was accepted by the postdoc (good; audit fail)"
 
 
 def test_a_passed_audit_makes_the_event_ordinary_and_a_failed_audit_makes_it_urgent(
@@ -900,6 +903,7 @@ def test_a_passed_audit_makes_the_event_ordinary_and_a_failed_audit_makes_it_urg
         write_audit_as(rig, f"RP-00{1 if stage == 'screen' else 2}", verdict=verdict)
         assert accept(rig, f"RP-00{1 if stage == 'screen' else 2}")["ok"]
     ordinary, urgent = rig.events("report.accepted_by_postdoc")
+    assert ordinary["summary"].endswith("(good; audit pass)") and urgent["summary"].endswith("(good; audit fail)")  # fmt: skip
     p = env.pinger()
     assert p.route(
         mk("report.accepted_by_postdoc", "RP-001", data=ordinary["data"])
