@@ -138,7 +138,7 @@ from autoresearch.records import (
     Report,
     Scope,
     append_decision,
-    approach_ended,
+    approach_ends,
     current_mark,
     disowned_items,
     list_records,
@@ -1526,9 +1526,9 @@ class Console:
         needs = {k: len(v) for k, v in self.needs(rec, decisions).items()}
         out = [f'<p class="{"err" if any(needs.values()) else "ok"}"><a href="/needs">Needs you</a>: {needs["approvals"]} approvals, {needs["questions"]} questions, {needs["alerts"]} alerts, {needs["reports"]} reports{f", {needs['memos']} memos" if sub.lab.lab.phase >= 3 else ""}.</p>']  # fmt: skip
         # Key figures (R10): experiments are approaches; "since the current best" counts those begun after the latest accepted verdict was released.
-        # an abandoned approach is a note replaced before it ran (D-111): no experiment, neither finished nor begun
-        approaches = [a for a in approaches if a.status != "abandoned"]
+        # an abandoned approach is a note replaced before it ran (D-111): no experiment, neither finished nor begun; one that ended (a professor's stop, D-283, or a mark) is an experiment
         ended = {a.id for a in approaches if entries.get(a.id, {}).get("flow_status", "").startswith("ended")}  # fmt: skip
+        approaches = [a for a in approaches if a.status != "abandoned" or a.id in ended]
         best_at = max((d.at for d in decisions if d.kind == "acceptance" and d.value["verdict"] == "accepted"), default=None)  # fmt: skip
         states = Counter(sub.state(x) for x in visible)
         figures = {
@@ -1718,7 +1718,7 @@ class Console:
                      f'<div class="agent"><p class="by">approach note, written by {t(a.student)}, not checked by the lab</p><p>Claim: {t(a.claim)}</p><p>First decisive test: {t(a.first_decisive_test)}</p><p>Kill criterion: {t(a.kill_criterion)}</p>{t(body, True)}<ul>{note}</ul></div>'
                      f"<h4>Summary</h4>{self.summary(a, e['summary_due'], rec)}")  # fmt: skip
             if self.sub.lab.lab.phase >= 3 and a.status in ("agreed", "student_choice_stands") and not e["flow_status"].startswith("ended"):  # fmt: skip
-                block += "<h4>Stop this approach</h4><p>The approach stops and its trials not yet finished are cancelled; its trials and findings still count. The student and the postdoc are told your reason, which is kept in the decision log.</p>" + form("/stop_approach", {"approach": a.id}, reason, ("stop this approach",))  # fmt: skip
+                block += "<h4>Stop this approach</h4><p>The approach stops and its trials not yet finished are cancelled; its trials and findings still count. The approach has ended: its student writes its handoff note and is replaced. The student and the postdoc are told your reason, which is kept in the decision log.</p>" + form("/stop_approach", {"approach": a.id}, reason, ("stop this approach",))  # fmt: skip
             out.append(f"<article>{block}</article>" if i == 0 else f"<details><summary>{t(a.id)}: {t(e['flow_status'])}</summary>{block}</details>")  # fmt: skip
         out.append("<h2>Waiting</h2><ul>" + "".join(f"<li>request {self.link(r['request'])} ({t(r['reason'])}, {t(r['status'])})</li>" for r in v["requests"]))  # fmt: skip
         out.append("".join(f"<li>approval {t(r)}</li>" for r in v["approvals_waiting"]) + "</ul><h2>Reports</h2><ul>" + "".join(f"<li>{t(r)}: {t(m or 'no mark yet')}</li>" for r, m in v["report_marks"].items()) + "</ul>")  # fmt: skip
@@ -1816,14 +1816,21 @@ class Console:
                 facts["findings kept, tagged"] = ", ".join(f.id for f in rec(Finding) if set(f.evidence_trial_ids) & set(tagged["refinement_reversed"])) or "none"  # fmt: skip
         out.append("<h2>Summary</h2><p class=\"by\">composed by the lab from its records</p><table>" + "".join(f"<tr><th>{t(k)}</th><td>{t(v)}</td></tr>" for k, v in facts.items()) + "</table>")  # fmt: skip
         if isinstance(record, Approach):
-            for report in rec(Report):
-                mark = current_mark(decisions, report.id)
+            reports = {r.id: r for r in rec(Report)}
+            for end, d in approach_ends(reports.values(), decisions):
+                if end != ident:
+                    continue
                 if (
-                    report.approach == ident
-                    and mark is not None
-                    and approach_ended(report, mark)
-                ):  # an ended approach: the report that ended it comes first
-                    out.append(f'<div class="agent"><p class="by">report {t(report.id)} ({t(report.stage)}) that ended the approach, marked {t(mark.value)}; written by {t(report.originator)}, not checked by the lab</p><p>{t(self.flow.fill(report.claim))}</p>{t(self.flow.fill(report.summary), True)}</div>')  # fmt: skip
+                    d.kind != "mark"
+                ):  # stopped by the professor (D-283): no report ended it
+                    out.append(
+                        f'<p class="by">{"reversed" if d.kind == "refinement_reversal" else "stopped"} by the professor: {t(d.reason)}</p>'
+                    )
+                    continue
+                report = reports[
+                    d.target
+                ]  # an ended approach: the report that ended it comes first
+                out.append(f'<div class="agent"><p class="by">report {t(report.id)} ({t(report.stage)}) that ended the approach, marked {t(d.value)}; written by {t(report.originator)}, not checked by the lab</p><p>{t(self.flow.fill(report.claim))}</p>{t(self.flow.fill(report.summary), True)}</div>')  # fmt: skip
             out.append(self.summary(record, e["summary_due"], rec))
             ranked = [
                 c

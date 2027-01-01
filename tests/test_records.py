@@ -677,6 +677,30 @@ def test_the_current_mark_is_the_latest_mark_of_the_target(nb):
     )
 
 
+def test_approach_ends_lists_every_ending_mark_and_every_stop(nb):
+    """D-050, D-283: the rule reads the current mark of each report and the stop decisions; a superseded mark and a non-ending mark end nothing."""
+    from types import SimpleNamespace
+
+    log = JsonlLog(nb / "decisions.jsonl")
+    reports = [SimpleNamespace(id=f"RP-00{n}", approach=f"A-00{a}", stage=stage) for n, (a, stage) in enumerate([(1, "screen"), (1, "close"), (2, "close"), (3, "screen"), (4, "screen")], 1)]  # fmt: skip
+    marks = [("RP-001", "rejected_by_professor"), ("RP-002", "approved_by_professor"), ("RP-003", "approved_by_professor"), ("RP-003", "sent_back_by_professor"), ("RP-004", "approved_by_professor")]  # fmt: skip
+    for (
+        target,
+        value,
+    ) in marks:  # RP-003's ending mark is superseded; RP-004 approves a report that is not a closing one
+        append_decision(log, kind="mark", by="professor", value=value, reason="r", target=target, record_sha256=SHA)  # fmt: skip
+    for kind, target in (("approach_stop", "A-005"), ("refinement_reversal", "A-006")):
+        append_decision(log, kind=kind, by="professor", target=target, value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    ends = records.approach_ends(reports, read_decisions(log.path))
+    assert sorted((a, d.kind, d.target) for a, d in ends) == [
+        ("A-001", "mark", "RP-001"),
+        ("A-001", "mark", "RP-002"),  # one approach, two ending reports
+        ("A-005", "approach_stop", "A-005"),
+        ("A-006", "refinement_reversal", "A-006"),
+    ]
+    assert records.approach_ends([], []) == []
+
+
 def test_a_truncated_decision_tail_is_cut_by_the_next_writer_and_skipped_by_readers(nb):
     path = nb / "decisions.jsonl"
     log = JsonlLog(path)

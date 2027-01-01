@@ -5751,3 +5751,68 @@ quiet moment instead.
   cleared in a lab that runs without the owner is Q-PERM-2.
 - **Reverse if:** the owner answers Q-PERM-2 with (b) or (c); the role sentences about the owner's terminal then change
   with it.
+
+**D-283. A professor's stop ends an approach: the student hands off and is replaced (lead, 1 Jan 2027; follows D-050, D-264, D-279).**
+- **What the third graduation run showed.** At the wind-down of run 3 the stand-in stopped two approaches that had no scored
+  trial yet (the console's "stop this approach", D-264). Their students could not end them. A closing report that names no
+  trial cannot be accepted by the postdoc, so it never reached the professor for a mark, and `write_handoff` asked for a
+  report the professor had rejected or an approved closing report. Two handoff notes were never written, and a student in
+  that state can never be replaced in the normal way. The stand-in's experience report names it as the second thing to
+  change.
+- **Decision.** An approach the professor stopped (`approach_stop`), and a refinement the professor reversed
+  (`refinement_reversal`, the same stop), has ended, exactly as one ended by a rejecting mark or an approved closing
+  report. Its student writes its handoff note, which needs no closing report, and is then replaced by a fresh student, as
+  after every approach (D-050). This replaces a detail of D-264 as built, under which the stopped student kept its session,
+  owed no note and could propose another approach; that detail was the lead's and not an owner decision.
+- **One rule.** `records.approach_ends(reports, decisions)` returns every end as the approach and the decision that made
+  it (the professor's current ending mark, or the stop decision), and replaces `approach_ended(report, mark)`. The Stop
+  gate, `flow_status`, the board, `write_handoff`, the closing of a replaced student's approaches, `tag_work`,
+  `finish_problem`, the refinement memo, the approach page and `summary_due` all read it. The stop is read from the
+  decision log, which labs already run hold, so nothing is migrated.
+- **What a reader sees.** The approach shows as "ended (stopped by the professor)" with the task "writing the handoff
+  note". The stop news tells the student to write the note and that no closing report is needed; the text before the
+  professor's reason is kept short, because an event summary is cut at 200 characters. `finish_problem` still lists reports
+  only, so a stop is never named there. The key figures of the console count a stopped approach as a finished experiment.
+- **Two texts corrected with it.** The restart event said "0 of 92 agents were not resumed", where 92 was the number of
+  all session records ever made; it now says how many agents could not be resumed and names them. The ping for a refused
+  tool call said "the student is to ask the postdoc" for any agent; for an agent that is not a student it now says that only
+  the owner can allow the call, at the agent's terminal (D-282).
+- **After the first review (no high finding, two medium).** (1) The Stop gate let a student rest once its approach had
+  ended, before the handoff note existed; this was already so after a rejecting mark, and the change had extended it to a
+  stop. The gate now blocks a student that owns an ended approach, for every kind of end, with "Write the handoff note
+  for A-nnn: call write_handoff", until the note is written (`Submission.leaving`); the specification said "the
+  student cannot go idle or start a new intent without it", and the first half is now what the code does. A student that moved to another
+  problem keeps its own rules. (2) The stop news left about 48 characters for the professor's reason. The news line is
+  now short, and the whole reason travels as the event's text (`AGENT_TEXT["work.tagged"]`, up to 1500 characters) to the
+  student and the postdoc, with ids of hidden runs masked; the decision log keeps the reason as written. Also corrected:
+  the approach page says "reversed by the professor" for a reversal, the rehearsal marker of the restart event comes
+  before the agent names, and the console's design page no longer describes the old behaviour.
+- **After the second review (one high finding, one medium).** (1) An existing test still expected the old gate and
+  failed; it is corrected, and every test file that calls the Stop gate was run again. (2) A student that accepted a move
+  to another problem after a stop lost the note of the stopped approach and was never replaced, because the move counted
+  only approaches that were not `abandoned`; it now counts an abandoned approach that has ended, by the same rule. Also:
+  the gate does not ask for the note while a candidate of the student is still under hidden evaluation (the note has to
+  tell the verdict), and the gate and `write_handoff` read the rule over all reports, so the successor of an approach
+  whose inherited report is later rejected is asked for the note and may write it. The specification's Stop rule table
+  states the gate as built.
+- **After the third review (no high finding, one medium, about a text).** The entry and the specification claimed that a
+  student cannot start a new intent without the note. The code never refused that, for any kind of end: `post_intent`
+  and `write_approach_note` refuse only a student that is leaving or owes a note after a move. The texts now say what
+  is enforced: the student cannot go idle without the note, and an approach it proposes before the note is abandoned
+  when it is replaced if it is still `proposed`, and handed to the successor if the postdoc agreed to it meanwhile. The
+  exception for a pending verdict is worded as built (any candidate of the student). Two tests were added: a
+  successor's first stop is not asked for a note of its predecessor's ended approach, and the gate asks for the note
+  once the verdict is released.
+- **After the fourth review (no high or medium finding, one low, about a text).** The sentence above first said that
+  every approach proposed before the note is abandoned; only one still `proposed` is, as the specification's row
+  already said.
+- **Known limits, left as they are.** A student with two ended approaches on two problems is asked for one note only,
+  as before for two rejecting marks. `write_handoff` accepts a note for an ended approach while its candidate is under
+  evaluation, though the gate lets that student rest until the verdict.
+- **A lab run under the old behaviour.** A student that proposed a new approach after a stop is now asked for the note of
+  the stopped one first; it is then replaced, and the lab hands its live approach to the successor as it does for any
+  replaced student.
+- **Not changed.** A report that names no trial still cannot be accepted, and no new way brings such a report to the
+  professor. A stopped approach still owes no summary.
+- **Reverse if:** the owner wants a stopped student to keep its session; the stop would then need its own way to record
+  what the student learned.

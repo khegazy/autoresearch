@@ -1191,7 +1191,7 @@ async def serve(
         rehearsal = (
             lab.lab_manager.agent_command is not None
         )  # the owner is told in the one event of every start
-        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} agent{'s' * (len(problems) != 1)} could not be resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else "") + (": " + ", ".join(sorted(problems)) if problems else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.

@@ -3223,6 +3223,15 @@ def test_a_lab_tool_call_refused_by_claude_codes_check_is_told_to_the_professor_
         f.write(refusal(5, "mcp__lab__submit_report", "Deception or Mistreatment of Humans", time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(two.clock.now - 30))))  # fmt: skip
     two.control.watchdog_cycle()
     assert len(two.events("agent.tool_refused")) == 2
+    # Only a student can ask the postdoc; for any other agent the ping says the owner allows it.
+    folder = two.sessions.work_dir(POSTDOC) / "home" / ".claude" / "projects" / "w"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{two.sessions.read_record(POSTDOC).session_id}.jsonl").write_text(refusal(6, "mcp__lab__submit_report", "Far Future", "2026-12-20T18:21:00.000Z"))  # fmt: skip
+    two.control.watchdog_cycle()
+    (postdoc,) = [
+        e for e in two.events("agent.tool_refused") if e["subject"] == POSTDOC
+    ]
+    assert postdoc["summary"] == f"Claude Code's safety check refused 1 lab tool call of {POSTDOC} (submit_report); only the owner can allow it, at the agent's terminal."  # fmt: skip
 
 
 # ------------------------------------------------- D-160: repeated idle pings, the stall pause, the heartbeat

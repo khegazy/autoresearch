@@ -195,8 +195,18 @@ def test_a_problem_whose_only_approach_was_rejected_can_be_finished(tmp_path):
     lab = make_phase1(tmp_path)
     mark(
         lab, "RP-054", value="rejected_by_professor", stage="full"
-    )  # a rejected report ends its approach (``approach_ended``)
+    )  # a rejected report ends its approach (``approach_ends``)
     assert file(lab, reports=("RP-054",))["ok"]
+
+
+def test_a_stop_is_not_a_report_that_finish_problem_accepts(tmp_path):
+    """D-283: a stop ends an approach but names no report, so the request cannot list it, and a stopped approach's other reports do not count either."""
+    lab = make_phase1(tmp_path)
+    mark(
+        lab, "RP-050", value="accepted_by_postdoc", stage="full"
+    )  # a report of A-001, not an ending one
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-001", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    assert "ended an approach" in refused(lab, POSTDOC, "finish_problem", "invalid", problem="P-001", reports=["RP-050"], reason="done")  # fmt: skip
 
 
 def test_a_note_proposed_before_the_finish_is_not_agreed_after_it_and_the_step_abandons_it(

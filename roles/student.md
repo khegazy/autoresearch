@@ -280,7 +280,7 @@ must come from the scorer.
   match another), explain it in a comment where it lives, saying what it is and why, and keep a list of such traps
   for your handoff note. *Why:* a fresh agent takes over your approach at its end, and a trick that only you know
   about will cost it days.
-- When your approach has ended (the professor approved your closing report, or marked a report of it `rejected_by_professor`), and before you
+- When your approach has ended (the professor approved your closing report, or marked a report of it `rejected_by_professor`, or the professor stopped it: the news says so, and no closing report is needed), and before you
   go idle, call the lab tool `write_handoff` for it, which rewrites the problem's one handoff note: start from the current note, keep what still holds, remove what
   your work proved wrong, and add what you learned, your next ideas, the traps in your code, and your open items.
   Keep it short enough that the next agent can read it in full (the tool refuses a note that is too long, or one

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from autoresearch.control import progress_times
 from autoresearch.durable import read_jsonl
-from autoresearch.pings import REPLY_CHARS
+from autoresearch.pings import REPLY_CHARS, emit
 from autoresearch.records import (
     Alert,
     Approach,
@@ -1901,6 +1901,60 @@ def test_a_student_writes_the_problems_one_handoff_note_when_its_approach_has_en
     assert "handoff" in refused(
         lab, lab.agent, "write_approach_note", "invalid", **APPROACH
     )
+
+
+def stop(lab, approach, event=True):
+    """Stop ``approach`` as ``FlowTools.tag_work`` records it: the decision, the news (unless ``event`` is false) and the approach ``abandoned``."""
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target=approach, value={"node_hours_milli": 0, "trials": 0}, reason="not promising")  # fmt: skip
+    if event:
+        emit(lab.events, "work.tagged", approach, "the professor stopped it", data={"agent": [lab.agent.lab_id], "tag": "approach_stop"})  # fmt: skip
+    write_record(lab.notebook, find_record(lab.notebook, Approach, approach)[0].model_copy(update={"status": "abandoned"}))  # fmt: skip
+
+
+def test_a_stopped_approach_with_no_trial_takes_its_handoff_note_and_its_student_is_finished(tmp_path):  # fmt: skip
+    """D-283: the professor's stop ends the approach with no report at all (two live approaches were stopped before a scored trial)."""
+    lab = lab_with(tmp_path)
+    a = propose(lab)
+    lab.call(POSTDOC, "agree_approach", approach=a, decision="agreed")
+    assert "or the professor stopped it" in refused(lab, lab.agent, "write_handoff", "invalid", approach=a, **NOTE)  # fmt: skip
+    stop(lab, a)
+    assert not list_records(lab.notebook, Report) and not lab.view.finished_students()  # fmt: skip
+    assert lab.call(lab.agent, "write_handoff", approach=a, **NOTE) == {"ok": True, "handoff": "HO-P-001", "path": "problems/P-001/handoff.md"}  # fmt: skip
+    assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
+
+
+def test_an_approach_ended_by_a_report_of_its_earlier_student_is_noted_by_its_successor(
+    tmp_path,
+):
+    """The one rule reads every report: the report that ended A-001 was written by student1-g1, but A-001 was handed to student2-g1, which is blocked on the note and may write it."""
+    lab = lab_with(tmp_path)
+    ended(lab)
+    write_record(lab.notebook, find_record(lab.notebook, Approach, "A-001")[0].model_copy(update={"student": PEER.lab_id}))  # fmt: skip
+    body = lab.route(PEER, "GET", "/lab/v1/hooks/stop")[1]
+    assert body == {"decision": "block", "reason": "Write the handoff note for A-001: call write_handoff."}  # fmt: skip
+    assert lab.call(PEER, "write_handoff", approach="A-001", **NOTE)["ok"]
+
+
+def test_a_student_whose_ended_approachs_candidate_awaits_the_verdict_may_rest_first(
+    tmp_path,
+):
+    """The note must tell the verdict, so the gate does not ask for it until ``verdict.released`` wakes the student."""
+    lab = lab_with(tmp_path)
+    ended(lab)
+    cid = candidate(lab)
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "allow"
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=cid, value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1] == {"decision": "block", "reason": "Write the handoff note for A-001: call write_handoff."}  # fmt: skip
+
+
+def test_a_lab_stopped_before_the_change_reads_the_stop_as_an_end(tmp_path):
+    """Labs already run hold only the decision and an abandoned approach (no new field, no event): the handoff is accepted all the same."""
+    lab = lab_with(tmp_path)
+    a = propose(lab)
+    lab.call(POSTDOC, "agree_approach", approach=a, decision="agreed")
+    stop(lab, a, event=False)
+    assert lab.call(lab.agent, "write_handoff", approach=a, **NOTE)["ok"]
+    assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
 
 
 @pytest.mark.parametrize(

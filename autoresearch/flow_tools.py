@@ -95,7 +95,7 @@ from autoresearch.records import (
     Verdict,
     WaitsOn,
     append_decision,
-    approach_ended,
+    approach_ends,
     current_mark,
     disowned_items,
     glob_records,
@@ -1072,7 +1072,7 @@ class FlowTools:
         An intent and an approach carry the three structured fields (an approach that names an intent is represented by the intent); a report
         or a finding only those its tags fit (``components`` as ``component_changed``, ``method_families`` as ``method_family``); an idea
         note or an idea card only text. A report is searched once the postdoc marked it other than returned, a finding shows its claim only once released.
-        An intent or an approach is ``active`` while its approach is neither abandoned nor ended (:func:`approach_ended`) and its owner is not replaced
+        An intent or an approach is ``active`` while its approach is neither abandoned nor ended (:func:`approach_ends`: a rejected or closed report, or the professor's stop, D-283) and its owner is not replaced
         (as in :meth:`LabView.students_on`); an intent whose approach is not written yet, while it is its author's newest. ``mark`` is the report's current mark or the record's status.
         """
         sub = self.sub
@@ -1080,7 +1080,7 @@ class FlowTools:
         reports = [(r, current_mark(decisions, r.id)) for r in list_records(sub.notebook, Report)]  # fmt: skip
         approaches, intents = list_records(sub.notebook, Approach), list_records(sub.notebook, Intent)  # fmt: skip
         replaced = {o for o in {*(a.student for a in approaches), *(i.author for i in intents)} if sub.agent_state(o) == "replaced"}  # fmt: skip
-        dead = {r.approach for r, m in reports if m and approach_ended(r, m)} | {a.id for a in approaches if a.status == "abandoned" or a.student in replaced}  # fmt: skip
+        dead = {a for a, _ in approach_ends([r for r, _ in reports], decisions)} | {a.id for a in approaches if a.status == "abandoned" or a.student in replaced}  # fmt: skip
         newest = {
             i.author: i.id for i in intents
         }  # ids are zero-padded, so the path order of :func:`list_records` is the id order
@@ -1604,7 +1604,7 @@ class FlowTools:
         ids = self.close_request(old, summary=CLOSED_BY_REPLACE)
         closed = f"; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}" if ids else ""  # fmt: skip
         marks = read_decisions(self.sub.decisions.path)
-        ended = {r.approach for r in list_records(self.sub.notebook, Report) if (m := current_mark(marks, r.id)) and approach_ended(r, m)}  # fmt: skip
+        ended = {a for a, _ in approach_ends(list_records(self.sub.notebook, Report), marks)}  # fmt: skip
         open_ = [a for a in list_records(self.sub.notebook, Approach) if a.student == old and a.status != "abandoned" and a.id not in ended]  # fmt: skip
         handed = [a for a in open_ if a.status != "proposed"]
         for a in open_:  # a note still in its objection window is abandoned: its request was closed above, so no one would review it (D-251 review)
@@ -1794,9 +1794,9 @@ class FlowTools:
     def write_handoff(self, agent: Agent, a: WriteHandoff) -> dict[str, Any]:
         """Rewrite the problem's one running handoff note at the end of the caller's approach (G30, spec Sec. 3.3 ``handoff``; R5-31, D-050).
 
-        The note is refused unless the approach is the caller's and has ended: a report of it was marked
-        ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close`` (the same end as the
-        Stop gate's). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
+        The note is refused unless the approach is the caller's and has ended (:func:`~autoresearch.records.approach_ends`, the one rule, also the Stop
+        gate's): a report of it was marked ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close``, or the professor stopped it
+        (``approach_stop``, or ``refinement_reversal``), which needs no report (D-283). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
         approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
@@ -1806,11 +1806,10 @@ class FlowTools:
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
         decisions = read_decisions(sub.decisions.path)
-        ended = any(r.approach == approach.id and (m := current_mark(decisions, r.id)) is not None and approach_ended(r, m) for r in list_records(sub.notebook, Report) if r.originator == agent.lab_id)  # fmt: skip
-        if not ended:
+        if approach.id not in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}:  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
             evaluating = self.view.evaluating(approach=approach.id)
             why = f"its candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so finish the approach first. " if evaluating else ""  # fmt: skip
-            raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor")  # fmt: skip
+            raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor, or the professor stopped it")  # fmt: skip
         fields = {
             n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
         }
@@ -3300,11 +3299,11 @@ class FlowTools:
         - ``refinement_reversal`` (``target`` a refinement approach that has not ended): the decision (value: what the approach spent, the one counter of gate 8a,
           so the write-off is that charge at the reversal, and nothing is refunded; a later accounting may move the approach's current charge), the approach ``abandoned`` (it stops, and gate 1 refuses its trials), its trials that
           are not yet finished cancelled (before the charge is read: a cancelled trial gives its reservation back), and the news to its student and to every student whose ``use``, ``test`` or ``stop`` response rests on a finding
-          of its trials (the findings are kept; they are tagged because their evidence is).
+          of its trials (the findings are kept; they are tagged because their evidence is). The refinement has ended (D-283): its student writes its handoff note and is replaced, as after a stop.
         - ``approach_stop`` (``target`` any approach that is ``agreed`` or ``student_choice_stands`` and has not ended): the same stop as a reversal (the decision with what the
           approach had spent, the approach ``abandoned`` so gate 1 refuses its trials, its unfinished trials cancelled), but nothing is written off or tagged: its trials and findings keep
-          counting. The news, with the professor's reason, goes to its student and to the postdoc. Its student keeps its session and may propose another approach; no handoff note is
-          asked for, because that follows a report the professor rejected (D-050).
+          counting. The news, with the professor's reason, goes to its student and to the postdoc (the summary is short, because an event summary is cut to 200 characters; the whole reason, with hidden ids masked, is the event's ``text``, which news lines say in full). The approach has ended, as one ended by a mark (D-283, :func:`~autoresearch.records.approach_ends`):
+          its student writes its handoff note (:meth:`write_handoff`; no closing report is needed) and is then replaced by a fresh student (D-050, R5-30).
         - ``alert_hold`` (``target`` an open alert): the decision, value the finished ``agent`` trials whose commit holds the suspect version
           (:meth:`~autoresearch.submission.Submission.alert_holds`, the test of gate 10), and the news to their students. Refused if there are none.
           A trial still running then is held when it finishes (:meth:`~autoresearch.submission.Submission.tags` applies the test again).
@@ -3328,7 +3327,7 @@ class FlowTools:
         if kind in ("refinement_reversal", "approach_stop"):
             approach, _ = sub.find(Approach, target)
             marks = read_decisions(sub.decisions.path)
-            if (kind == "refinement_reversal" and approach.refines is None) or approach.status not in ("agreed", "student_choice_stands") or any(r.approach == target and (m := current_mark(marks, r.id)) and approach_ended(r, m) for r in list_records(sub.notebook, Report)):  # fmt: skip
+            if (kind == "refinement_reversal" and approach.refines is None) or approach.status not in ("agreed", "student_choice_stands") or any(a == target and d.kind == "mark" for a, d in approach_ends(list_records(sub.notebook, Report), marks)):  # fmt: skip  # a stop's own decision must not refuse the repeat of a stop a crash cut short
                 raise Refusal("invalid", f"{target} is not {'a refinement' if kind == 'refinement_reversal' else 'an approach'} that is still running")  # fmt: skip
             if kind == "approach_stop" and not reason:
                 raise Refusal("invalid", "stopping an approach needs a reason")
@@ -3351,12 +3350,12 @@ class FlowTools:
                 kind == "approach_stop"
             ):  # nothing is tagged: the approach stopped, its work stands
                 tagged, students = [], {approach.student, "postdoc"}
-                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours: {reason}"  # fmt: skip
+                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours; it has ended, so {approach.student} writes its handoff note (write_handoff; no closing report)."  # fmt: skip
             else:
                 tagged = sorted(t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent")  # fmt: skip
                 evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
                 students = {approach.student, *(k for f in evidence for k, v in f.responses.items() if v.response in RELIED)}  # fmt: skip
-                summary = f"the refinement {target} was reversed: it stops, its {milli / 1000:g} node-hours spent at the reversal are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
+                summary = f"the refinement {target} was reversed and has ended, so {approach.student} writes its handoff note; its {milli / 1000:g} node-hours are written off, and its trials and findings ({', '.join(f.id for f in evidence) or 'none'}) no longer count"  # fmt: skip
         elif kind == "alert_hold":
             alert, _ = sub.find(Alert, target)
             if alert.id in sub.cleared_alerts(
@@ -3386,7 +3385,11 @@ class FlowTools:
         if stops and prior is None:  # the decision, then the news, then the record, which makes the approach no longer running: a crash between them leaves the call to be repeated, which decides once and tells once  # fmt: skip
             append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
         if students and not (stops and any(e["event"] == "work.tagged" and e["subject"] == target and e["data"].get("tag") == kind for e in read_jsonl(sub.events.path))):  # fmt: skip
-            emit(sub.events, "work.tagged", target, summary, data={"agent": sorted(students), "tag": kind})  # fmt: skip
+            # A stop or reversal carries the professor's whole reason as the event's text (news lines say it in full, ``AGENT_TEXT``), with hidden ids masked as for a mark's reason.
+            text = (
+                {"text": HIDDEN_ID.sub("<hidden>", reason)} if stops and reason else {}
+            )
+            emit(sub.events, "work.tagged", target, summary, data={"agent": sorted(students), "tag": kind, **text})  # fmt: skip
         if stops:
             self.rewrite(approach.model_copy(update={"status": "abandoned"}))
         return {"tagged": tagged}
@@ -3468,9 +3471,9 @@ class FlowTools:
         )
 
     def approach_in_progress(self, student: str) -> str | None:
-        """Return the id of an approach of ``student`` that is neither abandoned nor ended (:func:`approach_ended`: closed, Bad or rejected), else ``None``; a moving student has none."""
+        """Return the id of an approach of ``student`` that is neither abandoned nor ended (:func:`approach_ends`: closed, Bad, rejected or stopped by the professor, D-283), else ``None``; a moving student has none."""
         marks = read_decisions(self.sub.decisions.path)
-        ended = {r.approach for r in list_records(self.sub.notebook, Report) if (m := current_mark(marks, r.id)) and approach_ended(r, m)}  # fmt: skip
+        ended = {a for a, _ in approach_ends(list_records(self.sub.notebook, Report), marks)}  # fmt: skip
         return next((a.id for a in list_records(self.sub.notebook, Approach) if a.student == student and a.status != "abandoned" and a.id not in ended), None)  # fmt: skip
 
     def propose_move(self, agent: Agent, a: ProposeMove) -> dict[str, Any]:
@@ -3555,7 +3558,8 @@ class FlowTools:
         # and its session is kept if one of those problems waits on the new one now (owner, Q-PLAN-10 (c)): read here, once, so a wait set or
         # cleared after the student agreed changes nothing.
         noted = sub.noted(move.student)
-        due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and x.status != "abandoned" and x.id not in noted]  # fmt: skip
+        ended = {a for a, _ in approach_ends(list_records(sub.notebook, Report), read_decisions(sub.decisions.path))}  # fmt: skip
+        due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and (x.status != "abandoned" or x.id in ended) and x.id not in noted]  # fmt: skip
         keeps = any(move.to_problem in {w.problem for w in sub.find(Problem, p)[0].waits_on} for p in left)  # fmt: skip
         # The decision, then the news, then the record: a crash leaves the proposal open and the repeated answer writes what is missing (the
         # news may then come twice, with the same answer). An answer that differs from the decision is refused, so no two answers are ever told.
@@ -3681,9 +3685,10 @@ class FlowTools:
     def finish_problem(self, agent: Agent, a: FinishProblem) -> dict[str, Any]:
         """Ask the professor to finish a problem as a whole: a ``problem_finished`` approval request naming the reports of it that ended an approach (D-279).
 
-        A report ends an approach when the professor approved it as a closing report or rejected it (``approach_ended``, D-050); only this
+        A report ends an approach when the professor approved it as a closing report or rejected it (``approach_ends``, D-050); only this
         request, once approved, finishes the problem (``Submission.closed_problems``). Refused (``invalid``): a problem that is finished
         already, a report listed twice, and a report that is not a report of the problem that ended an approach (an unknown one is ``not_found``).
+        A professor's stop ended an approach too (D-283) but names no report, so it is never a report listed here.
         """
         sub = self.sub
         problem, body = sub.find(Problem, a.problem)
@@ -3691,14 +3696,11 @@ class FlowTools:
             raise Refusal("invalid", f"{problem.id} is finished already")
         if len(set(a.reports)) < len(a.reports):
             raise Refusal("invalid", "list each report once")
-        marks = read_decisions(sub.decisions.path)
+        ends = approach_ends(list_records(sub.notebook, Report), read_decisions(sub.decisions.path))  # fmt: skip
+        ending = {d.target for _, d in ends if d.kind == "mark"}
         for report_id in a.reports:
             report, _ = sub.find(Report, report_id)
-            if (
-                report.problem != problem.id
-                or not (mark := current_mark(marks, report_id))
-                or not approach_ended(report, mark)
-            ):
+            if report.problem != problem.id or report_id not in ending:
                 raise Refusal("invalid", f"{report_id} is not a report of {problem.id} that ended an approach (an approved closing report, or a report the professor rejected)")  # fmt: skip
         return self.ask_approval(
             agent,
@@ -3976,11 +3978,8 @@ class FlowTools:
             if getattr(approaches.get(item.approach), "refines", None) is None:
                 raise Refusal("invalid", f"{item.approach} is not a refinement")
         decisions = read_decisions(sub.decisions.path)
-        reports = [
-            (r, current_mark(decisions, r.id))
-            for r in list_records(sub.notebook, Report)
-        ]
-        by_report = {r.approach: f"Ended by report {r.id}, marked {m.value}." for r, m in reports if m and approach_ended(r, m)}  # fmt: skip
+        ends = approach_ends(list_records(sub.notebook, Report), decisions)
+        by_report = {a: f"Ended by report {d.target}, marked {d.value}." for a, d in ends if d.kind == "mark"}  # fmt: skip
         over = {
             o.id
             for o in approaches.values()
@@ -4000,8 +3999,8 @@ class FlowTools:
             if m.created_at <= seen
             for x in m.refinements_ended
         }
-        reversed_ = {d.target for d in decisions if d.kind == "refinement_reversal"}
-        stopped = {d.target for d in decisions if d.kind == "approach_stop"}
+        reversed_ = {a for a, d in ends if d.kind == "refinement_reversal"}
+        stopped = {a for a, d in ends if d.kind == "approach_stop"}
         ended = [{"approach": o, "reason": "Reversed by the professor." if o in reversed_ else "Stopped by the professor." if o in stopped else by_report.get(o, "Abandoned with no report and no reversal.")} for o in sorted(over - reported) if sub.spent(kinds={"agent"}, approach=o)[1]]  # fmt: skip
         underway = [*(x.model_dump() for x in a.refinements_underway), *({"approach": x, "reason": "listed by the lab: the postdoc did not list this refinement"} for x in live if x not in listed)]  # fmt: skip
         texts = [

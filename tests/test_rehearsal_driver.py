@@ -657,12 +657,12 @@ def test_case_1_kills_serve_once_however_often_the_stage_runs(prepared, monkeypa
 
     monkeypatch.setattr(rr, "lab_cli", start_again)
     with pytest.raises(
-        rr.StageError, match="0 agents were not resumed"
+        rr.StageError, match="0 agents could not be resumed"
     ):  # the restart event is not there: the stage waits and fails
         rr.flow(rig.ctx)
     assert rig.run_count("kill", "-KILL", str(first)) == 1 and started[0] == "start"
     second = started[1]
-    with pytest.raises(rr.StageError, match="0 agents were not resumed"):
+    with pytest.raises(rr.StageError, match="0 agents could not be resumed"):
         rr.flow(rig.ctx)
     assert rig.run_count("kill", "-KILL") == 1  # not again, and the new serve lives
     assert os.path.exists(f"/proc/{second}") and started.count("start") == 1
@@ -1528,7 +1528,7 @@ def lab_after_case_1(
     def start_again(ctx_, command, *args, **kwargs):  # the real `start` is replaced
         if command == "start":
             rig.serve(sockets)
-            rig.event("lab_manager.restarted", "rehearsal", "the lab manager restarted; 0 of 4 agents were not resumed")  # fmt: skip
+            rig.event("lab_manager.restarted", "rehearsal", "the lab manager restarted; 0 agents could not be resumed")  # fmt: skip
             for agent in rr.CAST:
                 rig.agent_record(agent, stop_reason="lab_restart", stopped_mid_turn=True, stopped_at="2999-01-01T00:00:00Z")  # fmt: skip
 

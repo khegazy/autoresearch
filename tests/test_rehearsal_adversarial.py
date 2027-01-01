@@ -270,7 +270,7 @@ def test_start_waits_until_every_scripted_program_has_begun(prepared, monkeypatc
     rig.event(
         "lab_manager.restarted",
         "rehearsal",
-        "the lab manager restarted; 0 of 4 agents were not resumed",
+        "the lab manager restarted; 0 agents could not be resumed",
     )
     (rig.ctx.lab / "standin" / "home" / "materials").mkdir(parents=True)
     monkeypatch.setattr(rr, "lab_cli", lambda *a, **k: "")

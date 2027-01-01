@@ -1669,14 +1669,24 @@ def reports_awaiting_professor(
     ]
 
 
-def approach_ended(report: Report, mark: Decision) -> bool:
-    """Say whether ``mark`` on ``report`` ended its approach (D-050): the professor rejected it, or approved a closing report.
+def approach_ends(
+    reports: Iterable[Report], decisions: list[Decision]
+) -> list[tuple[str, Decision]]:
+    """Return every end of an approach as ``(approach id, the deciding decision)``: the one rule of "ended" (D-050, D-283).
 
-    The one rule of the Stop gate (``LabView.stop``), of ``FlowTools.write_handoff`` and of ``Submission.summary_due``.
+    An approach ends in two ways. (1) The professor's current mark on one of its reports is ``rejected_by_professor``, or is
+    ``approved_by_professor`` on a report of stage ``close`` (a superseded mark does not count, :func:`current_mark`); the decision is that
+    mark. (2) The professor stopped it: a ``approach_stop`` decision, or a ``refinement_reversal`` decision, whose target is the approach;
+    it needs no report. The result is a list of pairs because one approach can have two ending reports. The callers are the Stop gate
+    (``LabView.stop``), ``flow_status``, the board, ``FlowTools.write_handoff``, ``close_replaced``, ``tag_work``, ``approach_in_progress``,
+    ``finish_problem``, the refinement memo, the approach page and ``Submission.summary_due``.
     """
-    return mark.value == "rejected_by_professor" or (
-        mark.value == "approved_by_professor" and report.stage == "close"
-    )
+    ends = [(d.target, d) for d in decisions if d.kind in ("approach_stop", "refinement_reversal")]  # fmt: skip
+    for r in reports:
+        m = current_mark(decisions, r.id)
+        if m and (m.value == "rejected_by_professor" or (m.value == "approved_by_professor" and r.stage == "close")):  # fmt: skip
+            ends.append((r.approach, m))
+    return ends
 
 
 def finished_problems(

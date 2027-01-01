@@ -111,7 +111,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "method.disagreement": ("professor", False, "research"),
     "budget.80_percent": ("professor", False, "research"),
     "agent.no_progress": ("professor", False, "research"),
-    "agent.tool_refused": ("professor", False, "research"),  # Claude Code's auto-mode check refused an agent's lab tool call; the student also asks the postdoc (``Control.watchdog_cycle``; Q-PERM-1, D-108)
+    "agent.tool_refused": ("professor", False, "research"),  # Claude Code's auto-mode check refused an agent's lab tool call; a student also asks the postdoc, any other agent waits for the owner (``Control.watchdog_cycle``; Q-PERM-1, D-108)
     "agent.idle": ("professor", True, "research"),  # a running student had no turn for ``student_idle_hours``: news for the postdoc, which checks on it (``Control.idle``; Q-FLOW-3)
     "lab.idle": ("professor", True, "research"),  # nothing in flight and no student's turn for ``lab_idle_minutes`` (``Control.idle``; Q-FLOW-3); repeated every ``idle_repeat_minutes`` (D-160)
     "lab.stalled": ("professor", True, "research"),  # nothing in flight and no running student's progress for half of ``stall_pause_hours``; the lab pauses itself at the whole time (``Control.idle``; D-160)
@@ -218,6 +218,7 @@ AGENT_TEXT = {
     "intent.notice": "The peer's words",
     "key_finding.released": "The claim",
     "finding.retracted": "The reason",
+    "work.tagged": "The professor's reason",
     "finding.asked": "The question",
     "finding.answered": "The answer",
     "move.proposed": "The postdoc's reason",

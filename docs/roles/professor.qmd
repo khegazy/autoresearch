@@ -16,7 +16,7 @@ In [How research flows through the lab](../design/research_flow.qmd) the profess
 chain. The professor opens research problems, sets the lab's rules in the private repository, approves
 requests that go beyond what the postdoc may grant, answers questions, and marks reports as approved,
 rejected or sent back. In the code, an approved report that closes an approach ends that approach, and a
-rejected report also ends it (`autoresearch/lab_view.py`, `approach_ended`, lines 93 to 100; the
+rejected report also ends it, as does the professor's stop of one approach on the console (`autoresearch/records.py`, `approach_ends`; the
 research-flow page notes that its charts draw this differently).
 
 In a test lab the [stand-in](standin.qmd) plays this role.
