@@ -5777,6 +5777,19 @@ quiet moment instead.
   all session records ever made; it now says how many agents could not be resumed and names them. The ping for a refused
   tool call said "the student is to ask the postdoc" for any agent; for an agent that is not a student it now says that only
   the owner can allow the call, at the agent's terminal (D-282).
+- **After the first review (no high finding, two medium).** (1) The Stop gate let a student rest once its approach had
+  ended, before the handoff note existed; this was already so after a rejecting mark, and the change had extended it to a
+  stop. The gate now blocks a student that owns an ended approach, for every kind of end, with "Write the handoff note
+  for A-nnn: call write_handoff", until the note is written (`Submission.leaving`); the specification's sentence "the
+  student cannot go idle or start a new intent without it" is now what the code does. A student that moved to another
+  problem keeps its own rules. (2) The stop news left about 48 characters for the professor's reason. The news line is
+  now short, and the whole reason travels as the event's text (`AGENT_TEXT["work.tagged"]`, up to 1500 characters) to the
+  student and the postdoc, with ids of hidden runs masked; the decision log keeps the reason as written. Also corrected:
+  the approach page says "reversed by the professor" for a reversal, the rehearsal marker of the restart event comes
+  before the agent names, and the console's design page no longer describes the old behaviour.
+- **A lab run under the old behaviour.** A student that proposed a new approach after a stop is now asked for the note of
+  the stopped one first; it is then replaced, and the lab hands its live approach to the successor as it does for any
+  replaced student.
 - **Not changed.** A report that names no trial still cannot be accepted, and no new way brings such a report to the
   professor. A stopped approach still owes no summary.
 - **Reverse if:** the owner wants a stopped student to keep its session; the stop would then need its own way to record
