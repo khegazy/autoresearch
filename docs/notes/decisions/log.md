@@ -5787,6 +5787,14 @@ quiet moment instead.
   student and the postdoc, with ids of hidden runs masked; the decision log keeps the reason as written. Also corrected:
   the approach page says "reversed by the professor" for a reversal, the rehearsal marker of the restart event comes
   before the agent names, and the console's design page no longer describes the old behaviour.
+- **After the second review (one high finding, one medium).** (1) An existing test still expected the old gate and
+  failed; it is corrected, and every test file that calls the Stop gate was run again. (2) A student that accepted a move
+  to another problem after a stop lost the note of the stopped approach and was never replaced, because the move counted
+  only approaches that were not `abandoned`; it now counts an abandoned approach that has ended, by the same rule. Also:
+  the gate does not ask for the note while a candidate of the student is still under hidden evaluation (the note has to
+  tell the verdict), and the gate and `write_handoff` read the rule over all reports, so the successor of an approach
+  whose inherited report is later rejected is asked for the note and may write it. The specification's Stop rule table
+  states the gate as built.
 - **A lab run under the old behaviour.** A student that proposed a new approach after a stop is now asked for the note of
   the stopped one first; it is then replaced, and the lab hands its live approach to the successor as it does for any
   replaced student.
