@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from types import SimpleNamespace
 
 import pytest
 from autoresearch import checkers as checkers_module
@@ -45,10 +46,12 @@ REPORT = {"problem": "P-001", "approach": "A-001", "stage": "screen", "proposed_
 
 
 @pytest.fixture
-def rv(make_rig, monkeypatch):  # noqa: F811
+def rv(make_rig, monkeypatch, request):  # noqa: F811
     """A phase 2 rig with helpers: ``commit`` (a commit on A-001's published branch), ``scored`` (a scored agent trial at a commit), ``pending``
     (the reviewers that have not submitted) and ``review`` (play the one pending reviewer to a verdict). Review times count up by 5 s."""
-    rig = make_rig()
+    rig = make_rig(
+        phase=getattr(request, "param", 2)
+    )  # ``indirect`` parametrization picks another phase
     ticks = itertools.count(1_800_000_000, 5)
     monkeypatch.setattr(checkers_module, "utc_now", lambda: utc_now(next(ticks)))
     rig.student, rig.mirror = rig.p.agent, rig.p.root / "mirror.git"
@@ -187,6 +190,7 @@ def test_a_nomination_of_a_covered_commit_launches_the_hidden_evaluation(rv):
 def test_a_report_starts_the_whole_change_review_and_is_not_refused(rv):
     rv.commit("second")
     made = rv.call(rv.student, "submit_report", **REPORT)
+    assert made["ok"], made
     (report,) = [
         r for r in list_records(rv.p.notebook, Report) if r.id == made["report"]
     ]
@@ -339,6 +343,46 @@ def test_a_closing_report_of_an_approach_that_ran_no_trial_is_accepted_only_with
     assert rv.sub.state(rv.trial) == "cancelled" and not rv.sub.results.get(rv.trial)  # the only trial never started  # fmt: skip
     refused = rv.call(postdoc, "record_verdict", **{**accept, "verdict": "good"})
     assert refused["code"] == "invalid" and "verdict bad" in refused["reason"], refused
+    assert rv.call(postdoc, "record_verdict", **accept)["ok"]
+
+
+@pytest.mark.parametrize(
+    ("how", "ran"),
+    [("cancelled_after_start", True), ("failed", True), ("rejected", False)],
+)
+def test_a_trial_counts_as_run_unless_it_was_rejected_or_cancelled_before_it_started(rv, how, ran):  # fmt: skip
+    """D-286: the lab's records decide; a started trial counts whatever its result, a rejected one does not (the cancelled-unstarted case is the rig's own trial, in the test above)."""
+    postdoc = make_agent("postdoc", "postdoc")
+    if how == "rejected":
+        trial = rv.scored(rv.head, state="pending")
+        if rv.sub.state(trial) != "pending":
+            rv.sub.move([trial], "pending")
+        rv.sub.move([trial], "rejected")
+    else:
+        trial = rv.scored(rv.head, state="running")
+        if how == "failed":
+            rv.sub.move([trial], "failed", failure="nonzero_exit")
+        else:
+            rv.sub.cancel_trial(rv.student, CancelTrial(trial=trial))
+    assert rv.sub.state(trial) == {"rejected": "rejected", "failed": "failed", "cancelled_after_start": "cancelled"}[how]  # fmt: skip
+    refused = rv.call(postdoc, "record_verdict", **close_report(rv))
+    if ran:
+        assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"], refused  # fmt: skip
+    else:
+        assert refused["ok"], refused
+
+
+@pytest.mark.parametrize("rv", [3], indirect=True)
+def test_the_exempted_acceptance_takes_no_affects_others_and_no_verdict_but_bad_and_writes_nothing_before(rv):  # fmt: skip
+    """D-286: a closing report of an approach that ran no trial claims no result to call good or to bring to a professor's meeting."""
+    postdoc = make_agent("postdoc", "postdoc")
+    rv.p.flow.meetings = SimpleNamespace(request_for_result=lambda *a: pytest.fail("a meeting was requested"))  # fmt: skip
+    accept = close_report(rv)
+    before = len(read_decisions(rv.sub.decisions.path))
+    for fields in ({"affects_others": ["it changes what the others do"]}, {"verdict": "good"}, {"verdict": "refine"}):  # fmt: skip
+        refused = rv.call(postdoc, "record_verdict", **{**accept, **fields})
+        assert refused["code"] == "invalid" and "verdict bad and without affects_others" in refused["reason"], (fields, refused)  # fmt: skip
+    assert len(read_decisions(rv.sub.decisions.path)) == before and not rv.events("report.accepted_by_postdoc")  # fmt: skip
     assert rv.call(postdoc, "record_verdict", **accept)["ok"]
 
 
@@ -715,6 +759,7 @@ def test_record_verdict_with_no_trials_is_decided_by_the_commits_of_the_cited_ca
     path = next(rv.p.tools.candidate_dir.glob("*/*.json"))
     candidate = Candidate.model_validate_json(path.read_bytes())
     made = rv.call(rv.student, "submit_report", **{**REPORT, "candidates": [candidate.id]})  # fmt: skip
+    assert made["ok"], made
     audited(rv, made["report"])
     accept = {"report": made["report"], "accept": True, "verdict": "good"}
     elsewhere = candidate.model_copy(
