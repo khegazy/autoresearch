@@ -929,7 +929,9 @@ class Sessions:
         path = self.state / "lab_manager_api_id"
         known = path.read_text().strip() if path.exists() else None
         if known is not None and not _IDENT.fullmatch(known):  # it goes into a URL
-            raise ValueError(f"{path} does not hold a the_lab.api id")
+            raise ValueError(
+                "state/lab_manager_api_id does not hold a the_lab.api id"
+            )  # no absolute path: a command may answer with this text
         api_id = self._register("lab_manager", known)
         if api_id != known:
             write_durable(path, api_id + "\n", 0o600)

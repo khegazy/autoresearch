@@ -834,16 +834,11 @@ class Control:
                 "reason": method(agent, hold_queue=args.get("hold_queue", False)),
             }
         except Exception as error:
-            # The lab wrote the text of a ``ValueError`` or ``KeyError`` for a person. Every other error may hold a path, a
-            # line of a file or the output of podman or git; pydantic's error is a ``ValueError`` that quotes its input.
-            if isinstance(error, ValueError | KeyError) and not isinstance(error, ValidationError):  # fmt: skip
+            # The lab wrote the text of a ``ValueError`` or ``KeyError`` (with an argument) for a person. Every other error may hold
+            # a path, a line of a file or the output of podman or git; pydantic's error is a ``ValueError`` that quotes its input.
+            if isinstance(error, ValueError | KeyError) and error.args and not isinstance(error, ValidationError):  # fmt: skip
                 return {"ok": False, "reason": str(error.args[0] if isinstance(error, KeyError) else error)}  # fmt: skip
-            # the error and what it was raised from (``replace`` wraps the start's error in one)
-            causes, cause = [], error
-            while cause is not None:
-                causes.append(f"{type(cause).__name__}: {cause}")
-                cause = cause.__cause__
-            detail = "; caused by ".join(causes)
+            detail = f"{type(error).__name__}: {error}"
             if isinstance(
                 error, RuntimeError | OSError | ValidationError
             ):  # the expected ones: no traceback
@@ -1301,17 +1296,18 @@ class Control:
                 and a not in queued
             ]
         )  # drain decides which of them may start (a HELD pause only for the owner's resume <agent>)
+        unreadable = ""
         with self._lock:
             now = self.clock()
             self._start_failed -= set(wanted)  # the owner asks again
             if agent is not None:
                 self._owner_resumed[agent] = records[agent].stopped_at
-                with contextlib.suppress(
-                    ValueError
-                ):  # a pause file that cannot be read holds every start (:meth:`held_by_pause`, which tells the owner): the agent stays queued and held until the lab-wide ``resume``; the error holds the file's path and is not the answer
+                try:
                     self._set_resumed(
                         agent, True
                     )  # the pause file keeps it, so a restart of ``serve`` does not undo it
+                except ValueError:  # a pause file that cannot be read holds every start (:meth:`held_by_pause`, which tells the owner): the agent stays queued and held until the lab-wide ``resume``; the error holds the file's path and is not the answer
+                    unreadable = "; held: state/pause.json cannot be read; the lab-wide resume removes it"
             self.queue += [
                 (now, a)
                 for a in admission_order(wanted)
@@ -1327,8 +1323,10 @@ class Control:
             for old in unstarted.values():
                 self._try(self.replace, old)
         started, waiting = self.drain()
-        return f"started {', '.join(started) or 'nobody'}" + (
-            f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
+        return (
+            f"started {', '.join(started) or 'nobody'}"
+            + (f"; waiting for memory: {', '.join(waiting)}" if waiting else "")
+            + unreadable
         )
 
     def replace(self, agent: str, cause: str = "owner_replace") -> str:
@@ -1362,7 +1360,7 @@ class Control:
             If the successor's record exists and cannot be read.
         RuntimeError
             If the successor's proxy socket could not be made, or the successor could not be started (a ``ValueError`` or
-            ``OSError`` of the start, its cause; its text may name a path, which :meth:`command` does not show).
+            ``OSError`` of the start, whose text, which may name a path, is in the message: :meth:`command` does not show a ``RuntimeError``'s text).
         """
         self.known(agent)
         with self._replace_lock:
@@ -1407,7 +1405,7 @@ class Control:
                 ValueError,
                 OSError,
             ) as error:  # such as the check of the private token file, which names the file's path: ``command`` shows a ``ValueError`` as it is, so it is made an error it does not show
-                raise RuntimeError(f"{new} could not be started") from error
+                raise RuntimeError(f"{new} could not be started: {error}") from error
             return f"{agent} was replaced by {new}, which is running"
 
     def status(self) -> str:

@@ -339,6 +339,17 @@ def test_read_record_fails_loudly_on_a_bad_file(nb, text):
         read_record(nb, "questions/Q-0001.md")
 
 
+def test_a_record_that_fails_to_load_names_its_field_and_never_quotes_its_values(nb):
+    """D-286: pydantic's own text quotes ``input_value``, which is the file's content; the error of ``read_record`` reaches pages and commands."""
+    (nb / "questions").mkdir()
+    (nb / "questions" / "Q-0001.md").write_text("---\nid: Q-0001\nkind: question\noriginator: postdoc\ncreated_at: '2026-12-14T10:00:00Z'\ntext: t\nsurprise: MARKER-SECRET\n---\n")  # fmt: skip
+    with pytest.raises(ValueError, match="surprise") as caught:
+        read_record(nb, "questions/Q-0001.md")
+    assert "MARKER-SECRET" not in str(caught.value) and "input_value" not in str(
+        caught.value
+    )
+
+
 def test_write_record_rejects_a_record_made_invalid_after_construction(nb):
     record = make("question")
     with pytest.raises(ValidationError):
