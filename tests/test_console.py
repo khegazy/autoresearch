@@ -40,7 +40,9 @@ from autoresearch.lab_manager import main, process_start
 from autoresearch.records import (
     Alert,
     Approach,
+    Audit,
     Candidate,
+    Digest,
     Question,
     Report,
     Subject,
@@ -523,6 +525,55 @@ def test_the_needs_page_fills_a_reports_placeholders_and_says_what_phase_1_does_
     assert "Phase 1 runs no code review, skeptic audit" in page
 
 
+def test_a_reports_heading_names_the_outcome_of_its_audits_and_the_labs_counts(rig):
+    reported(rig.lab)
+    heading = lambda: re.search(r"<h3>RP-001 .*?</h3>", rig.get("/needs").text)[0]  # noqa: E731
+    assert "audit: none yet" in heading()
+    cells = [
+        {"cell": f"c{i}", "reported": "1", "recomputed": "2", "match": False}
+        for i in (1, 2)
+    ]
+    unequal = {"result": ["T-000002"], "compared_with": ["T-000001"], "equal": False}
+    for number, verdict in ((1, "concerns"), (2, "pass")):
+        write_record(rig.lab.notebook, Audit(id=f"AU-00{number}", originator="skeptic-RP-001", created_at=NOW, rederived=cells if number == 1 else [], compute_compared=[unequal] if number == 1 else [], method_vs_code="m", config_check="c", verdict=verdict, target="RP-001", skeptic="skeptic-RP-001"), "body")  # fmt: skip
+    page = heading()
+    assert 'audit: <strong class="err">concerns</strong> (cells not matching: 2, comparisons with unequal compute: 1), <strong class="ok">pass</strong> (cells not matching: 0, comparisons with unequal compute: 0)' in page  # fmt: skip
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_agent_texts_show_the_values_of_their_placeholders_and_an_unreleased_candidate_stays_as_typed_with_its_note(
+    tmp_path, who
+):
+    """Approval notes, questions and digest commentary are filled as reports are (``Console.by``, D-082); R-VIEW holds on both consoles."""
+    rig = Rig(tmp_path, who)
+    assert rig.login().status_code == 303
+    trial = one_trial(rig.lab)
+    candidate(rig.lab, 1, "accepted")
+    candidate(rig.lab, 2)
+    text = f"rel {{{{{trial}:rel_l2}}}}, released {{{{C-P-001-01:full}}}}, waiting {{{{C-P-001-02:full}}}}"  # fmt: skip
+    hidden = f"{text}, hidden {{{{H-000001:rel_l2}}}}"  # a request that names a hidden run is not shown to the stand-in at all, so only the question and the commentary carry it
+    approval(rig.lab, text)
+    question(rig.lab, hidden)
+    digest = Digest(id="D-2026-12-14", originator="lab_manager", created_at=NOW, period={"start": NOW, "end": NOW}, facts={})  # fmt: skip
+    write_record(rig.lab.notebook, digest, "Digest body line.\n")
+    (rig.lab.notebook / "digests" / "D-2026-12-14.commentary.md").write_text(hidden)
+    filled = "rel 0.25 (evaluator v1), released 0.1, waiting {{C-P-001-02:full}} (verdict not released yet)"
+    needs, digests = rig.get("/needs").text, rig.get("/digest").text
+    assert (
+        needs.count(filled) == 2 and digests.count(filled) == 1
+    )  # the approval and the question; the commentary
+    shown = needs + digests
+    if who == "professor":
+        assert (
+            shown.count("{{H-000001:rel_l2}}") == 2
+        )  # a hidden run's placeholder stays as typed, with no note
+    else:
+        assert "H-000001" not in shown
+    assert (
+        "{{" + trial not in shown and "yet) (verdict" not in shown
+    )  # filled once, so the note is not repeated
+
+
 def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):
     reported(rig.lab)
     sha = re.search(r"record hash <code>([0-9a-f]{64})", rig.get("/needs").text).group(
@@ -573,8 +624,7 @@ def test_a_follow_up_shows_under_its_question_and_the_question_waits_again(rig):
         rig.act("/answer", question=q, text="Take the second one.").status_code == 200
     )
     assert find_record(rig.lab.notebook, Question, q)[0].status == "answered"
-    page = rig.get("/needs").text
-    assert q in page and "Follow-up of" not in page
+    assert q not in rig.get("/needs").text  # an answered question leaves "Needs you"
     rig.lab.call(
         POSTDOC, "ask_professor", text="But the second one failed.", question=q
     )
@@ -810,7 +860,6 @@ def test_the_agents_page_reads_no_agent_file_and_says_when_the_lab_last_read_the
 
 def test_the_digest_page_marks_read_and_disowns_items(rig):
     assert "No digest" in rig.get("/digest").text
-    from autoresearch.records import Digest
 
     digest = Digest(id="D-2026-12-14", originator="lab_manager", created_at=NOW, period={"start": NOW, "end": NOW}, facts={})  # fmt: skip
     write_record(rig.lab.notebook, digest, "Digest body line.\n")

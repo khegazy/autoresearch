@@ -153,7 +153,9 @@ def test_agent_prose_on_the_needs_page_sits_under_its_writers_name(
     report, body = find_record(lab.notebook, Report, "RP-001")
     append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-001", value="accepted_by_postdoc", verdict="good", record_sha256=record_sha256(report, body))  # fmt: skip
     q, _ = find_record(lab.notebook, Question, "Q-0001")
-    write_record(lab.notebook, q.model_copy(update={"text": FORGED}))
+    write_record(
+        lab.notebook, q.model_copy(update={"text": FORGED, "status": "open"})
+    )  # the planted question is answered, and an answered one leaves "Needs you"
     lab.call(PROXY_AGENTS["postdoc"], "extend_pool", problem="P-001", node_hours=30, trials=2000, days=7, reason=FORGED)  # fmt: skip
     rig = rig_for(tmp_path, monkeypatch, who, lab=lab)
     write_record(lab.notebook, Alert(id="AL-0001", scope=Scope(paths=["src/*.py"]), reason=FORGED, main_commit="a" * 40, originator="student1-g1", created_at="2026-12-14T10:00:00Z"))  # fmt: skip

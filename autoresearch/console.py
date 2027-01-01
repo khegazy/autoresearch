@@ -93,6 +93,7 @@ from autoresearch.flow_tools import (
     RaiseAlert,
     SetFindingStatus,
     SetWaiting,
+    audit_counts,
     audits_of,
 )
 from autoresearch.investigator import (
@@ -220,7 +221,7 @@ DETAIL = {
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}", "q": r"[ -~]{0,100}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs", "/hold": "/needs", "/reverse": "/experiments", "/stop_approach": "/",
-    "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message", "/meeting": "/meetings",
+    "/agent": "/agents", "/away": "/agents", "/digest_read": "/digest", "/memo_read": "/needs", "/disown": "/digest", "/message": "/message", "/meeting": "/meetings",
     "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/waiting": "/", "/idea": "/", "/priority": "/", "/verify_url": "/library", "/library_add": "/library", "/retract": "/findings",
 }  # fmt: skip
 NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/findings": "Findings", "/library": "Library", "/plan": "Plan", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
@@ -665,8 +666,11 @@ class Console:
         return self.t(ident_)
 
     def by(self, writer: str, text: str) -> str:
-        """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab."""
-        return f'<div class="agent"><p class="by">written by {self.t(writer)}, not checked by the lab</p>{self.t(text, True)}</div>'
+        """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab, with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`, R-VIEW).
+
+        Pass the text as written: this fills it, and a second fill would repeat a note that the first added.
+        """
+        return f'<div class="agent"><p class="by">written by {self.t(writer)}, not checked by the lab</p>{self.t(self.flow.fill(str(text)), True)}</div>'
 
     def matches(self, query: str | None, *texts: str) -> bool:
         """Say whether ``query`` (``?q=``) is in any of ``texts``, in upper or lower case; the stand-in's texts are searched as it sees them, so a hidden id cannot be found."""
@@ -990,7 +994,7 @@ class Console:
                     view = f"<table><tr><th>field</th><th>now</th><th>proposed, written by {t(request.requested_by)}</th></tr>{rows}</table>"
                 out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3>{view}{f'<p>{APPROVAL_EFFECTS[s.type]}</p>' if s.type in APPROVAL_EFFECTS else ''}{self.by(request.requested_by, request.note)}{self.study_html(request, self.by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             for memo in needs["memos"]:
-                out.append(f"<h2>Refinement memo {t(memo.id)}</h2><article>{self.by(memo.originator, self.flow.fill(chr(10).join([*(f'{x.approach}: {x.reason}' for x in memo.refinements_underway), *(f'{x.approach} (ended): {x.reason}' for x in memo.refinements_ended), *(f'{x.item}: {x.recommendation}' for x in memo.direction_changes_waiting)])))}<p>Node-hours spent by each refinement: {t(', '.join(f'{a} {n / 1000:g}' for a, n in memo.refinements_spent.items()) or 'none')}. Waiting approvals: {t(', '.join(f'{i} ({ar})' for i, ar in memo.waiting_approvals.items()) or 'none')}.</p></article>")  # fmt: skip
+                out.append(f"<h2>Refinement memo {t(memo.id)}</h2><article>{self.by(memo.originator, chr(10).join([*(f'{x.approach}: {x.reason}' for x in memo.refinements_underway), *(f'{x.approach} (ended): {x.reason}' for x in memo.refinements_ended), *(f'{x.item}: {x.recommendation}' for x in memo.direction_changes_waiting)]))}<p>Node-hours spent by each refinement: {t(', '.join(f'{a} {n / 1000:g}' for a, n in memo.refinements_spent.items()) or 'none')}. Waiting approvals: {t(', '.join(f'{i} ({ar})' for i, ar in memo.waiting_approvals.items()) or 'none')}.</p>{form('/memo_read', {'memo': memo.id}, '', ('mark read',))}</article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
@@ -1015,14 +1019,16 @@ class Console:
             phase1_checks = "<p>Phase 1 runs no code review, skeptic audit or citation and number checks, so a report's review, audit and checks fields read placeholder: judge it on its trials.</p>" if sub.lab.lab.phase == 1 else ""  # fmt: skip
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
-                beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{self.by(a.skeptic, a.method_vs_code)}" for a in audits_of(r, rec(Audit)))  # fmt: skip
+                audits = audits_of(r, rec(Audit))
+                outcome = ", ".join(f'<strong class="{"ok" if a.verdict == "pass" else "err"}">{t(a.verdict)}</strong> (cells not matching: {n["cells_not_matching"]}, comparisons with unequal compute: {n["comparisons_unequal"]})' for a in audits if (n := audit_counts(a))) or "none yet"  # fmt: skip
+                beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{self.by(a.skeptic, a.method_vs_code)}" for a in audits)  # fmt: skip
                 if (
                     blocked := self.flow.audit_block(r)
                 ):  # the approve button waits for the audit; reject and send back do not
                     beside += f"<p>{t(blocked)}</p>"
                 if r.checks != "placeholder":
                     beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{self.by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}; audit: {outcome}) on {t(r.problem)}</h3>{self.by(r.originator, r.claim + "\n\n" + r.summary)}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Checkers waiting for you</h2>")
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
@@ -1084,7 +1090,9 @@ class Console:
             for d in digests:
                 commentary = sub.notebook / "digests" / f"{d.id}.commentary.md"
                 body = sub.find(Digest, d.id)[1] + (
-                    "\n\n" + commentary.read_text() if commentary.exists() else ""
+                    "\n\n" + self.flow.fill(commentary.read_text())
+                    if commentary.exists()
+                    else ""
                 )
                 if self.matches(q, d.id, body):
                     out.append(f"<h2>{t(d.id)}{' (the summary of your away period)' if d.away else ''}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
@@ -1497,7 +1505,7 @@ class Console:
         return html + f"<h4>Owner-only section</h4><pre>{t(json.dumps(section, indent=1, sort_keys=True, default=str), limit=20000)}</pre>"  # fmt: skip
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
-        """Return what waits for the professor: open approval requests, the refinement memo written since the last digest read, questions that are not closed, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
+        """Return what waits for the professor: open approval requests, the refinement memo written since the last digest read, questions still open, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         sub = self.sub
         cleared, human, holding = sub.cleared_alerts(), sub.cleared_alerts(human=True), {d.target for d in decisions if d.kind == "alert_hold"}  # fmt: skip
         records = self.control.sessions.load()[0]
@@ -1505,8 +1513,8 @@ class Console:
         hidden = self.sub.hidden_requests() if self.standin else set()
         return {
             "approvals": [r for r, d in self.sub.approvals() if d is None and r.id not in hidden],
-            "memos": [m for m in rec(Memo) if m.created_at > max((d.at for d in decisions if d.kind == "digest_read"), default="")][-1:],  # the newest refinement memo, until the professor marks a digest read after it (spec Sec. 3.3 ``memo``)
-            "questions": [q for q in rec(Question) if q.status != "closed"],
+            "memos": [m for m in [m for m in rec(Memo) if m.created_at > max((d.at for d in decisions if d.kind == "digest_read"), default="")][-1:] if m.refinements_underway or m.refinements_ended or m.direction_changes_waiting],  # the newest refinement memo, until the professor marks a digest or that memo read after it (spec Sec. 3.3 ``memo``); an empty one says nothing, and it cannot hide an ended refinement, because a memo repeats every ended one the professor has not had (D-254, ``write_memo``)
+            "questions": [q for q in rec(Question) if q.status == "open"],  # an answered one leaves; the postdoc's follow-up opens it again
             "alerts": [a for a in rec(Alert) if a.id not in human and (a.id not in cleared or a.id in holding)],  # one the postdoc cleared stays while the professor's hold on finished trials is in force
             "reports": sorted(
                 reports_awaiting_professor(rec(Report), decisions),
@@ -1948,7 +1956,7 @@ class Console:
         r = next(r for r in items if r.id == ident)
         if isinstance(r, ThreadRequest):
             out = [f"<p>Request of {self.link(r.student)} to the postdoc ({t(r.reason)}) on {self.link(r.problem)}, opened {t(r.created_at)}, {t(r.status)}.</p>"]  # fmt: skip
-            out.append(f'<div class="agent"><p class="by">closing summary, written by the postdoc, not checked by the lab</p>{t(r.closing_summary, True)}</div>' if r.closing_summary else "<p>No closing summary.</p>")  # fmt: skip
+            out.append(f'<div class="agent"><p class="by">closing summary, written by the postdoc, not checked by the lab</p>{t(self.flow.fill(r.closing_summary), True)}</div>' if r.closing_summary else "<p>No closing summary.</p>")  # fmt: skip
         elif isinstance(r, Meeting):
             out = [f"<p>{t(r.type)} meeting on {self.link(r.problem or '')}, called by {self.link(r.convener)} with {', '.join(self.link(i) for i in r.invitees)}, opened {t(r.created_at)}; {t(r.status)}" + (f", round {r.round}" if r.round else "") + (f"; the professor is {t(r.professor)}" if r.professor != "none" else "") + ".</p>"]  # fmt: skip
             # The file's sections: a heading the lab wrote stands at the start of a line, and every line of agent text is quoted (``show``, medium ``notebook``), so a heading in agent text is no section.
@@ -1959,7 +1967,7 @@ class Console:
             if r.board:
                 out.append("<h2>Decisions and action items</h2><table><tr><th>kind</th><th>text</th><th>owner</th><th>status</th></tr>" + "".join(f"<tr>{''.join(f'<td>{t(e.get(k, ""))}</td>' for k in ('category', 'text', 'owner', 'status'))}</tr>" for e in r.board) + "</table>")  # fmt: skip
         else:
-            out = [f'<p>Question of the postdoc to the professor, opened {t(r.created_at)}, {t(r.status)}.</p><div class="agent"><p class="by">written by {t(r.originator)}, not checked by the lab</p>{t(r.text, True)}</div>']  # fmt: skip
+            out = [f'<p>Question of the postdoc to the professor, opened {t(r.created_at)}, {t(r.status)}.</p>{self.by(r.originator, r.text)}']  # fmt: skip
         thread = reads["threads"].get(int(r.thread_id), {}) if r.thread_id else {}
         messages = (
             thread.get("messages") if isinstance(thread.get("messages"), list) else []
@@ -2485,10 +2493,16 @@ class Console:
             if not answer["ok"]:
                 raise Refused(409, answer["reason"])
             return answer["reason"]
-        if path == "/digest_read":
-            digest, _ = sub.find(Digest, need("digest"))
-            append_decision(sub.decisions, kind="digest_read", by=who, target=digest.id)
-            return f"{digest.id} marked read"
+        if path in (
+            "/digest_read",
+            "/memo_read",
+        ):  # a memo is marked read like a digest (``needs``, ``write_memo`` count both)
+            field, kind = (
+                ("digest", Digest) if path == "/digest_read" else ("memo", Memo)
+            )
+            item, _ = sub.find(kind, need(field))
+            append_decision(sub.decisions, kind="digest_read", by=who, target=item.id)
+            return f"{item.id} marked read"
         if path == "/disown":
             item = need("item")
             if not any(r.id == item and r.originator == "professor_present" for cls in KINDS.values() for r in list_records(sub.notebook, cls)):  # fmt: skip

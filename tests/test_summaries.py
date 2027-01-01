@@ -900,9 +900,10 @@ def test_fill_shows_the_value_and_evaluator_of_what_it_can_resolve_and_leaves_th
 def test_fill_leaves_an_unreleased_or_unscored_candidate_as_typed(tmp_path):
     lab = make_phase1(tmp_path)
     candidate(lab, 1)
-    assert lab.flow.fill("{{C-P-001-01:full}}") == "{{C-P-001-01:full}}"
+    assert lab.flow.fill("{{C-P-001-01:full}}") == "{{C-P-001-01:full}} (verdict not released yet)"  # fmt: skip
     release(lab, "C-P-001-01", "not_judged", None)
-    assert lab.flow.fill("{{C-P-001-01:full}}") == "{{C-P-001-01:full}}"
+    assert lab.flow.fill("{{C-P-001-01:full}}") == "{{C-P-001-01:full}} (not judged: no score)"  # fmt: skip
+    assert lab.flow.fill("{{C-P-001-99:full}} {{H-000001:rel_l2}}") == "{{C-P-001-99:full}} {{H-000001:rel_l2}}"  # a name the lab does not know, or a hidden run, gets no note: it would tell them apart  # fmt: skip
 
 
 # ------------------------------------------------------------------------ ideas and direction (R9)

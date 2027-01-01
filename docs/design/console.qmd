@@ -129,8 +129,7 @@ never the stand-in's, shows a candidate's hidden numbers once its verdict is rel
 
 The Phase 1 pages:
 
-- **Needs you** (now `/needs`). Open approval requests (subject, the requester's note, the request hash); questions
-  (answer box and close button); open alerts (a "clear" form) and a "raise alert" form; reports whose
+- **Needs you** (now `/needs`). Open approval requests (subject, the requester's note, the request hash); the newest refinement memo (a "mark read" form, route `/memo_read`, which writes the same `digest_read` decision a digest does, so `write_memo` counts it as seen (D-254); a memo with nothing under way, nothing ended and nothing waiting is not listed); the questions still open (answer box and close button; an answered question leaves, and the postdoc's follow-up opens it again); open alerts (a "clear" form) and a "raise alert" form; reports whose
   current mark is `accepted_by_postdoc` (record hash). An approval is checked against the request's
   `sha256` and a mark against the report's `record_sha256`; a stale hash, a request that is already
   closed or a report that is not waiting is refused, and the decision written is the one
@@ -261,8 +260,11 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
   made from records only, so that it reads no thread); the trial page has no state history; the
   student page has no recent events and no count of messages sent; a thread shows its newest 50
   messages and is not paged; the journal is read whole (outside the lock) for the timeline.
-  `/needs` fills a report's placeholders (`FlowTools.fill`) since D-082, and in phase 1 says that no review, audit or
-  checks run, so their fields read placeholder.
+  `/needs` in phase 1 says that no review, audit or checks run, so their fields read placeholder. Every agent text shown under its writer's name
+  (`Console.by`), and the digest commentary and the closing summaries on `/meetings`, is shown with its placeholders filled (`FlowTools.fill`, since
+  D-082 for reports): `{{T-...:m}}` and the released `{{C-...:full}}` show their values (R-VIEW decides what may be shown, and `fill` is the one rule); a
+  `{{C-...:full}}` without a released score stays as typed, followed by `(verdict not released yet)` or `(not judged: no score)`, which the leaderboard already
+  tells every agent. Each report's heading on `/needs` also gives its audits' outcomes and the lab's counts (`audit_counts`, the digest's too).
 
 ## Confidence
 
