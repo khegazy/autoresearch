@@ -5940,31 +5940,51 @@ quiet moment instead.
   "Needs you" once more (unless it lists nothing), and the refinements it listed as ended are repeated in the next memo
   until a memo is marked read. This errs on the side D-254 asks for: nothing that ended goes unseen.
 - **Checking a candidate by hand.** The page of an approach (`/experiments/<A-id>`) has one block for each candidate
-  nominated from it: the released status and rounded full score and the working mean, as the leaderboard gives them;
-  the commit; the version it was tested against; the nominated trials as links to their pages; every report that names
-  the candidate, with its mark, its claim and summary, and the outcome of its audits; and, folded, the code change from
-  the problem's baseline commit to the candidate's commit. The leaderboard links each approach to this page. The block
-  takes only the commit and the nominated trials from the candidate's record, so no hidden field can reach the page;
-  status and score come from the same rows as the leaderboard, which hold released values only, and the stand-in sees
-  what an agent's leaderboard tool already returns. The code change is the student's own code: it is shown as the
-  student's text ("written by ..., not checked by the lab"), escaped, and with hidden run ids masked for the stand-in
-  like every other text. Both commit ids must be full hexadecimal ids before git is called.
-- **The read of the code change is bounded.** The console reads it from the lab's project clone with `lab_git`, outside
-  the lab's lock. `lab_git` had a fixed limit of 600 seconds and kept all of git's output in memory. It now takes a time
-  limit and a size limit as arguments; the defaults leave every other caller as it was. The console gives all code
-  changes of one page one time budget (the 30 seconds a page may spend reading files, `rread.READ_TIMEOUT_S`) and keeps
-  at most four bytes for each character a page shows of one text, so a change that was cut is always marked as cut, and
-  the page then says how to see the whole change in the clone. A change that could not be read is a note on the page
-  that names only the kind of error, because git's own message holds a path.
+  nominated from it, on any problem: the released status and rounded full score and the working mean, as the
+  leaderboard of the candidate's problem gives them; the commit; the version it was tested against; the nominated
+  trials as links to their pages; the outcome of the audits of the candidate itself; every report that names the
+  candidate, with its mark, its claim and summary, and the outcome of its audits; and, folded, the code change from
+  the baseline commit of the candidate's problem to the candidate's commit. The leaderboard links each approach to this
+  page. The block takes only the commit and the nominated trials from the candidate's record, so no hidden field can
+  reach the page; status and score come from the same rows as the leaderboard, which hold released values only, and the
+  stand-in sees what an agent's leaderboard tool already returns. The code change is text the lab has not checked: it
+  comes from the student's branch and can include code merged from main after the baseline, and the page says so. It
+  is escaped, and hidden run ids in it are masked for the stand-in like in every other text. Both commit ids must be
+  full hexadecimal ids before they are sent to git.
+- **The read of the code change is bounded.** The console does not run git itself. A child process of `rread` (a new
+  operation, `diff`) reads all code changes of one page, started together with the children that read the trials'
+  files, with the same 30 seconds (`rread.READ_TIMEOUT_S`) and under the same rule for a reader that is stuck on a
+  stalled file system: it is killed and not waited for, and no page reads files or code changes while it lives. Inside
+  the child, `lab_git` keeps at most four bytes for each character a page shows of one text. `lab_git` had a fixed limit
+  of 600 seconds and kept all of git's output in memory; it now takes a time limit and a size limit as arguments, and
+  the defaults leave every other caller as it was. A change that was cut is always marked as cut, and the page then
+  says how to see the whole change in the clone. A change that could not be read is a note on the page that names only
+  the kind of error, because git's own message holds a path.
 - **Not chosen.** A code change against the version the candidate was tested against: that version can be an earlier
   candidate or a pull request, and the baseline commit exists for every problem and is what a professor would start
   from; the owner may prefer the other. A candidate page of its own for the stand-in: the hidden-detail page stays the
   owner's only.
 - **Agents page.** An agent whose session record exists and cannot be read gets a row with the state "its session
-  record cannot be read; it will not be started" and no buttons, because no command can act on it. The same wording,
-  from one constant, is used where a student page names a successor.
+  record cannot be read; it will not be started" and no buttons, because no command can act on it. A command posted
+  for such an agent without the form is refused with the same sentence; before, the refusal carried the record file's
+  path and could quote the file. The same wording, from one constant, is used where a student page names a successor.
+- **After the first review (no high finding, three medium).** The first version ran git inside the lab manager with
+  a time limit. On a stalled file system a git that is stuck cannot be killed, and the lab manager waited for it
+  without a limit, so the read is now made by a child of `rread`, as above. The block was missing for a candidate
+  nominated on another problem, which is possible from phase 3; every candidate of the approach has one now, each with
+  the baseline and the leaderboard row of its own problem. The page called the code change the student's own code,
+  which is false when the student's branch holds code merged from main; the wording is corrected. Low: three narrow
+  faults in the size-limited mode of `lab_git` (a finished read thrown away when the time was nearly used up, a failure
+  for a file descriptor number of 1024 or more, and a failure of git's own counted as a cut); the refusal that named a
+  path, above; an audit of a candidate that no report names was not shown; the test that compares the stand-in's page
+  byte for byte before a release had no report that names the candidate, and has one now. The review checked the
+  audits shown to the stand-in against the viewing rule: an audit of a candidate exists only after the release, and
+  holds nothing an agent cannot already read in the notebook.
 - **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. The block
-  shows the change from the baseline only, so the step from one accepted candidate to the next is not shown alone. The
-  known limit of D-284 about marking a digest read is removed by this entry.
+  shows the change from the baseline only, so the step from one accepted candidate to the next is not shown alone. A
+  reader stuck on a code change also stops the reading of trials' files for the console's pages until it ends, and the
+  other way round; this is the existing rule for a stuck reader, now shared. The byte-for-byte test covers hidden runs
+  that exist and that have ended, not runs that have started and not ended. The known limit of D-284 about marking a
+  digest read is removed by this entry.
 - **Reverse if:** the owner wants a digest marked read to clear the memo as well, or wants the code change shown against
   the version the candidate was tested against.
