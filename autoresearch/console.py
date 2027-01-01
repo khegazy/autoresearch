@@ -646,12 +646,13 @@ class Console:
     def t(self, value: object, markdown: bool = False, limit: int = SHOWN_MAX) -> str:
         """Return ``value`` as HTML-safe text: R-SHOW (``show``), and for the stand-in R-VIEW (a hidden run id is replaced).
 
-        At most ``limit`` characters are shown (the rest is replaced by an ellipsis), so no agent text can make a page large.
+        At most ``limit`` characters of what is shown are kept (the rest is replaced by an ellipsis), so no agent text can make a page
+        large. A hidden id is replaced before the cut, so that a cut inside an id shows no part of it.
         """
         text = str(value)
-        text = text[:limit] + "…" if len(text) > limit else text
         if self.standin:
             text = HIDDEN_ID.sub("<hidden>", text)
+        text = text[:limit] + "…" if len(text) > limit else text
         return show(text, "html_markdown" if markdown else "html_text")
 
     def link(self, ident_: object) -> str:
