@@ -6044,8 +6044,9 @@ quiet moment instead.
   shows the reason and nothing else. The separate sentence D-285 added for an unreadable session record is replaced by
   this rule. `replace` turns an error of the successor's start into an error the rule does not show, because the check
   of the private token file names that file's path in a `ValueError`; the cause stays in its text, so the lab
-  manager's log still names it when the lab itself started the replacement. No event is sent for such a failure, as
-  before.
+  manager's log still names it when the lab itself began the replacement at the end of an approach; no event is sent
+  in that case, as before. When the lab finishes, after a restart, a replacement that the restart interrupted and the
+  start fails, the `agent.died` event holds that text, also as before (the known limit on that event below).
 - **A record that fails to load no longer quotes its content.** The first review found the rule above open at one
   place. The error for a notebook record that fails validation was a `ValueError` the lab wrote around the text of
   pydantic's error, and that text quotes the values of the record's fields. A command that lists such records (`away
@@ -6073,20 +6074,26 @@ quiet moment instead.
   `GIT_CEILING_DIRECTORIES` to the parent of the resolved folder (`git help git`: a listed folder is not entered while
   git looks upward, and the starting folder itself is never excluded), so such a call fails. One consequence is a rule
   for the owner's layout: the folder of the site file, like each instance's private folder, must be the top folder of
-  its own repository, and no longer merely a folder inside one. Git reads the ceiling as a list separated by colons
-  and has no way to escape one, so for a folder whose parent path holds a colon the ceiling would do nothing without a
-  word; `lab_git` refuses such a folder. The start check says so in a sentence of its own, with git's error after it
-  in brackets, for a folder that is not a repository top and for any other failure of `git status`. The lead checked
-  that the private folders of the graduation runs, of the test lab and of the site are each the top of their own
-  repository.
+  its own repository, and no longer merely a folder inside one. The start check says so in a sentence of its own, with
+  the reason after it in brackets, for a folder that is not a repository top and for any other failure of its git
+  calls. Git reads the ceiling as a list separated by colons and has no way to escape one, so for a folder whose
+  parent path holds a colon the ceiling would do nothing without a word; `lab_git` refuses to run git in such a folder
+  (at the start check that refusal is the reason in the brackets, and the user page has a row for it). The lead
+  checked that the private folders of the graduation runs, of the test lab and of the site are each the top of their
+  own repository.
 - **The objection window is held while a finish request is open.** A method note the postdoc objected to becomes "the
   student's choice stands" when its window ends (Plan L196). If the professor is at that moment deciding whether the
   problem is finished, a new approach would start on a problem that is about to be closed. While a `problem_finished`
   request of the note's problem is open, the lab now leaves the note proposed and writes nothing. An approval abandons
-  the note (D-279); a rejection or a send-back ends the hold, and the window expires at the next step. The hold only
-  keeps the lab from deciding by itself: the postdoc can still agree to the note, and its role tells it not to while
-  its own finish request is open. `records.finished_problems` takes the decision to select as an argument, so the open
-  requests and the approved ones are found by one rule.
+  the note (D-279); a rejection or a send-back ends the hold, and the window expires at the next step. During the hold
+  the student may go idle: the fourth review found that a student whose note the postdoc had objected to was otherwise
+  told at every stop to take its next step, which it could not, for as long as the professor left the request open.
+  The lab wakes the student when the hold ends, by the message that its note is abandoned or by a new message at the
+  expiry of a window that its choice stands (every expiry sends it now; before, nothing told the student, and it
+  noticed only because the stop check kept it awake). The hold only keeps the lab from deciding by itself: the postdoc
+  can still agree to the note, and its role tells it not to while its own finish request is open.
+  `records.finished_problems` takes the decision to select as an argument, so the open requests and the approved ones
+  are found by one rule.
 - **A closing report of an approach that never ran a trial can be accepted.** A student whose approach ended before
   any trial ran must still write a closing report, and that report names no trial. The postdoc's acceptance of a
   report that names nothing was refused as "unreviewed", so such a report could only be returned, for ever. Now a
@@ -6094,11 +6101,12 @@ quiet moment instead.
   not by the report's lists, the approach ran no trial and has no candidate. A trial rejected or cancelled before it
   started does not count as run; a trial that failed at an unknown point does. The acceptance must carry the verdict
   `bad` and no `affects_others`, since the report can claim no result. If the approach did run a trial or has a
-  candidate, the refusal stays and says that the report must name them, so a student cannot escape the code review by
-  naming none of its trials; when a trial of the approach is still in flight the refusal adds that a closing report
-  can be sent again only after it ended or was cancelled. A trial record that has no state yet (the lab manager died
-  while it was being made) counts as run. The first build took the report's own lists as the proof; an automated
-  security review caught it before it left the branch.
+  candidate, the refusal of the acceptance stays and says that the report must name one; the lab takes such a report
+  when the student sends it, so the postdoc returns it. A student can so not escape the code review by naming none of
+  its trials. When a trial of the approach is still in flight the refusal adds that a closing report can be sent again
+  only after it ended or was cancelled. A trial record that has no state yet (the lab manager died while it was being
+  made) counts as run. The first build took the report's own lists as the proof; an automated security review caught
+  it before it left the branch.
 - **One handoff note for each problem, recorded by the lab for each student.** A student with ended approaches on two
   problems was asked for one note and then replaced, so the second problem got no note. The rule now has one source,
   `Submission.unwritten_notes`, which the Stop gate and `write_handoff` both read: a note is owed for each problem on
@@ -6113,7 +6121,11 @@ quiet moment instead.
   missed it, which the second review found. The order of the writes is the note, the list, the marker. A lab manager
   that dies between the last note and the marker leaves a student with all notes recorded that is not leaving; for
   that case the last ended approach is owed again, the repeated `write_handoff` rewrites the note and writes the
-  marker, and the student is replaced as before this entry.
+  marker, and the student is replaced as before this entry. A note owed after a move counts as well when the lab
+  decides whether a note is the last: before, a note for another problem could bring the replacement while the note of
+  the problem the student had left was not written (older than this entry; the fourth review found it). The task
+  column of the agents' view reads the same rule and says "done; its handoff note is written" for an approach whose
+  note is recorded while another is owed.
 - **Three console texts.** (1) A report's `tables` were not shown at all on "Needs you", so the professor marked a
   report without its numbers. They are shown there and in a candidate's block, as indented JSON with the placeholders
   filled by the same rule as the claim and the summary, under a line that says the record holds them as typed; the
@@ -6137,38 +6149,38 @@ quiet moment instead.
   Two faults older than this entry that the second review found are on the list for later: a control character inside
   a hidden run id keeps the mask from seeing it, and the character is removed afterwards (an agent would have to know
   a hidden run id to use it); and `away on` answers with a failure after away mode is already on when a record cannot
-  be loaded. A failed start of a successor in a replacement the lab itself began is tried again at every cycle and
-  written to the log only. The rule of this entry covers the answers of commands and the settings form, not events: in
-  a lab with a stand-in the `agent.died` event goes to the stand-in's inbox, because the stand-in must act on it, and
-  its text holds the error of a failed start or the last output of an agent that died, which can name a path of this
-  machine. This is older than this entry and holds nothing of a hidden evaluation; whether that text should go to the
-  log only is on the list for later. A `KeyError` that comes from a fault in the code, and not from a lookup the lab
-  refuses, is answered with its key as if it were a sentence, and nothing is logged for it. The new wording of the
-  restart event in a rehearsal has no test. An approach that ends after the student's last note, in the time before
-  the lab replaces the student, gets no note: a student that is leaving is not asked again, because holding its
-  replacement until it answers could leave a slot that is never replaced; this held before this entry, and the third
-  review found it. After a stop of the lab manager between the last note and the marker, the note asked for again is
-  that of the last ended approach in the order of the notebook's files (by problem, then by id), which need not be the
-  one written last, and the repeated `write_handoff` overwrites the problem's note, also one a peer wrote since. A
-  closing report that names some of the approach's trials is reviewed for the commits of those only, as before. A
-  student can still submit a trial after the postdoc accepted its closing report and before the professor's mark, so
-  an approach can end with a trial that no review covered and no report cites; this held before for closing reports
-  that name trials, and it is on the list for later. A trial cancelled while it waited can have run for up to about 30
-  seconds without the lab knowing: the job reads the cancel file at the start of a step and then every 30 seconds, and
-  a cancelled trial's files are no longer read; and a trial counts as started by the start time in its result file,
-  which the lab writes just after the state, so a stop of the lab manager between the two has the same effect. Such a
-  trial counts as not run, so the closing report of its approach can be accepted without a review of that code; it has
-  no score, so no result escapes a review. Two refusals lost guidance on the console that the lab itself had written,
-  because they are raised as errors that can also carry foreign text: "run replace again" when the proxy cannot open a
-  successor's socket, and the count of a lab-wide pause or stop that failed for some agents. The command line, the log
-  and the `agent.died` event still have them. The first prompt of a successor names only the last note its predecessor
-  wrote, not every note. The warning for a damaged `notes_written` file is written once per file and kind of error in
-  each run of the lab manager. A student that was moved and has another ended approach now owes that approach's note
-  before its marker, which is one more note than before. The report tables are shown as JSON text, not as a drawn
-  table. `lab_git` still keeps all of git's output in memory for its callers other than the console's code change. The
-  rule "no test setting changes while a candidate has no verdict" still exists in three places (the reload, the
-  settings form, the agents' view); merging them needs a change of the reload's signature and is on the list for
-  later.
+  be loaded. A failed start of a successor in a replacement the lab itself began at the end of an approach is tried
+  again at every cycle and written to the log only. The rule of this entry covers the answers of commands and the
+  settings form, not events: in a lab with a stand-in the `agent.died` event goes to the stand-in's inbox, because the
+  stand-in must act on it, and its text holds the error of a failed start or the last output of an agent that died,
+  which can name a path of this machine. This is older than this entry and holds nothing of a hidden evaluation;
+  whether that text should go to the log only is on the list for later. A `KeyError` that comes from a fault in the
+  code, and not from a lookup the lab refuses, is answered with its key as if it were a sentence, and nothing is
+  logged for it. The new wording of the restart event in a rehearsal has no test. An approach that ends after the
+  student's last note, in the time before the lab replaces the student, gets no note: a student that is leaving is not
+  asked again, because holding its replacement until it answers could leave a slot that is never replaced; this held
+  before this entry, and the third review found it. After a stop of the lab manager between the last note and the
+  marker, the note asked for again is that of the last ended approach in the order of the notebook's files (by
+  problem, then by id), which need not be the one written last, and the repeated `write_handoff` overwrites the
+  problem's note, also one a peer wrote since. A closing report that names some of the approach's trials is reviewed
+  for the commits of those only, as before. A student can still submit a trial after the postdoc accepted its closing
+  report and before the professor's mark, so an approach can end with a trial that no review covered and no report
+  cites; this held before for closing reports that name trials, and it is on the list for later. A trial cancelled
+  while it waited can have run for up to about 30 seconds without the lab knowing: the job reads the cancel file at
+  the start of a step and then every 30 seconds, and a cancelled trial's files are no longer read; and a trial counts
+  as started by the start time in its result file, which the lab writes just after the state, so a stop of the lab
+  manager between the two has the same effect. Such a trial counts as not run, so the closing report of its approach
+  can be accepted without a review of that code; it has no score, so no result escapes a review. Two refusals lost
+  guidance on the console that the lab itself had written, because they are raised as errors that can also carry
+  foreign text: "run replace again" when the proxy cannot open a successor's socket, and the count of a lab-wide pause
+  or stop that failed for some agents. The command line, the log and the `agent.died` event still have them. The first
+  prompt of a successor names only the last note its predecessor wrote, not every note. The warning for a damaged
+  `notes_written` file is written once per file and kind of error in each run of the lab manager. A student that was
+  moved and has another ended approach now owes that approach's note before its marker, which is one more note than
+  before. The report tables are shown as JSON text, not as a drawn table. `lab_git` still keeps all of git's output in
+  memory for its callers other than the console's code change. The rule "no test setting changes while a candidate has
+  no verdict" still exists in three places (the reload, the settings form, the agents' view); merging them needs a
+  change of the reload's signature and is on the list for later.
 - **Reverse if:** the owner wants the site file to live inside a larger repository (then the ceiling needs an
   exception for that folder), wants a student replaced after its first note, or wants the error text of a failed
   command on the console when no stand-in holds the professor's seat.
