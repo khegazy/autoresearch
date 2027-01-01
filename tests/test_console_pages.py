@@ -956,3 +956,14 @@ def test_a_reports_tables_are_cut_at_the_same_limit_as_every_agent_text(tmp_path
     reported(rig.lab, tables={"big": "x" * (console.SHOWN_MAX + 100)})
     block = re.search(r"tables of RP-001, .*?<pre>(.*?)</pre>", rig.get("/needs").text, re.DOTALL)[1]  # fmt: skip
     assert len(block) < console.SHOWN_MAX + 100 and block.endswith("\u2026")
+
+
+@pytest.mark.parametrize("shown_of_id", range(1, 8))
+def test_a_text_cut_inside_a_hidden_run_id_shows_the_standin_no_part_of_it(
+    tmp_path, shown_of_id
+):
+    """``Console.t`` masks hidden ids before it cuts, so a cut that leaves ``H-00000`` (too few digits for the id pattern) shows nothing of the id; the owner's text is cut as typed."""
+    limit, hidden = 50, "H-000001"
+    text = "a" * (limit - shown_of_id) + hidden + "tail"
+    assert "H" not in Rig(tmp_path / "s", "stand_in").console.t(text, limit=limit)
+    assert Rig(tmp_path / "p", "professor").console.t(text, limit=limit) == "a" * (limit - shown_of_id) + hidden[:shown_of_id] + "…"  # fmt: skip
