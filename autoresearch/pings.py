@@ -218,6 +218,7 @@ AGENT_TEXT = {
     "intent.notice": "The peer's words",
     "key_finding.released": "The claim",
     "finding.retracted": "The reason",
+    "work.tagged": "The professor's reason",
     "finding.asked": "The question",
     "finding.answered": "The answer",
     "move.proposed": "The postdoc's reason",

@@ -619,9 +619,8 @@ def test_a_stopped_approach_lets_its_student_rest_and_shows_ended_stopped_writin
     append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-001", value={"node_hours_milli": 0, "trials": 0}, reason="not promising")  # fmt: skip
     write_record(lab.notebook, find_record(lab.notebook, Approach, "A-001")[0].model_copy(update={"status": "abandoned"}))  # fmt: skip
     assert (shown()["flow_status"], shown()["task"]) == ("ended (stopped by the professor)", "writing the handoff note")  # fmt: skip
-    assert (
-        stop(lab)["decision"] == "allow"
-    )  # the student writes the note and rests until it is replaced
+    body = stop(lab)  # the gate leads the student to the note, as for any end; once it is written the student rests until replaced  # fmt: skip
+    assert body == {"decision": "block", "reason": "Write the handoff note for A-001: call write_handoff; no closing report is needed."}  # fmt: skip
     marker = lab.sub.state_dir / "agents" / "student1-g1" / "handoff"
     marker.parent.mkdir(parents=True, exist_ok=True)
     write_durable(marker, "problems/P-001/handoff.md")  # the note is written

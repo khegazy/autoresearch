@@ -3307,7 +3307,7 @@ class FlowTools:
           of its trials (the findings are kept; they are tagged because their evidence is). The refinement has ended (D-283): its student writes its handoff note and is replaced, as after a stop.
         - ``approach_stop`` (``target`` any approach that is ``agreed`` or ``student_choice_stands`` and has not ended): the same stop as a reversal (the decision with what the
           approach had spent, the approach ``abandoned`` so gate 1 refuses its trials, its unfinished trials cancelled), but nothing is written off or tagged: its trials and findings keep
-          counting. The news, with the professor's reason, goes to its student and to the postdoc (an event summary is cut to 200 characters, so the instruction comes before the reason). The approach has ended, as one ended by a mark (D-283, :func:`~autoresearch.records.approach_ends`):
+          counting. The news, with the professor's reason, goes to its student and to the postdoc (the summary is short, because an event summary is cut to 200 characters; the whole reason, with hidden ids masked, is the event's ``text``, which news lines say in full). The approach has ended, as one ended by a mark (D-283, :func:`~autoresearch.records.approach_ends`):
           its student writes its handoff note (:meth:`write_handoff`; no closing report is needed) and is then replaced by a fresh student (D-050, R5-30).
         - ``alert_hold`` (``target`` an open alert): the decision, value the finished ``agent`` trials whose commit holds the suspect version
           (:meth:`~autoresearch.submission.Submission.alert_holds`, the test of gate 10), and the news to their students. Refused if there are none.
@@ -3355,7 +3355,7 @@ class FlowTools:
                 kind == "approach_stop"
             ):  # nothing is tagged: the approach stopped, its work stands
                 tagged, students = [], {approach.student, "postdoc"}
-                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours; it has ended, so {approach.student} writes its handoff note (write_handoff; no closing report). Reason: {reason}"  # fmt: skip
+                summary = f"the professor stopped {target} after {milli / 1000:g} node-hours; it has ended, so {approach.student} writes its handoff note (write_handoff; no closing report)."  # fmt: skip
             else:
                 tagged = sorted(t for t, r in sub.runs.items() if r.approach == target and r.kind == "agent")  # fmt: skip
                 evidence = [f for f in list_records(sub.notebook, Finding) if set(f.evidence_trial_ids) & set(tagged)]  # fmt: skip
@@ -3390,7 +3390,11 @@ class FlowTools:
         if stops and prior is None:  # the decision, then the news, then the record, which makes the approach no longer running: a crash between them leaves the call to be repeated, which decides once and tells once  # fmt: skip
             append_decision(sub.decisions, kind=kind, by=who, target=target, value={"node_hours_milli": milli, "trials": trials}, reason=reason)  # fmt: skip
         if students and not (stops and any(e["event"] == "work.tagged" and e["subject"] == target and e["data"].get("tag") == kind for e in read_jsonl(sub.events.path))):  # fmt: skip
-            emit(sub.events, "work.tagged", target, summary, data={"agent": sorted(students), "tag": kind})  # fmt: skip
+            # A stop or reversal carries the professor's whole reason as the event's text (news lines say it in full, ``AGENT_TEXT``), with hidden ids masked as for a mark's reason.
+            text = (
+                {"text": HIDDEN_ID.sub("<hidden>", reason)} if stops and reason else {}
+            )
+            emit(sub.events, "work.tagged", target, summary, data={"agent": sorted(students), "tag": kind, **text})  # fmt: skip
         if stops:
             self.rewrite(approach.model_copy(update={"status": "abandoned"}))
         return {"tagged": tagged}

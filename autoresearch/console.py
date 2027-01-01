@@ -1824,7 +1824,7 @@ class Console:
                     d.kind != "mark"
                 ):  # stopped by the professor (D-283): no report ended it
                     out.append(
-                        f'<p class="by">stopped by the professor: {t(d.reason)}</p>'
+                        f'<p class="by">{"reversed" if d.kind == "refinement_reversal" else "stopped"} by the professor: {t(d.reason)}</p>'
                     )
                     continue
                 report = reports[

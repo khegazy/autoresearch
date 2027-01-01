@@ -713,7 +713,10 @@ def test_a_stop_ends_one_approach_cancels_its_unfinished_trials_and_leaves_its_w
         "approach_stop",
     )
     assert "student2-g1" not in news["data"]["agent"]
-    assert "work.tagged" in news_for(lab, "student1-g1")
+    told = news_for(lab, "student1-g1")
+    assert (
+        "work.tagged" in told and "The professor's reason: no longer promising" in told
+    )
     with pytest.raises(Refusal, match="is not an approach that is still running"):
         lab.flow.tag_work("professor", "approach_stop", "A-001", "again")
 
@@ -723,8 +726,8 @@ def test_the_stop_news_tells_the_student_to_write_its_handoff_note(tmp_path):
     lab = world(tmp_path)
     lab.flow.tag_work("professor", "approach_stop", "A-001", "stale")
     [news] = tagged_events(lab)
-    assert news["summary"].startswith("the professor stopped A-001 after ") and news["summary"].endswith("Reason: stale")  # fmt: skip
-    assert "it has ended, so student1-g1 writes its handoff note (write_handoff; no closing report). Reason: stale" in news["summary"]  # fmt: skip
+    assert news["summary"].startswith("the professor stopped A-001 after ") and news["summary"].endswith("it has ended, so student1-g1 writes its handoff note (write_handoff; no closing report).")  # fmt: skip
+    assert news["data"]["text"] == "stale" and "The professor's reason: stale" in news_for(lab, "student1-g1")  # fmt: skip
     assert "write_handoff" in news_for(lab, "student1-g1")
     note = WriteHandoff(
         approach="A-001",
@@ -736,6 +739,55 @@ def test_the_stop_news_tells_the_student_to_write_its_handoff_note(tmp_path):
     assert lab.flow.write_handoff(make_agent("student1-g1"), note)["handoff"] == "HO-P-001"  # no report: the stop is the end  # fmt: skip
     lab.flow.tag_work("professor", "refinement_reversal", "A-003", "wrong")
     assert "was reversed and has ended, so student1-g1 writes its handoff note" in tagged_events(lab)[-1]["summary"]  # fmt: skip
+
+
+def test_the_whole_reason_of_a_stop_reaches_the_student_and_the_postdoc_with_hidden_ids_masked(
+    tmp_path,
+):
+    """An event summary is cut at 200 characters, so the reason travels as the event's text; an event naming a hidden run id is hidden, so the id is masked first."""
+    lab = world(tmp_path)
+    reason = "x" * 290 + " the run H-000123 decided it"
+    lab.flow.tag_work("professor", "approach_stop", "A-001", reason)
+    for agent in ("student1-g1", "postdoc"):
+        told = news_for(lab, agent)
+        assert "The professor's reason: " + "x" * 290 + " the run <hidden> decided it" in told and "H-000123" not in told  # fmt: skip
+    [decision] = [
+        d for d in read_decisions(lab.decisions.path) if d.kind == "approach_stop"
+    ]
+    assert decision.reason == reason  # the decision log keeps what the professor wrote
+
+
+def handoff_note(approach="A-001"):
+    return WriteHandoff(approach=approach, learned=["l"], next_ideas=["n"], traps_in_code=["t"], open_items=["o"])  # fmt: skip
+
+
+def stop_gate(lab, student="student1-g1"):
+    return lab.route(make_agent(student), "GET", "/lab/v1/hooks/stop")[1]
+
+
+def test_a_stop_leads_through_the_gate_and_write_handoff_to_a_finished_student(
+    tmp_path,
+):
+    """The real path of D-283: ``tag_work`` (stop), the Stop gate asks for the note, ``write_handoff``, the gate lets the student rest, ``finished_students``. The retire step itself is tested with ``test_phase1_round2``."""
+    lab = world(tmp_path)
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "not promising")
+    assert stop_gate(lab) == {"decision": "block", "reason": "Write the handoff note for A-001: call write_handoff; no closing report is needed."}  # fmt: skip
+    assert "student1-g1" not in lab.view.finished_students()
+    lab.flow.write_handoff(make_agent("student1-g1"), handoff_note())
+    assert "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+
+
+def test_a_student_with_a_live_second_approach_and_a_stopped_older_one_writes_the_note_and_the_live_one_is_handed_on(tmp_path):  # fmt: skip
+    """A lab run before the change holds the stop decision for an older approach while the student works on A-003: the gate asks for the note, ``write_handoff`` succeeds, and ``close_replaced`` hands A-003 (not the stopped A-001) to the successor."""
+    lab = world(tmp_path)
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-001", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    lab.flow.rewrite(find_record(lab.notebook, Approach, "A-001")[0].model_copy(update={"status": "abandoned"}))  # fmt: skip
+    assert "A-001" in stop_gate(lab)["reason"]
+    assert lab.flow.write_handoff(make_agent("student1-g1"), handoff_note())["handoff"] == "HO-P-001"  # fmt: skip
+    lab.agent_states.update({"student1-g1": "replaced", "student1-g2": "running"})
+    lab.flow.close_replaced("student1-g1", "student1-g2")
+    owner = lambda ident: find_record(lab.notebook, Approach, ident)[0].student  # noqa: E731
+    assert (owner("A-003"), owner("A-001")) == ("student1-g2", "student1-g1")
 
 
 @pytest.mark.parametrize(
