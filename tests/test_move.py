@@ -385,8 +385,7 @@ def test_a_move_accepted_after_a_stop_still_owes_the_note_of_the_stopped_approac
 ):
     """D-283: a stop sets the approach ``abandoned``, but it has ended, so the move's ``notes_due`` names it (else the note is lost and the student is never replaced)."""
     lab = moving(tmp_path, ended=False)
-    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-001", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
-    write_record(lab.notebook, lab.sub.find(Approach, "A-001")[0].model_copy(update={"status": "abandoned"}))  # fmt: skip
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "r")
     assert propose(lab)["ok"]
     assert "answer the postdoc's proposal" in refused(lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE)  # fmt: skip
     assert answer(lab)["ok"]

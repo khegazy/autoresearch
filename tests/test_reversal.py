@@ -11,6 +11,7 @@ from autoresearch.checkers import Checkers
 from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import ClearAlert, WriteHandoff
 from autoresearch.lab_tools import Refusal
+from autoresearch.lab_view import STUDENT_BLOCK
 from autoresearch.records import (
     Alert,
     Approach,
@@ -788,6 +789,20 @@ def test_a_student_with_a_live_second_approach_and_a_stopped_older_one_writes_th
     lab.flow.close_replaced("student1-g1", "student1-g2")
     owner = lambda ident: find_record(lab.notebook, Approach, ident)[0].student  # noqa: E731
     assert (owner("A-003"), owner("A-001")) == ("student1-g2", "student1-g1")
+
+
+def test_a_normal_replacement_hands_on_the_live_approach_and_the_successor_is_not_asked_for_the_old_note(tmp_path):  # fmt: skip
+    """Regression guard for reading every report: A-001 ended by a rejected report of student1-g1 and its note is written; ``close_replaced`` hands the live A-003 to student1-g2, whose first Stop answer is the ordinary block, not a note for A-001."""
+    lab = world(tmp_path)
+    reject_result(lab)
+    assert "A-001" in stop_gate(lab)["reason"]
+    lab.flow.write_handoff(make_agent("student1-g1"), handoff_note())
+    lab.agent_states.update({"student1-g1": "replaced", "student1-g2": "running"})
+    lab.flow.close_replaced("student1-g1", "student1-g2")
+    owner = lambda ident: find_record(lab.notebook, Approach, ident)[0].student  # noqa: E731
+    assert (owner("A-003"), owner("A-001")) == ("student1-g2", "student1-g1")
+    first = stop_gate(lab, "student1-g2")
+    assert first == {"decision": "block", "reason": STUDENT_BLOCK}, first
 
 
 @pytest.mark.parametrize(
