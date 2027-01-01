@@ -5967,10 +5967,12 @@ quiet moment instead.
   owner's only.
 - **Agents page.** An agent whose session record exists and cannot be read gets a row with the state "its session
   record cannot be read; it will not be started" and no buttons, because no command can act on it. The same wording,
-  from one constant, is used where a student page names a successor. A command that meets a session record it cannot
-  read, from the console or from the command line, is refused by the lab manager with one fixed sentence, and the
-  file's path and the error go to the lab manager's log. Before, the refusal carried the path and could quote the
-  file, and a stand-in could provoke it with a request sent without the form.
+  from one constant, is used where a student page names a successor. A command for an agent that has no readable
+  record of its own is refused as "no agent", for every command. A command that looks up another record it cannot
+  read (a "replace" whose successor's record is damaged) is refused by the lab manager with one fixed sentence, from
+  the console or from the command line, and the file's path and the error go to the lab manager's log. Before, the
+  refusal carried the path and could quote the file, and a stand-in could provoke it with a request sent without the
+  form.
 - **After the first review (no high finding, three medium).** The first version ran git inside the lab manager with
   a time limit. On a stalled file system a git that is stuck cannot be killed, and the lab manager waited for it
   without a limit, so the read is now made by a child of `rread`, as above. The block was missing for a candidate
@@ -5993,8 +5995,20 @@ quiet moment instead.
   candidate was shown twice in its block, and the report headings in the block now show the audits of the report only.
   Not done here: git looks in the folders above a clone that is missing, which holds for every use of git by the lab
   and is on the list for later.
+- **After the third review (no high finding, one medium).** The new rule for a stuck reader asked, for the whole
+  life of the lab manager, whether the process group of the last stuck reader still exists. After that group has ended
+  its number can be given to an unrelated process, and the lab would then have read no files for a page and no usage
+  files for as long as that process lived. The rule now first asks whether a process has the old reader's own number;
+  one can exist only after the group has ended (POSIX.1-2017, Base Definitions, Sec. 4.14), so the reader then counts
+  as gone. Low: "replace" for a student that does not exist answered with the sentence for a record that cannot be
+  read and wrote a warning at each request, so a stand-in could fill the log; it is refused as "no agent" now, as
+  pause and stop do. The grace of one second had no test and has two. A test replaced a system call for the whole
+  process and now replaces only the console's own check. The entry said that every refusal about a session record is
+  the fixed sentence; the sentence above now says which.
 - **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. A refusal
-  of a command for another reason than a session record can still name a path of this machine. The block
+  of a command for another reason than a session record can still name a path of this machine, and so can a refusal,
+  and the `agent.died` event, when a record becomes unreadable while a command is already running (an edit by hand or
+  a disk error at that moment). The block
   shows the change from the baseline only, so the step from one accepted candidate to the next is not shown alone. A
   reader stuck on a code change also stops the reading of trials' files for the console's pages until it ends, and the
   other way round; this is the existing rule for a stuck reader, now shared. The byte-for-byte test covers hidden runs
