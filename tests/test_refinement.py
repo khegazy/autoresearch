@@ -338,7 +338,7 @@ def test_at_phase_two_the_memo_and_the_skip_do_not_exist_and_the_digest_has_no_m
     assert digest.memo is None and "memo" not in digest.facts
 
 
-def test_needs_you_shows_the_newest_memo_until_a_digest_is_read_after_it(tmp_path):
+def test_needs_you_shows_the_newest_memo_until_that_memo_is_marked_read(tmp_path):
     from test_console import Rig
 
     lab = lab3(tmp_path)
@@ -356,13 +356,17 @@ def test_needs_you_shows_the_newest_memo_until_a_digest_is_read_after_it(tmp_pat
     append_decision(
         lab.decisions, kind="digest_read", by="professor", target="D-2026-12-14"
     )
+    assert (
+        "MEMO-0001" in rig.get("/needs").text
+    )  # a digest was marked read: the memo's lists were not in it (D-285)
+    append_decision(lab.decisions, kind="digest_read", by="professor", target="MEMO-0001")  # fmt: skip
     assert "MEMO-0001" not in rig.get("/needs").text
 
 
 def test_a_memo_marked_read_on_needs_you_leaves_and_write_memo_counts_it_as_seen(
     tmp_path,
 ):
-    """``/memo_read`` writes the ``digest_read`` decision a digest's "mark read" writes, with the memo as target; the memo leaves "Needs you" and ``write_memo`` (D-254) stops repeating the refinements it reported as ended."""
+    """``/memo_read`` writes a ``digest_read`` decision that targets the memo; that memo and the older ones leave "Needs you" and ``write_memo`` (D-254, D-285) stops repeating the refinements they reported as ended; a newer memo stays."""
     from test_console import Rig
 
     lab = git_lab3(tmp_path)  # A-001 refines CANDIDATE
@@ -383,14 +387,15 @@ def test_a_memo_marked_read_on_needs_you_leaves_and_write_memo_counts_it_as_seen
     assert memo()[
         "ok"
     ]  # the postdoc writes MEMO-0003 after the page was drawn: it still lists A-001 as ended
-    stale = rig.act("/memo_read", memo="MEMO-0002")  # the button of the old page
-    assert stale.status_code == 409 and "not the newest memo" in stale.text
-    assert rig.decisions("digest_read") == [] and "Refinement memo MEMO-0003" in rig.get("/needs").text  # a decision dated now would hide MEMO-0003 unseen  # fmt: skip
-    assert rig.act("/memo_read", memo="MEMO-0003").status_code == 200
-    assert [(d.by, d.target) for d in rig.decisions("digest_read")] == [("professor", "MEMO-0003")]  # fmt: skip
-    assert "Refinement memo" not in rig.get("/needs").text
-    assert memo()["ok"] and list_records(lab.notebook, Memo)[3].refinements_ended == []  # D-254: the ended one was seen  # fmt: skip
-    assert "Refinement memo" not in rig.get("/needs").text  # the fourth lists nothing under way, nothing ended and no change waiting  # fmt: skip
+    assert rig.act("/memo_read", memo="MEMO-0002").status_code == 200  # the button of the old page marks the memo that page showed  # fmt: skip
+    assert [(d.by, d.target) for d in rig.decisions("digest_read")] == [("professor", "MEMO-0002")]  # fmt: skip
+    assert "Refinement memo MEMO-0003" in rig.get("/needs").text  # MEMO-0003 was not seen: it stays  # fmt: skip
+    assert rig.act("/memo_read", memo="MEMO-0404").status_code == 409 and len(rig.decisions("digest_read")) == 1  # fmt: skip
+    assert memo()[
+        "ok"
+    ]  # MEMO-0004: only MEMO-0002's list counts as reported, and it listed A-001, so A-001 is not repeated
+    assert list_records(lab.notebook, Memo)[3].refinements_ended == []
+    assert "Refinement memo" not in rig.get("/needs").text  # the newest unread memo lists nothing under way, nothing ended and no change waiting  # fmt: skip
 
 
 def test_an_empty_newest_memo_is_not_listed_on_needs_you(tmp_path):
@@ -405,6 +410,28 @@ def test_an_empty_newest_memo_is_not_listed_on_needs_you(tmp_path):
     write_record(lab.notebook, Memo(id="MEMO-0002", originator="postdoc", created_at="2026-12-14T11:00:00Z", period=period))  # fmt: skip
     page = rig.get("/needs").text
     assert "Refinement memo" not in page and "0 memos" in rig.get("/").text
+
+
+def test_a_memo_written_in_the_second_of_an_earlier_memos_mark_is_still_shown_and_an_unknown_target_counts_for_none(
+    tmp_path,
+):
+    """Times are whole seconds: what the professor has seen is a position in the list of memos, not a time (D-285); a ``digest_read`` whose target is no memo hides none."""
+    from test_console import Rig
+
+    lab = lab3(tmp_path)
+    period = {"start": NOW, "end": NOW}
+    under_way = [{"approach": "A-001", "reason": "tuning {n}"}]
+    write_record(lab.notebook, Memo(id="MEMO-0001", originator="postdoc", created_at=NOW, period=period, refinements_underway=[under_way[0] | {"reason": "first"}]))  # fmt: skip
+    write_record(lab.notebook, Memo(id="MEMO-0002", originator="postdoc", created_at=NOW, period=period, refinements_underway=[under_way[0] | {"reason": "second"}]))  # fmt: skip
+    append_decision(lab.decisions, kind="digest_read", by="professor", target="MEMO-9999", at=NOW)  # fmt: skip
+    rig = Rig(tmp_path / "console", lab=lab)
+    assert rig.login().status_code == 303
+    assert (
+        "Refinement memo MEMO-0002" in rig.get("/needs").text
+    )  # a target that is no memo hides none
+    append_decision(lab.decisions, kind="digest_read", by="professor", target="MEMO-0001", at=NOW)  # fmt: skip
+    page = rig.get("/needs").text
+    assert "Refinement memo MEMO-0002" in page and "MEMO-0001" not in page  # the same second as the mark, and still shown  # fmt: skip
 
 
 def test_needs_you_fills_the_placeholders_of_a_memo(tmp_path):
@@ -518,11 +545,13 @@ def test_the_memo_reports_each_ended_refinement_once_with_how_it_ended(tmp_path)
     ]  # a live one is listed only as underway
     assert second.refinements_spent == {x: lab.sub.spent(kinds={"agent"}, approach=x)[0] for x in ("A-001", "A-002", "A-004", "A-005", "A-006")}  # fmt: skip
     assert second.refinements_spent["A-001"] > 0
-    # the console shows the professor only the newest memo, so the next memo repeats the list until the professor has marked a digest read after one
+    # the console shows the professor only the newest memo, so the next memo repeats the list until the professor has marked a memo that lists it read
     assert memo()["ok"]
     assert [(x.approach, x.reason) for x in list_records(lab.notebook, Memo)[2].refinements_ended] == ended  # fmt: skip
     append_decision(lab.decisions, kind="digest_read", by="professor", target="D-2026-01-01")  # fmt: skip
-    assert memo()["ok"] and list_records(lab.notebook, Memo)[3].refinements_ended == []
+    assert memo()["ok"] and [x.approach for x in list_records(lab.notebook, Memo)[3].refinements_ended] == [x for x, _ in ended]  # a digest marked read reports nothing  # fmt: skip
+    append_decision(lab.decisions, kind="digest_read", by="professor", target="MEMO-0003")  # fmt: skip
+    assert memo()["ok"] and list_records(lab.notebook, Memo)[4].refinements_ended == []
     assert (
         "A-001 ended; do not list it as underway" in underway_refused()
     )  # still refused once it is no longer reported

@@ -21,6 +21,7 @@ from autoresearch.records import (
     Approach,
     ApprovalRequest,
     Decision,
+    Memo,
     Question,
     RunRecord,
     Subject,
@@ -36,6 +37,7 @@ from autoresearch.records import (
     record_sha256,
     recover_notebook,
     tool_input,
+    unread_memos,
     write_record,
     write_state_json,
 )
@@ -1422,3 +1424,28 @@ def test_a_name_with_a_non_ascii_digit_is_sorted_as_text_not_refused():
     """``"²".isdigit()`` is true and ``int("²")`` raises: only the digits 0 to 9 are numbers (the split cuts there, so a part of ``²`` alone is text)."""
     names = [Path("²"), Path("10"), Path("9")]
     assert [p.as_posix() for p in sorted(names, key=records.numeric_order)] == ["9", "10", "²"]  # fmt: skip
+
+
+def test_unread_memos_are_those_after_the_last_memo_marked_read():
+    """A memo is read only when a ``digest_read`` decision names it (D-285); a digest or an unknown id counts for none."""
+    memos = [
+        Memo(
+            id=f"MEMO-000{n}",
+            **BASE,
+            period={"start": BASE["created_at"], "end": BASE["created_at"]},
+        )
+        for n in (1, 2, 3)
+    ]
+
+    def unread(*targets: str) -> list[str]:
+        decisions = [
+            Decision(kind="digest_read", by="professor", target=t) for t in targets
+        ]
+        return [m.id for m in unread_memos(memos, decisions)]
+
+    assert unread() == ["MEMO-0001", "MEMO-0002", "MEMO-0003"]  # none marked
+    assert unread("MEMO-0003") == []  # the newest marked
+    assert unread("MEMO-0002") == ["MEMO-0003"]  # an older one marked
+    assert unread("MEMO-0001", "MEMO-0002") == ["MEMO-0003"] and unread("MEMO-0002", "MEMO-0001") == ["MEMO-0003"]  # the last in the list, not the last marked  # fmt: skip
+    assert unread("D-2026-12-14") == unread("MEMO-0009") == ["MEMO-0001", "MEMO-0002", "MEMO-0003"]  # a digest and an unknown target  # fmt: skip
+    assert unread_memos([], []) == []

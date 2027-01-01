@@ -110,6 +110,7 @@ from autoresearch.records import (
     record_sha256,
     reports_awaiting_professor,
     tool_input,
+    unread_memos,
     waits_now,
     write_record,
 )
@@ -3983,9 +3984,9 @@ class FlowTools:
 
         The lab adds every live refinement (a refinement approach that is agreed and has not ended) that the postdoc left out, so none is missing.
         It also fills ``refinements_ended`` (D-254) with each refinement that ended (a report ended it, or it is ``abandoned``), ran at least one
-        ``agent`` trial and is in no memo written before the professor last marked a digest read: the console shows the professor only the newest memo
-        since that mark (spec Sec. 3.3 ``memo``), so an ended refinement stays listed, memo after memo, until a memo that lists it has been in front of
-        the professor. Its ``reason`` is written from the records: the report that ended it and its mark, or the professor's
+        ``agent`` trial and is in no memo up to the last one the professor marked read (:func:`~autoresearch.records.unread_memos`, D-285): the console shows
+        the professor only the newest memo after that one (spec Sec. 3.3 ``memo``), so an ended refinement stays listed, memo after memo, until a memo
+        that lists it has been marked read. Marking a digest read does not count. Its ``reason`` is written from the records: the report that ended it and its mark, or the professor's
         ``refinement_reversal``, or else that it was abandoned. ``refinements_spent`` is the charge in milli-node-hours
         of each listed, live and ended refinement, counted from the run records of its own ``agent`` trials
         (:meth:`~autoresearch.submission.Submission.spent`, the counter gate 8a reads). ``waiting_approvals`` maps each waiting item to the open
@@ -4016,13 +4017,11 @@ class FlowTools:
         if clash := sorted(listed & over):
             raise Refusal("invalid", f"{', '.join(clash)} ended; do not list it as underway")  # fmt: skip
         earlier = list_records(sub.notebook, Memo)
-        seen = max(
-            (d.at for d in decisions if d.kind == "digest_read"), default=""
-        )  # memos up to here have left the professor's "Needs you" (console ``needs``)
         reported = {
             x.approach
-            for m in earlier
-            if m.created_at <= seen
+            for m in earlier[
+                : len(earlier) - len(unread_memos(earlier, decisions))
+            ]  # the memos up to the last one marked read
             for x in m.refinements_ended
         }
         reversed_ = {a for a, d in ends if d.kind == "refinement_reversal"}

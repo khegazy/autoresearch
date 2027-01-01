@@ -152,6 +152,7 @@ from autoresearch.records import (
     read_state_json,
     record_sha256,
     reports_awaiting_professor,
+    unread_memos,
     write_record,
 )
 from autoresearch.records import Request as ThreadRequest
@@ -1585,7 +1586,7 @@ class Console:
         return [m for m in later if m.get("from_agent") == asker]
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
-        """Return what waits for the professor: open approval requests, the refinement memo written since the last digest read, questions still open, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
+        """Return what waits for the professor: open approval requests, the newest refinement memo the professor has not marked read, questions still open, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         sub = self.sub
         cleared, human, holding = sub.cleared_alerts(), sub.cleared_alerts(human=True), {d.target for d in decisions if d.kind == "alert_hold"}  # fmt: skip
         records = self.control.sessions.load()[0]
@@ -1593,7 +1594,7 @@ class Console:
         hidden = self.sub.hidden_requests() if self.standin else set()
         return {
             "approvals": [r for r, d in self.sub.approvals() if d is None and r.id not in hidden],
-            "memos": [m for m in [m for m in rec(Memo) if m.created_at > max((d.at for d in decisions if d.kind == "digest_read"), default="")][-1:] if m.refinements_underway or m.refinements_ended or m.direction_changes_waiting],  # the newest refinement memo, until the professor marks a digest or that memo read after it (spec Sec. 3.3 ``memo``); an empty one says nothing, and it cannot hide an ended refinement, because a memo repeats every ended one the professor has not had (D-254, ``write_memo``)
+            "memos": [m for m in unread_memos(rec(Memo), decisions)[-1:] if m.refinements_underway or m.refinements_ended or m.direction_changes_waiting],  # the newest refinement memo, until the professor marks that memo or a newer one read (spec Sec. 3.3 ``memo``; D-285: a digest marked read does not count); an empty one says nothing, and it cannot hide an ended refinement, because a memo repeats every ended one the professor has not had (D-254, ``write_memo``)
             "questions": [q for q in rec(Question) if q.status == "open"],  # an answered one leaves; the postdoc's follow-up opens it again
             "alerts": [a for a in rec(Alert) if a.id not in human and (a.id not in cleared or a.id in holding)],  # one the postdoc cleared stays while the professor's hold on finished trials is in force
             "reports": sorted(
@@ -2605,16 +2606,17 @@ class Console:
             if not answer["ok"]:
                 raise Refused(409, answer["reason"])
             return answer["reason"]
-        if path in (
-            "/digest_read",
-            "/memo_read",
-        ):  # a memo is marked read like a digest (``needs``, ``write_memo`` count both)
+        if (
+            path
+            in (
+                "/digest_read",
+                "/memo_read",
+            )
+        ):  # both write ``digest_read``; only one that targets a memo counts for one (``unread_memos``, D-285), so a digest's never hides a memo
             field, kind = (
                 ("digest", Digest) if path == "/digest_read" else ("memo", Memo)
             )
             item, _ = sub.find(kind, need(field))
-            if path == "/memo_read" and item.id != list_records(sub.notebook, Memo)[-1].id:  # the decision is dated now, so it would hide a newer memo unseen and make ``write_memo`` count its ended refinements as reported (D-254)  # fmt: skip
-                raise Refused(409, f"{item.id} is not the newest memo; reload the page and look again")  # fmt: skip
             append_decision(sub.decisions, kind="digest_read", by=who, target=item.id)
             return f"{item.id} marked read"
         if path == "/disown":
