@@ -5851,8 +5851,9 @@ quiet moment instead.
   they are shown (approach notes, idea notes, thread messages and sections of a meeting file, responses to a finding,
   digest commentary, closing summaries, reasons in the decision log, a direction's title and goal). Shown as typed: a
   report's tables and an approval request's proposed change, which are data and not prose (a report's claim and summary
-  are filled, though the same hash covers them: the hash check does not depend on what is displayed); an alert's scope,
-  which holds paths; and the lab's own event summaries. Nothing new is shown to anyone: `fill` gives a candidate's rounded overall score only after
+  are filled, though the same hash covers them: the hash check does not depend on what is displayed); the current
+  values shown beside a proposed change, so that the two compare like for like; the titles and authors of references;
+  an alert's scope, which holds paths; and the lab's own event summaries. Nothing new is shown to anyone: `fill` gives a candidate's rounded overall score only after
   its release. A candidate's placeholder that stays as typed is followed by "(verdict not released yet)" while the
   candidate is under evaluation and by "(not judged: no score)" otherwise; agents already see both states on the
   leaderboard. A hidden run, an unknown id and an unscored trial get no note, so a note cannot tell them apart. `fill`
@@ -5886,10 +5887,17 @@ quiet moment instead.
   of `Sessions.load` instead of the record's path, because a folder still being made is listed there as a failure too.
 - **After the second review (no high finding, two medium).** Medium: when the thread could not be read after an answer,
   the page said a follow-up had arrived; it now says the thread could not be read. A direction's title was shown as
-  typed beside its filled goal; it is filled. Low: nothing after the answer is posted can end in an error page any more
-  (the form's `seen` is read before the post, and every failure of the thread read keeps the question open); a thread
+  typed beside its filled goal; it is filled. Low: a failure to read the thread after the answer is posted no longer ends
+  in an error page (the form's `seen` is read before the post, and a thread that cannot be read keeps the question open); a thread
   message that is not text cannot break the meetings page; one test now also checks that no note was added; and the
   reason this entry gave for showing tables as typed was reworded, because the hash covers filled texts too.
+- **After the third review (no high finding, two medium, both texts).** The entry said that nothing after the answer is
+  posted can end in an error page; that holds for reading the thread only, and the sentence above now says so (a failure
+  to record the answer in the lab's own files, such as a full disk, still ends in an error page after the post, as
+  before this entry). The list of texts shown as typed lacked the current values beside a proposed change and the
+  titles and authors of references; both are listed now. Low: the answer's read of the thread checks the reply's shape
+  and catches only the errors a read can raise, so a programming error is loud and a malformed reply keeps the question
+  open; two of the new fills had no test and have one.
 - **Known limits, left as they are.** Marking a digest read is dated now as well, so marking an older digest, or a digest
   while a memo is written, can hide the newer one; this was so before this entry. A student's one-line claim is cut to
   200 characters before the console sees it, so a placeholder cut in the middle stays as typed. A question stays open
