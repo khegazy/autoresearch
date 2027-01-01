@@ -284,7 +284,8 @@ must come from the scorer.
   go idle, call the lab tool `write_handoff` for it, which rewrites the problem's one handoff note: start from the current note, keep what still holds, remove what
   your work proved wrong, and add what you learned, your next ideas, the traps in your code, and your open items.
   Keep it short enough that the next agent can read it in full (the tool refuses a note that is too long, or one
-  for an approach that has not ended). Then stop: put your next ideas in the note, and do not propose another
+  for an approach that has not ended, or while a candidate of yours is under hidden evaluation: then the note waits for the verdict,
+  the lab wakes you when it is released, and you write the note after it, so that it tells the verdict truthfully). Then stop: put your next ideas in the note, and do not propose another
   approach, intent or trial (the lab refuses them). *Why:* the lab replaces you with a fresh student once the note is written.
 
 ## If the postdoc proposes that you move (phase 3)

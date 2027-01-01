@@ -25,6 +25,7 @@ import pytest
 import yaml
 from autoresearch import console
 from autoresearch.console import (
+    SESSION_S,
     Console,
     console_key,
     draw_standin_password,
@@ -298,6 +299,47 @@ def test_the_login_form_needs_its_own_csrf_token_and_a_password_file(tmp_path):
     )
     (rig.lab.private / "secrets" / "console_password.scrypt").unlink()
     assert rig.login().status_code == 503
+
+
+def test_the_login_page_names_the_session_limit_and_a_lost_form_is_shown_not_sent(rig):
+    """Owner's ruling of 1 Jan 2027: a GET without a session is redirected; a POST is answered 401 with the escaped text, and nothing is written."""
+    fresh = Rig(rig.lab.private.parent / "fresh", lab=rig.lab)
+    assert f"A login lasts {SESSION_S // 3600} hours" in fresh.get("/login").text
+    assert fresh.login().status_code == 303
+    token, text = fresh.csrf(), "hello <b>bold</b> H-000001"
+    fresh.now += SESSION_S + 1
+    posts, decisions = list(rig.lab.posts), read_decisions(rig.lab.decisions.path)
+    got = fresh.post("/message", {"csrf": token, "text": text, "csrf2": "x"})
+    assert got.status_code == 401 and "was NOT sent" in got.text
+    assert "hello &lt;b&gt;bold&lt;/b&gt;" in got.text and "<b>bold</b>" not in got.text
+    assert f"A login lasts {SESSION_S // 3600} hours" in got.text and 'action="/login"' in got.text  # fmt: skip
+    assert rig.lab.posts == posts and read_decisions(rig.lab.decisions.path) == decisions and rig.control.commands == []  # fmt: skip
+    for path in ("/", "/needs", "/agents"):
+        assert fresh.get(path).status_code == 303 and fresh.get(path).headers["location"] == "/login"  # fmt: skip
+    assert (
+        "<pre>" not in fresh.post("/message", {"text": ""}).text
+    )  # an empty box is not shown
+    fresh.client.cookies.clear()
+    assert (
+        "H-000001" in fresh.post("/message", {"text": text}).text
+    )  # the owner's console does not mask ids
+
+
+def test_a_lost_form_on_the_standins_console_masks_hidden_run_ids(tmp_path):
+    """The lost form's text goes through ``Console.t`` as on every page: a hidden run id is masked for the stand-in."""
+    standin = Rig(tmp_path, "stand_in")
+    got = standin.post("/message", {"text": "see H-000001 and L-000002"})
+    assert got.status_code == 401 and "H-000001" not in got.text and "L-000002" not in got.text and "&lt;hidden&gt;" in got.text  # fmt: skip
+
+
+def test_a_cross_origin_post_without_a_session_is_refused_before_any_text_is_echoed(
+    tmp_path,
+):
+    rig = Rig(tmp_path)
+    got = rig.post(
+        "/message", {"text": "echo me"}, headers={"origin": "http://evil.example"}
+    )
+    assert got.status_code == 403 and "echo me" not in got.text
 
 
 # ------------------------------------------------------------------------ the session
@@ -660,6 +702,27 @@ def test_the_agents_page_says_why_a_student_was_replaced_and_by_whom(rig):
     }
     for path in ("/", "/students/student1-g1"):  # one cell for the three tables
         assert "replaced by student1-g2: its approach ended and it wrote its handoff note" in rig.get(path).text, path  # fmt: skip
+
+
+def test_an_unreadable_successor_record_is_not_reported_as_not_yet_made(rig):
+    """D-281, F: ``Sessions.create`` writes ``resume.json`` last, so a folder without it is being made; a file that is not in the valid records cannot be read."""
+    records, _ = rig.control.sessions.load()
+    records["student1-g4"] = SimpleNamespace(
+        state="replaced", stop_reason="approach_ended"
+    )
+    folder = rig.control.state / "agents" / "student1-g5"
+    folder.mkdir(parents=True)
+    agents = lambda: re.search(r"<td>student1-g4</td><td>\w+</td><td>(.*?)</td>", rig.get("/agents").text)[1]  # noqa: E731  # fmt: skip
+    made, unreadable = "replaced by student1-g5 (not yet made):", "replaced by student1-g5 (its session record cannot be read; it will not be started):"  # fmt: skip
+    assert agents().startswith(made)
+    (folder / "resume.json").write_text("{not json")
+    assert agents().startswith(unreadable)
+    for path in ("/", "/students/student1-g4"):
+        assert unreadable in rig.get(path).text, path
+    records["student1-g5"] = SimpleNamespace(
+        state="running", stop_reason=None
+    )  # once it is valid, nothing is said
+    assert agents().startswith("replaced by student1-g5:")
 
 
 def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):
@@ -1338,6 +1401,20 @@ def test_attach_postdoc_runs_tmux_attach_on_the_labs_socket(tmp_path, fake_tmux)
     (private / "state" / "serve.lock").unlink()
     with pytest.raises(SystemExit, match="no lab of this host"):
         main(["attach", str(private), "postdoc"])
+
+
+def test_every_attach_command_quoted_in_the_user_docs_names_an_agent_the_command_accepts(
+    tmp_path,
+):
+    """Run the real check (``choices`` of ``lab_manager.main``) on each quoted command; exit code 2 is argparse's usage error."""
+    quoted = [m for doc in sorted((Path(__file__).parent.parent / "docs" / "user").glob("*")) for m in re.findall(r"autoresearch attach +(\S*/\S*) +([\w-]+)", doc.read_text())]  # fmt: skip
+    assert quoted
+    for _, agent in quoted:
+        with pytest.raises(
+            SystemExit
+        ) as done:  # no lab runs here, so the command ends with "no lab of this host"
+            main(["attach", str(tmp_path / "lab"), agent])
+        assert done.value.code != 2, agent
 
 
 # -------------------------------------------------------------------------- the sockets

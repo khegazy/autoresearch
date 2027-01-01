@@ -544,6 +544,11 @@ def test_the_record_is_a_digest_of_the_date_and_the_body_states_the_facts():
     ):
         assert line in text
     assert text.endswith("\n") and text.startswith("# Digest D-2026-12-14")
+    explained = text.split("## Refusals and security events (counts only)")[1]
+    assert "`invalid` is a wrong call, or one made too early or too late" in explained
+    assert (
+        "`review_pending` and `audit_pending` count at most once an hour" in explained
+    )
 
 
 def test_the_body_holds_no_agent_written_text():

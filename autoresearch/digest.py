@@ -445,7 +445,7 @@ def _text(digest: Digest) -> str:
         lines += ["", f"## Refinement memo {digest.memo}", "",
                   f"- Node-hours spent by each refinement: {', '.join(f'{a} {n}' for a, n in f['memo']['refinements_spent'].items()) or 'none'}.",
                   f"- Direction changes waiting for approval: {', '.join(f'{i} ({ar})' for i, ar in f['memo']['waiting_approvals'].items()) or 'none'}."]  # fmt: skip
-    lines += ["", "## Refusals and security events (counts only)", ""]
+    lines += ["", "## Refusals and security events (counts only)", "", f"Each count is a lab tool call that the lab refused, under the rule named. `invalid` is a wrong call, or one made too early or too late (the agent was told why), and every such call counts. {' and '.join(f'`{r}`' for r in WAIT_RULES)} count at most once an hour for each agent, because an agent that waits keeps asking.", ""]  # fmt: skip
     for title, counts in (
         ("Refusals", f["refusals"]),
         ("Security events", f["security_events"]),

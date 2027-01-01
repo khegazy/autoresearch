@@ -126,7 +126,9 @@ def test_the_standins_cookie_cannot_post_to_the_professors_console(tmp_path):
     sha = form_hash(standin, ident)
     professor.client.cookies.set("session_professor", standin.client.cookies["session_stand_in"])  # fmt: skip
     got = professor.post("/approval", {"csrf": standin.csrf(), "request": ident, "sha256": sha, "button": "approve"})  # fmt: skip
-    assert got.status_code == 303 and professor.decisions("approval") == []
+    assert (
+        got.status_code == 401 and professor.decisions("approval") == []
+    )  # no session: the form is shown as not sent
 
 
 def test_no_get_changes_state(rig):

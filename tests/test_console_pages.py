@@ -649,6 +649,37 @@ def test_the_direction_form_is_the_owners_and_the_idea_form_is_both(
     assert written(IdeaNote) == [("stand_in", "try Fourier features", [], "P-001")] and "try Fourier features" in owner.get("/").text  # fmt: skip
 
 
+def test_a_phase_two_problem_explains_its_opening_runs_until_it_is_ready_and_no_page_says_more(
+    tmp_path, monkeypatch
+):
+    """Only the noise runs are named: the line appears in phase 2 while the problem is not in ``sub.ready`` and is gone after."""
+    lab = plant_lab(
+        tmp_path / "lab", lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}}
+    )
+    line = (
+        f"The lab first trains the baseline {lab.sub.lab.evaluation.noise_seeds} times"
+    )
+    consoles = [
+        rig_for(tmp_path, monkeypatch, who, lab=lab)
+        for who in ("professor", "stand_in")
+    ]
+    for rig in consoles:
+        assert rig.get("/").text.count(line) == 2  # P-001 and P-002
+    lab.sub.ready.add("P-001")
+    for rig in consoles:
+        assert rig.get("/").text.count(line) == 1
+    lab.sub.ready.add("P-002")
+    for rig in consoles:
+        assert line not in rig.get("/").text
+        assert not any("planted" in text.lower() for text in crawl(rig).values())
+
+
+def test_a_phase_one_problem_has_no_opening_runs_line(tmp_path, monkeypatch):
+    assert (
+        "first trains the baseline" not in rig_for(tmp_path, monkeypatch).get("/").text
+    )
+
+
 def test_the_priority_forms_order_the_open_ideas_for_both_consoles_and_tell_the_postdoc(
     tmp_path, monkeypatch
 ):

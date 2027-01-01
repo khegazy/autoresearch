@@ -1796,7 +1796,8 @@ class FlowTools:
 
         The note is refused unless the approach is the caller's and has ended (:func:`~autoresearch.records.approach_ends`, the one rule, also the Stop
         gate's): a report of it was marked ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close``, or the professor stopped it
-        (``approach_stop``, or ``refinement_reversal``), which needs no report (D-283). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
+        (``approach_stop``, or ``refinement_reversal``), which needs no report (D-283). It is also refused, ended or not, while a candidate of the caller is under hidden
+        evaluation (:meth:`~autoresearch.lab_view.LabView.evaluating`): the lab wakes the student when the verdict is released. All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
         approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
@@ -1806,10 +1807,11 @@ class FlowTools:
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
         decisions = read_decisions(sub.decisions.path)
-        if approach.id not in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}:  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
-            evaluating = self.view.evaluating(approach=approach.id)
-            why = f"its candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so finish the approach first. " if evaluating else ""  # fmt: skip
-            raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor, or the professor stopped it")  # fmt: skip
+        ended = approach.id in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
+        evaluating = self.view.evaluating(student=agent.lab_id)  # the student's, not the approach's: the Stop gate lets an ended approach rest while a candidate of the student is judged (D-283)  # fmt: skip
+        if not ended or evaluating:
+            why = f"your candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so write it after the release. " if evaluating else ""  # fmt: skip
+            raise Refusal("invalid", f"{approach.id} {'has ended' if ended else 'has not ended'}: {why}{'' if ended else 'write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor, or the professor stopped it'}".rstrip())  # fmt: skip
         fields = {
             n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
         }

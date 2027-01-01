@@ -824,8 +824,10 @@ class Console:
         if path == "/login":
             return await self.login(request, form)
         sid = self.session(request)
-        if sid is None:
-            return RedirectResponse("/login", 303)
+        if (
+            sid is None
+        ):  # a lost form is shown, not sent (after the cross-origin check above, so no foreign site can make the console echo text)
+            return await self.login(request, form) if method == "POST" else RedirectResponse("/login", 303)  # fmt: skip
         csrf = self.csrf(sid)
         if method == "POST" and not hmac.compare_digest(
             form.get("csrf", "").encode(), csrf.encode()
@@ -885,11 +887,17 @@ class Console:
         return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>{title}</title><link rel="stylesheet" href="/style.css"><nav>{nav}</nav>{logout}<h1>{title}</h1>{notice}{body}')  # fmt: skip
 
     async def login(self, request: Request, form: dict[str, str]) -> Response:
-        """Show the login form (with a pre-session CSRF token in a cookie and in the form), or check a login and start the session."""
-        if request.method == "GET":
+        """Show the login form (with a pre-session CSRF token in a cookie and in the form), or check a login and start the session.
+
+        A POST to any other path without a session also comes here (from :meth:`answer`): the form is answered with status 401, says that
+        the lost form was not sent and shows its text boxes (:data:`TEXT_FIELDS`) through :meth:`t`. Nothing is written to the lab.
+        """
+        if request.method == "GET" or request.url.path != "/login":
             token = secrets.token_hex(16)
-            page = f'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><h1>Console ({self.who})</h1><form method="post" action="/login"><input type="hidden" name="csrf" value="{token}"><input type="password" name="password" autofocus><button>Log in</button></form>'  # fmt: skip
-            return self.cookie(HTMLResponse(page), "login", self.sign(token), 600)
+            lost = {k: form[k] for k in TEXT_FIELDS if form.get(k)}
+            notice = "<p class=\"err\">Your session has ended, so the form you sent was NOT sent and nothing was changed. Log in and send it again.</p>" + "".join(f"<p>{k}:</p><pre>{self.t(v)}</pre>" for k, v in lost.items()) if request.method == "POST" else ""  # fmt: skip
+            page = f'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><h1>Console ({self.who})</h1>{notice}<p>A login lasts {SESSION_S // 3600} hours; a session that has ended needs a new login.</p><form method="post" action="/login"><input type="hidden" name="csrf" value="{token}"><input type="password" name="password" autofocus><button>Log in</button></form>'  # fmt: skip
+            return self.cookie(HTMLResponse(page, 401 if notice else 200), "login", self.sign(token), 600)  # fmt: skip
         token = self.unsign(request.cookies.get(f"login_{self.who}", ""))
         if token is None or not hmac.compare_digest(
             token.encode(), form.get("csrf", "").encode()
@@ -1259,20 +1267,22 @@ class Console:
                 out["events"].append(e)
         return out
 
-    @staticmethod
-    def session_state(agent: str, record: ResumeRecord | None, made: Collection[str]) -> str:  # fmt: skip
+    def session_state(self, agent: str, record: ResumeRecord | None, made: Collection[str]) -> str:  # fmt: skip
         """Return the text of an agent's session cell on the Agents page, the dashboard and a student's page (D-281); the caller escapes it.
 
         A running agent shows no reason (:func:`~autoresearch.sessions.stop_reason_of`). A replaced student shows its successor and the
         cause its record keeps, in the lab's own words (:data:`~autoresearch.sessions.REPLACE_CAUSES`); ``made`` holds the agents that have a
-        session record, so a successor the lab has not created yet (the old student is still winding down) is marked. ``record`` is ``None``
-        for a student without a session.
+        session record, so a successor the lab has not created yet (the old student is still winding down) is marked. A successor whose
+        ``resume.json`` exists but is not in ``made`` is corrupt and will not be started: ``Sessions.create`` writes that file last, so a
+        folder without it is a successor still being made, and :meth:`~autoresearch.sessions.Sessions.load` reports both as errors. ``record`` is
+        ``None`` for a student without a session.
         """
         if record is None:
             return "no session"
         if record.state == "replaced" and role_of(agent) == "student":
             new = Sessions.successor(agent)
-            return f"replaced by {new}{'' if new in made else ' (not yet made)'}: {REPLACE_CAUSES.get(record.stop_reason, 'the cause was not recorded')}"  # fmt: skip
+            where = "" if new in made else " (its session record cannot be read; it will not be started)" if (self.control.state / "agents" / new / "resume.json").exists() else " (not yet made)"  # fmt: skip
+            return f"replaced by {new}{where}: {REPLACE_CAUSES.get(record.stop_reason, 'the cause was not recorded')}"  # fmt: skip
         return f"{record.state} {stop_reason_of(record) or ''}"
 
     def students(self, rec: Callable[[type], list]) -> dict[str, Any]:
@@ -1577,7 +1587,8 @@ class Console:
                 )
                 box = f'<p><textarea name="waits_on" rows="2" cols="60" placeholder="one line for each problem it waits on, as P-002: the issue; empty clears it">{t(lines)}</textarea></p>'
                 waits = f"<p>Waits on: {t(', '.join(w['problem'] for w in pv['waits_on']) or 'no problem')}. While it waits its day clock is stopped.</p>{form('/waiting', {'problem': p.id}, box, ('set what it waits on',))}"  # fmt: skip
-            out.append(f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>{waits}"
+            opening = f"<p>The lab first trains the baseline {sub.lab.evaluation.noise_seeds} times to measure its spread from seed to seed. The postdoc can share the budget once these opening runs end.</p>" if sub.lab.lab.phase >= 2 and p.id not in sub.ready | finished else ""  # fmt: skip
+            out.append(f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>{opening}{waits}"
                        f"<p>Pool left: {pool['node_hours']:g} node-hours, {pool['trials']} trials, {pool['days']} days. Next trial blocked by: {t(gate['code']) if gate else 'nothing'}.</p>"
                        f"<p>Current best: {t(best['candidate']) + ' (full score ' + fmt(best['full_rounded']) + ', rounded)' if best else 'the baseline'}. Students: {', '.join(self.link(s) for s in on) or 'none'}.</p>"
                        f'<p><a href="/experiments?problem={p.id}">experiments</a>, <a href="/leaderboard">leaderboard</a>, lab runs: {self.link(p.id)}</p>')  # fmt: skip
