@@ -369,8 +369,9 @@ configuration repository with uncommitted changes.
 | You see | Cause and fix |
 | --- | --- |
 | `has uncommitted changes; commit them before the lab starts` | Commit in the private repository, or in the site file's repository. |
-| `must be the top folder of its own git repository, whose .gitignore lists ...` | Make the private folder a git repository of its own (not a subfolder of another one) and add the four lines of [setup step 8](setup.qmd#private-repo). |
-| `git status failed in ..., which must be the top folder of its own git repository` | The site file's folder (or the private folder) is not the top of its own git repository: run `git init` there, or read the error in brackets after the message. |
+| `must be the top folder of its own git repository, whose .gitignore lists ...` | Make the private folder a git repository of its own (not a subfolder of another one) and add the four lines of [setup step 8](setup.qmd#private-repo). The brackets at the end of the message hold the real reason when it is another one. |
+| `git status failed in ..., which must be the top folder of its own git repository` | The site file's folder (or the private folder) is not the top of its own git repository: run `git init` there. The brackets at the end of the message hold the real reason when it is another one (git's own error or the lab's refusal). |
+| `has a colon in its path` (inside the brackets of one of the two messages above) | A folder of the lab lies below a path with a colon in a name, which git cannot be told to stay below. Move the lab's folders to a path without a colon. |
 | `tracks ...; git rm --cached it` | A secret or state file was committed before the ignore rule. Run the `git rm --cached` command it names, then commit. |
 | `... does not exist: make the parent folder of paths.backup_dir` | [Setup step 6](setup.qmd#backup-folder), sub-step 2. |
 | `must be a folder of yours with mode 700` | `chmod 700` the backup folder. |
