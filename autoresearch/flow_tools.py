@@ -1825,7 +1825,7 @@ class FlowTools:
         The writes go in this order: (1) the note, (2) the caller's own record of it (:meth:`~autoresearch.submission.Submission.notes_written`: the note is shared by the
         problem's students, so only the lab's per-student file says what this student wrote: the ids of the caller's approaches on the problem that had ended when it was written), (3) with the last note, the ``handoff`` marker. A crash after (1) leaves the note
         written and not recorded: the gate asks for it again and the repeat rewrites the note, and with it any text a peer on the same problem wrote into ``HO-<problem>`` since. A crash after (2) and before (3) leaves every note recorded and no marker: the
-        student is not leaving and has an ended approach, so the gate asks again (:meth:`~autoresearch.submission.Submission.unwritten_notes`) and the next call writes the marker.
+        student is not leaving and has an ended approach outside a problem left by a move, so the gate asks again (:meth:`~autoresearch.submission.Submission.unwritten_notes`) and the next call writes the marker.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
         approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
         refused), and if that move keeps its session (``move.keeps_session``, set at the accept: the problem waited on the one moved to) the
@@ -1950,7 +1950,7 @@ class FlowTools:
     def expire_windows(self) -> None:
         """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2).
 
-        A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its request is closed first, and its student is told (``request.replied``, as ``agree_approach`` tells it): no new approach starts on it, and no ``method_disagreement`` is raised.
+        A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its student is told first (``request.replied``, as ``agree_approach`` tells it), then its request is closed, then the note is rewritten: no new approach starts on it, and no ``method_disagreement`` is raised.
         While a ``problem_finished`` request of the note's problem is still open (``Submission.deciding_problems``), the window is held (D-286): the lab does not let it expire, so the note does not become ``student_choice_stands`` by itself, and no disagreement is written, while the professor decides. At every expiry the student is told (``request.replied`` from ``lab_manager``), since the hold may have let it rest. The postdoc can still agree to the note (``agree_approach`` refuses only a problem already finished), and should not while its own finish request is open. A rejection or a send back ends the hold, and the window then expires as usual.
         """
         proposed = [
@@ -1970,9 +1970,10 @@ class FlowTools:
         for approach in proposed:
             if approach.problem in finished:
                 note = Amendment(at=utc_now(), text=f"{approach.problem} was finished before {approach.id} was agreed, so it is abandoned", reason="the problem was finished")  # fmt: skip
+                # The student is told first in both branches, then the request is closed, then the note is rewritten: a crash repeats the news (and closes nothing twice: ``close_request`` skips a closed request) and never loses it, for the student may be resting (``LabView.stop``) and nothing else wakes it.
+                emit(self.sub.events, "request.replied", approach.id, f"{approach.id} is abandoned: {approach.problem} was finished before it was agreed; ask the postdoc for work on another problem", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip
                 self.close_request(approach.student, "approach_note", "approach", approach.id)  # before the rewrite, as in close_replaced: a crash between them leaves a note that is still proposed, which the next pass abandons  # fmt: skip
                 self.rewrite(approach.model_copy(update={"status": "abandoned", "amendments": [*approach.amendments, note]}))  # fmt: skip
-                emit(self.sub.events, "request.replied", approach.id, f"{approach.id} is abandoned: {approach.problem} was finished before it was agreed; ask the postdoc for work on another problem", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip
             elif (
                 approach.problem not in deciding
                 and approach.id in since
