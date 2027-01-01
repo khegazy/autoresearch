@@ -15,6 +15,7 @@ from autoresearch.lab_view import LabView
 from autoresearch.records import (
     Digest,
     Meeting,
+    Question,
     append_decision,
     list_records,
     write_record,
@@ -112,6 +113,19 @@ def test_away_off_while_the_pause_file_cannot_be_read_queues_nobody_and_says_not
     assert answer["ok"] is True and answer["reason"].startswith("away mode is off; resuming: nobody")  # fmt: skip
     assert "SECRET-CONTENT" not in str(answer) and str(three.sessions.state) not in str(answer)  # fmt: skip
     assert states(three)[S1] == ("paused", "away") and three.control.queue == []
+
+
+def test_away_on_while_a_record_cannot_be_loaded_answers_with_its_field_and_not_its_values(
+    three, tmp_path
+):
+    """D-286: ``away_cycle`` reads the notebook (``awaiting_professor``); the error of ``read_record`` must not quote the file's values to the command, whose answer a stand-in professor may see."""
+    (tmp_path / "questions").mkdir()
+    (tmp_path / "questions" / "Q-0001.md").write_text("---\nid: Q-0001\nkind: question\noriginator: postdoc\ncreated_at: '2026-12-14T10:00:00Z'\ntext: t\nsurprise: MARKER-SECRET\n---\n")  # fmt: skip
+    three.control.awaiting = lambda: {
+        q.originator for q in list_records(tmp_path, Question)
+    }
+    answer = three.control.command("away", {"state": "on"})
+    assert answer["ok"] is False and "surprise" in answer["reason"] and "MARKER-SECRET" not in str(answer)  # fmt: skip
 
 
 def test_a_successor_of_a_replaced_student_does_not_start_while_away(three):

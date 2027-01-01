@@ -1498,9 +1498,10 @@ def test_a_refused_reload_shows_the_standin_neither_the_private_repositorys_path
     got = rig.act("/settings", **{"acceptance.delta": "0.2"})
     assert got.status_code == 409 and "not applied: the lab manager refused the new settings; its log has why" in got.text  # fmt: skip
     assert "planted.yaml" not in got.text and str(rig.lab.private) not in got.text and "methods" not in got.text  # fmt: skip
-    assert (
-        "planted.yaml" in caplog.text and str(rig.lab.private) in caplog.text
-    )  # the log has them
+    if kind.startswith(
+        "a sentence"
+    ):  # the console logs the text of a ``ValueError``; ``Control.command`` logged any other error (the fake control does not)
+        assert "planted.yaml" in caplog.text and str(rig.lab.private) in caplog.text
     assert (
         git_out(rig, "status", "--porcelain", "--", "lab.yaml") == ""
     )  # the files are put back, as before
@@ -1518,6 +1519,18 @@ def test_a_lab_yaml_that_does_not_parse_shows_the_standin_no_quoted_line(
     assert got.status_code == 409 and "not applied: the lab manager refused the new settings; its log has why" in got.text  # fmt: skip
     assert "SECRET-LINE" not in got.text and "SECRET-LINE" in caplog.text
     assert rig.control.commands == []
+
+
+def test_a_page_that_lists_a_record_that_fails_to_load_shows_its_field_and_not_its_values(
+    tmp_path,
+):
+    """D-286: ``read_record``'s error reaches ``Console.handle`` as a ``ValueError``; it must not quote the file."""
+    rig = standin_rig(tmp_path)
+    folder = rig.lab.sub.notebook / "questions"
+    folder.mkdir(exist_ok=True)
+    (folder / "Q-0099.md").write_text("---\nid: Q-0099\nkind: question\noriginator: postdoc\ncreated_at: '2026-12-14T10:00:00Z'\ntext: t\nsurprise: MARKER-SECRET\n---\n")  # fmt: skip
+    got = rig.get("/needs")
+    assert got.status_code == 400 and "surprise" in got.text and "MARKER-SECRET" not in got.text  # fmt: skip
 
 
 @pytest.mark.parametrize("who", ["professor", "stand_in"])

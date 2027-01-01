@@ -151,6 +151,7 @@ from autoresearch.records import (
     record_sha256,
     reports_awaiting_professor,
     unread_memos,
+    validation_text,
     write_record,
 )
 from autoresearch.records import Request as ThreadRequest
@@ -798,10 +799,9 @@ class Console:
             response = self.error(refused.status, refused.message)
         except Refusal as refusal:  # a lab rule said no
             response = self.error(409, refusal.reason)
-        # pydantic's error has empty args: name the field, as lab_tools does
+        # pydantic's error has empty args: name the fields (``validation_text``)
         except ValidationError as error:
-            first = error.errors()[0]
-            response = self.error(400, f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}")  # fmt: skip
+            response = self.error(400, validation_text(error))
         except (ValueError, KeyError) as error:  # other bad input
             response = self.error(
                 400, str(error.args[0]) if error.args else "bad request"
@@ -2755,10 +2755,10 @@ class Console:
             notebook_commit(
                 self.private, paths, "test settings of stand_in not applied: restored"
             )
-            logger.warning(
-                "settings of the stand-in were not applied: %s",
-                answer.get("detail", answer["reason"]),
-            )  # the reason of a ``ValueError`` is its text; any other error keeps its text in ``detail`` (``Control.command``)
+            if (
+                "detail" not in answer
+            ):  # an error with a ``detail`` was logged by ``Control.command``; the reason of a ``ValueError`` is its text, logged here
+                logger.warning("settings of the stand-in were not applied: %s", answer["reason"])  # fmt: skip
             raise Refused(409, SETTINGS_REFUSED)
         return f"set {', '.join(k for k in changes if k not in ('ranking.keys', 'rule_text'))}" + (" and the hidden settings" if {"ranking.keys", "rule_text"} & set(changes) else "")  # fmt: skip
 

@@ -1314,6 +1314,14 @@ _RECORDS: dict[
 ] = {}  # path -> (record, body) of a record file that has not changed (:func:`read_record`)
 
 
+def validation_text(error: ValidationError) -> str:
+    """Return ``loc: msg`` for each error of a pydantic ``ValidationError``, joined by ``"; "``: the text a page or a command may show.
+
+    ``str(error)`` quotes each field's ``input_value``, which can be the content of a file the reader may not see (R-VIEW), and pydantic's error has no args.
+    """
+    return "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'record'}: {e['msg']}" for e in error.errors())  # fmt: skip
+
+
 def read_record(root: Path, relative: str) -> tuple[Record, str]:
     """Read and validate a markdown record (spec Sec. 3.3).
 
@@ -1347,10 +1355,10 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
             raise ValueError(f"{relative}: its frontmatter is not YAML ({type(error).__name__})") from error  # fmt: skip
         if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
             raise ValueError(f"{relative}: unknown record kind")
-        try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair
+        try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair (and not ``str(error)``, which quotes the file's values)
             record = KINDS[fields["kind"]].model_validate(fields)
         except ValidationError as error:
-            raise ValueError(f"{relative}: {error}") from error
+            raise ValueError(f"{relative}: {validation_text(error)}") from error
         # The id is a whole path part: A-001 is not in .../A-0012.md.
         name = path_name(type(record), record.id)
         if not re.search(rf"(?:^|[/_]){re.escape(name)}[/_.]", relative):

@@ -192,6 +192,18 @@ def test_a_sentence_the_lab_wrote_is_the_reason_as_it_is_and_has_no_detail(two, 
     assert not [r for r in caplog.records if r.levelname != "DEBUG" and "command status" in r.getMessage()]  # fmt: skip
 
 
+@pytest.mark.parametrize("error", [KeyError(), ValueError()])
+def test_an_error_with_no_argument_is_no_sentence(two, monkeypatch, error):
+    """``KeyError()`` has no ``args[0]`` to show; the second rule answers it."""
+
+    def boom(*a, **k):
+        raise error
+
+    monkeypatch.setattr(two.control, "status", boom)
+    kind = type(error).__name__
+    assert two.control.command("status", {}) == {"ok": False, "reason": f"the command failed ({kind}); the lab manager's log has the error", "detail": f"{kind}: "}  # fmt: skip
+
+
 def test_reload_is_the_function_serve_gave(two):
     assert two.control.command("reload", {}) == {"ok": True, "reason": "reloaded"}
 
@@ -763,7 +775,7 @@ def test_a_replace_whose_start_fails_with_a_path_in_its_error_is_answered_withou
     monkeypatch.setattr(two.sessions, "start", refuse)
     answer = two.control.command("replace", {"agent": S1})
     assert answer["ok"] is False and PRIVATE_PATH not in answer["reason"] and answer["reason"] == "the command failed (RuntimeError); the lab manager's log has the error"  # fmt: skip
-    assert answer["detail"] == f"RuntimeError: student1-g2 could not be started; caused by ValueError: {PRIVATE_PATH} is not private"  # fmt: skip
+    assert answer["detail"] == f"RuntimeError: student1-g2 could not be started: {PRIVATE_PATH} is not private"  # fmt: skip
 
 
 @pytest.mark.parametrize("how", ["not a record", "an error of the file system"])
@@ -774,6 +786,7 @@ def test_the_owners_resume_of_one_agent_while_the_pause_file_cannot_be_read_says
     pause_file.write_text('{"SECRET-CONTENT": not json') if how == "not a record" else pause_file.mkdir()  # fmt: skip
     answer = two.control.command("resume", {"agent": S1})
     assert answer["ok"] is True and "SECRET-CONTENT" not in json.dumps(answer) and str(two.sessions.state) not in json.dumps(answer)  # fmt: skip
+    assert answer["reason"] == "started nobody; held: state/pause.json cannot be read; the lab-wide resume removes it"  # fmt: skip
     assert states(two)[S1][0] == "paused" and [a for _, a in two.control.queue] == [S1]  # fmt: skip
     assert (
         len(two.events("lab.io_stalled")) == 1

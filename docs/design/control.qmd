@@ -46,7 +46,10 @@ material (R-VIEW). A refusal the lab wrote as a sentence for a person (a `ValueE
 file or the output of podman or git. Its `reason` is then the fixed sentence "the command failed (<error type>); the
 lab manager's log has the error", and the answer has a third key, `detail`, with the full text, which is also logged once.
 The command line prints `detail` after `reason`; the console never shows it. A command whose start fails with a
-`ValueError` or `OSError` that names a path (`replace`) re-raises it as a `RuntimeError`, so that it falls under this rule.
+`ValueError` or `OSError` that names a path (`replace`) re-raises it as a `RuntimeError` that holds the text, so that it falls
+under this rule. A record that cannot be loaded is a `ValueError` that names the field and what is wrong with it, never the
+file's values (`records.validation_text`, which the console's own error page uses too). A `resume <agent>` while
+`state/pause.json` cannot be read keeps the agent held and says so in a sentence without the path.
 
 | Command | Does |
 | --- | --- |
