@@ -598,3 +598,20 @@ def test_the_timeout_holds_with_and_without_max_bytes_and_git_is_waited_for(tmp_
         with pytest.raises(subprocess.TimeoutExpired):
             lab_git(tmp_path, "status", timeout=0.5, **bound)
         no_child_left()
+
+
+def test_max_bytes_works_when_the_pipe_has_a_descriptor_of_1024_or_more(tmp_path):
+    """``select.select`` fails for such a descriptor; a busy ``serve`` can have many files open."""
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1300:
+        pytest.skip("the hard limit of open files is below 1300")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1300), hard))
+    held = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+    try:
+        assert lab_git(tmp_path, "--version", max_bytes=1000).startswith("git version")
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))

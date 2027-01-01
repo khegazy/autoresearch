@@ -1100,3 +1100,47 @@ def test_compose_flags_a_group_option_it_cannot_find_and_not_a_key_the_config_la
     assert (
         lacking["error"] == rread.COMPOSE_HYDRA and lacking["option_missing"] is False
     )
+
+
+# ------------------------------------------------------------------------------------------ diff (D-285)
+
+
+def run_diff(monkeypatch, repo, items, cap):
+    """Run the real ``diff`` child on ``items`` (``[base, commit]`` pairs); return its lines."""
+    monkeypatch.setattr(rread, "CHILD", REAL)
+    child = rread.Child(
+        {"op": "diff", "repo": str(repo), "cap": cap, "items": items}, 60
+    )
+    child.wait()
+    assert child.returncode == 0 and not child.timed_out, child.stderr
+    return child.lines
+
+
+def test_diff_answers_each_pair_in_order_and_a_pair_git_cannot_read_does_not_stop_the_next(tmp_path, monkeypatch):  # fmt: skip
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env={**os.environ, **GIT_IDENTITY})  # fmt: skip
+    a = commit_files(repo, {"m.py": "x = 1\n"})
+    b = commit_files(repo, {"m.py": "x = 2\n"})
+    lines = run_diff(monkeypatch, repo, [[a, "d" * 40], [a, b], ["e" * 40, b]], 20_000)
+    assert [(x["base"], x["commit"]) for x in lines] == [(a, "d" * 40), (a, b), ("e" * 40, b)]  # fmt: skip
+    assert lines[0] == {"base": a, "commit": "d" * 40, "error": "RuntimeError"} and lines[2]["error"] == "RuntimeError"  # fmt: skip # the type only: git's message holds a path
+    assert "+x = 2" in lines[1]["text"] and "-x = 1" in lines[1]["text"] and "error" not in lines[1]  # fmt: skip
+
+
+def test_diff_keeps_one_character_more_than_the_cap_and_its_line_fits_the_outputs_worst_case(tmp_path, monkeypatch):  # fmt: skip
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env={**os.environ, **GIT_IDENTITY})  # fmt: skip
+    a = commit_files(repo, {"m.py": "x = 1\n"})
+    cap = 1000
+    for text in (
+        "B" * 50_000,
+        "\U0001d538" * 50_000,
+    ):  # ASCII, and a character beyond the BMP (12 bytes in a JSON line)
+        b = commit_files(repo, {"m.py": text + "\n"})
+        [line] = run_diff(monkeypatch, repo, [[a, b]], cap)
+        assert len(line["text"]) == cap + 1
+        assert (
+            len(json.dumps(line)) <= 12 * (cap + 1) + 300
+        )  # the bound the console gives the child's output

@@ -7,7 +7,7 @@ lab's Python with ``-I`` (no ``PYTHON*`` variable, no user site, no working fold
 JSON lines back. At its deadline ``serve`` sends ``SIGKILL`` to its process group (the child leads one) and stops waiting: a child stuck in an
 uninterruptible read ends only when the read returns, and nobody joins it.
 
-Five operations (:data:`OPS`), each a function of the request that runs *in the child*:
+Six operations (:data:`OPS`), each a function of the request that runs *in the child*:
 
 * ``files``: read named files (by default ``started`` and ``exit``) of several folders (one
   line per folder, so the one a stall interrupted is the first without a line); the 30 s of
@@ -22,6 +22,8 @@ Five operations (:data:`OPS`), each a function of the request that runs *in the 
   caller's, because the scorer container legitimately runs for minutes.
 * ``compose``: compose a template's Hydra configuration at a trial's commit, from the lab's own clone, for the config check
   (:func:`compose`; D-211). It is the only operation that reads a student's YAML as a program input, so it runs under an audit hook.
+* ``diff``: the code change between two commits of the lab's project clone, for the console's candidate blocks (:func:`diff`): one line
+  per pair, in a child because the clone is on a file system that can stall and git cannot be interrupted there.
 * ``wandb``: upload runs to Weights & Biases with the W&B Python library (:func:`upload`). It is the only
   operation that is given a secret, the key, and only through ``Child(env=...)``; it reads no trial file (the lab
   passes it numbers that a ``files`` child read).
@@ -815,11 +817,32 @@ def compose_lines(
     return {item["trial"]: lines.get(item["trial"], {"error": ended}) for item in items}
 
 
+def diff(request: dict[str, Any]) -> None:
+    """Child side of ``diff``: print one line per pair of ``request["items"]`` (``[base, commit]``), in order.
+
+    ``request["repo"]`` is the lab's project clone and ``request["cap"]`` the characters of each change the caller shows. A line is
+    ``{"base", "commit", "text"}``, the output of ``git diff --stat --patch <base> <commit>`` cut to ``cap + 1`` characters (one more than
+    shown, so that the caller's own cut still marks it), or ``{"base", "commit", "error"}`` with the type name of the failure only (git's
+    message holds a path); one pair that fails does not stop the next. Git is run by :func:`~autoresearch.git_fetch.lab_git` with
+    ``max_bytes`` of 4 bytes per character, the most UTF-8 needs, so a huge change never fills this child's memory.
+    """
+    from autoresearch.git_fetch import lab_git
+
+    for base, commit in request["items"]:
+        line: dict[str, Any] = {"base": base, "commit": commit}
+        try:
+            line["text"] = lab_git(Path(request["repo"]), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--", max_bytes=4 * (request["cap"] + 1))[: request["cap"] + 1]  # fmt: skip
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            line["error"] = type(error).__name__
+        print(json.dumps(line), flush=True)
+
+
 OPS = {
     "files": read_files,
     "usage": usage,
     "score": score,
     "compose": compose,
+    "diff": diff,
     "wandb": upload,
 }
 

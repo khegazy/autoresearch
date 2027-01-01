@@ -62,8 +62,9 @@ import fnmatch
 import os
 import re
 import secrets
-import select
+import selectors
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -100,7 +101,7 @@ def lab_git(
     repo: Path, *args: str, raw: bool = False, env: dict[str, str] | None = None, stdin: str | None = None,
     timeout: float = 600, max_bytes: int | None = None,
 ) -> str | bytes:  # fmt: skip
-    """Run git in the lab's repository with the hardened configuration; return stdout.
+    r"""Run git in the lab's repository with the hardened configuration; return stdout.
 
     Parameters
     ----------
@@ -120,7 +121,8 @@ def lab_git(
     max_bytes : int, optional
         Keep at most this many bytes of standard output. Git writes to a pipe; once more than ``max_bytes`` bytes have come, git is
         killed and the first ``max_bytes`` bytes are returned, with no error for the kill. Standard error goes to a temporary file, so
-        it can never block git. Not with ``stdin``. ``None`` reads all of standard output, as before.
+        it can never block git. Not with ``stdin``. ``None`` reads all of standard output, as before. In this mode line endings are not translated (the
+        unbounded mode turns ``\r\n`` into ``\n``).
 
     Returns
     -------
@@ -177,27 +179,32 @@ def lab_git(
                 stderr=errors,
                 env=fresh,
             ) as proc,
+            selectors.DefaultSelector() as selector,  # not ``select.select``, which fails for a descriptor of 1024 or more
         ):
+            selector.register(proc.stdout, selectors.EVENT_READ)
             try:
                 while size <= max_bytes:
                     left = deadline - time.monotonic()
-                    if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                    if left <= 0 or not selector.select(left):
                         raise subprocess.TimeoutExpired([*command, *args], timeout)
                     chunks.append(os.read(proc.stdout.fileno(), 1 << 16))
                     size += len(chunks[-1])
                     if not chunks[-1]:
                         break
-                cut = size > max_bytes
-                if cut:
+                if size > max_bytes:
                     proc.kill()  # more than wanted: the rest is not read
-                code = proc.wait(timeout=max(deadline - time.monotonic(), 0))
+                    code = proc.wait()  # a killed git exits at once; a limit here could throw away the text already read
+                else:
+                    code = proc.wait(timeout=max(deadline - time.monotonic(), 0))
             finally:
                 proc.kill()  # a no-op once git has exited; ``Popen.__exit__`` then waits for it, so no zombie stays
             errors.seek(0)
             err = errors.read()
         out = b"".join(chunks)[:max_bytes]
         out = out if raw else out.decode(errors="replace")
-        code = 0 if cut else code  # our own kill is not an error
+        code = (
+            0 if size > max_bytes and code == -signal.SIGKILL else code
+        )  # only our own kill is no error
     if code != 0:
         error = RuntimeError(
             f"git {args[0]} failed (rc={code}): {err.strip() if isinstance(err, str) else err.decode(errors='replace').strip()}"

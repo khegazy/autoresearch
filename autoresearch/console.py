@@ -58,7 +58,6 @@ import os
 import re
 import secrets
 import statistics
-import subprocess
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable
@@ -98,7 +97,6 @@ from autoresearch.flow_tools import (
     audit_counts,
     audits_of,
 )
-from autoresearch.git_fetch import lab_git
 from autoresearch.investigator import (
     HIDDEN_KINDS,
     MAX_PATCH_BYTES,
@@ -1188,8 +1186,8 @@ class Console:
         if page == "/meetings" and (found := [r for cls in (ThreadRequest, Question, Meeting) for r in rec(cls) if r.id == ident]):  # fmt: skip
             return {"threads": [int(found[0].thread_id)] if found[0].thread_id else []}
         if page == "/experiments" and (subject := self.subject(ident, rec)) is not None:
-            base, candidates = self.approach_candidates(subject[0], rec)
-            return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]], "diffs": [(base, c.commit) for c in candidates] if base else []}  # fmt: skip
+            pairs = self.approach_candidates(subject[0], rec)
+            return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]], "diffs": [(base, c.commit) for c, base in pairs if base]}  # fmt: skip
         raise Refused(404, "no such page")
 
     def thread(self, number: int | str) -> list[dict]:
@@ -1213,7 +1211,7 @@ class Console:
     def read(self, wanted: dict[str, Any]) -> dict[str, Any]:
         """Read what :meth:`wanted` named, outside the lab's lock; never raise for what was read, say it in ``notes``.
 
-        Trial files go through :func:`autoresearch.rread.read_files` (``tail`` for logs, ``series`` for the train
+        The code changes of the page's candidates are one more child of :mod:`autoresearch.rread` (operation ``diff``), started with those of the trial files, under the same deadline and the same stuck-child rule. Trial files go through :func:`autoresearch.rread.read_files` (``tail`` for logs, ``series`` for the train
         log), in children started together, each killed at ``rread.READ_TIMEOUT_S``: that is the page's time budget,
         after which it renders what it has. A child stuck in the kernel is remembered and nothing is read while it
         lives (as ``control.read_usage_files`` does). The threads are read with ``peek=1``, so that looking at it never
@@ -1223,7 +1221,7 @@ class Console:
         Returns
         -------
         dict
-            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``threads`` ({thread id: the_lab.api's answer}, the ones that could be read), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first), ``scores`` (``read_once``'s seed: ``{("score", trial): record}``), ``outputs_kept`` (bytes, when asked), ``diffs`` ({(baseline, candidate commit): the code change between them}, from the lab's project clone by :func:`~autoresearch.git_fetch.lab_git`, only for commits that are full hexadecimal ids) and ``notes`` (what could not be read, for the page to say).
+            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``threads`` ({thread id: the_lab.api's answer}, the ones that could be read), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first), ``scores`` (``read_once``'s seed: ``{("score", trial): record}``), ``outputs_kept`` (bytes, when asked), ``diffs`` ({(baseline, candidate commit): the code change between them}, at most ``SHOWN_MAX + 1`` characters each, read from the lab's project clone by a ``diff`` child of :mod:`~autoresearch.rread` together with the trials' files; only commits that are full hexadecimal ids are asked for) and ``notes`` (what could not be read, for the page to say).
         """
         out: dict[str, Any] = {
             "trials": {},
@@ -1232,28 +1230,42 @@ class Console:
             "notes": [],
             "diffs": {},
         }
-        if (
-            wanted.get("files")
-            and self.stuck is not None
-            and self.stuck.proc.poll() is None
-        ):
-            out["notes"].append("The trials' files were not read: an earlier reader is still stuck on the file system.")  # fmt: skip
-        elif wanted.get("files"):
-            children = [rread.Child({
-                "op": "files", "cap": 4096, "names": f["names"], "as": {n: "series" if n == "log" else "tail" for n in f["names"]},
-                "items": [{"trial": x, "folder": str(self.sub.root / "trials" / x)} for x in f["trials"]],
-            }, rread.READ_TIMEOUT_S) for f in wanted["files"]]  # fmt: skip
+        asked = [{
+            "op": "files", "cap": 4096, "names": f["names"], "as": {n: "series" if n == "log" else "tail" for n in f["names"]},
+            "items": [{"trial": x, "folder": str(self.sub.root / "trials" / x)} for x in f["trials"]],
+        } for f in wanted.get("files", [])]  # fmt: skip
+        pairs = []
+        for base, commit in wanted.get(
+            "diffs", []
+        ):  # nothing but a full commit id goes to git
+            if HEX40.fullmatch(base) and HEX40.fullmatch(commit):
+                pairs.append([base, commit])
+            else:
+                out["notes"].append(f"The code change of commit {commit[:12]} could not be read (not a commit id).")  # fmt: skip
+        if pairs:
+            asked.append({"op": "diff", "repo": str(self.sub.root / "project"), "cap": SHOWN_MAX, "items": pairs})  # fmt: skip
+        noun = {"files": "trials' files", "diff": "code changes"}
+        if asked and self.stuck is not None and self.stuck.proc.poll() is None:
+            out["notes"].append(f"The {' and '.join(dict.fromkeys(noun[r['op']] for r in asked))} were not read: an earlier reader is still stuck on the file system.")  # fmt: skip
+        else:
+            # A ``diff`` line is JSON, which writes every non-ASCII character as ``\uXXXX`` (6 bytes; 12 for one beyond the BMP, a surrogate pair): at most 12 bytes for each of the ``SHOWN_MAX + 1`` characters of a pair's text, and 300 for its keys and two ids.
+            children = [rread.Child(r, rread.READ_TIMEOUT_S, **({"output_cap": len(pairs) * (12 * (SHOWN_MAX + 1) + 300)} if r["op"] == "diff" else {})) for r in asked]  # fmt: skip
             for child in children:
                 child.wait()
+                what = noun[child.request["op"]]
                 if child.timed_out:
                     self.stuck = child  # not waited for: a read in the kernel ends only when it returns
-                    out["notes"].append(f"Reading the trials' files took longer than {rread.READ_TIMEOUT_S:g} s; what was read is shown.")  # fmt: skip
+                    out["notes"].append(f"Reading the {what} took longer than {rread.READ_TIMEOUT_S:g} s; what was read is shown.")  # fmt: skip
                 elif child.returncode != 0:
-                    logger.warning(
-                        "console: the reader of trial files failed: %s", child.stderr
-                    )
-                    out["notes"].append("The reader of the trials' files failed; see the lab manager's log.")  # fmt: skip
-                out["trials"] |= {line["trial"]: line for line in child.lines}
+                    logger.warning("console: the reader of the %s failed: %s", what, child.stderr)  # fmt: skip
+                    out["notes"].append(f"The reader of the {what} failed; see the lab manager's log.")  # fmt: skip
+                for line in child.lines:
+                    if child.request["op"] == "files":
+                        out["trials"][line["trial"]] = line
+                    elif "text" in line:
+                        out["diffs"][line["base"], line["commit"]] = line["text"]
+                    else:  # the child names the type of the failure only: git's own message holds a path
+                        out["notes"].append(f"The code change of commit {line['commit'][:12]} could not be read ({line['error']}).")  # fmt: skip
         try:  # :meth:`render` finds the score records in ``scores`` (``read_once``'s seed), not on the file system
             out["scores"] = {
                 ("score", x): self.sub.score_record(x) for x in wanted.get("scores", [])
@@ -1265,24 +1277,6 @@ class Console:
                 out["outputs_kept"] = self.sub.outputs_kept()
         except OSError as error:
             out["notes"].append(f"The size of the kept outputs could not be read ({type(error).__name__}).")  # fmt: skip
-        deadline = (
-            time.monotonic() + rread.READ_TIMEOUT_S
-        )  # the diffs of one page share one time budget
-        for base, commit in wanted.get("diffs", []):
-            try:
-                if not (HEX40.fullmatch(base) and HEX40.fullmatch(commit)):
-                    raise ValueError("not a commit id")
-                if (left := deadline - time.monotonic()) <= 0:
-                    raise subprocess.TimeoutExpired("git diff", rread.READ_TIMEOUT_S)
-                # ``max_bytes`` is 4 bytes per shown character, the most UTF-8 needs: a diff that ``lab_git`` cut has more than ``SHOWN_MAX`` characters, so :meth:`t` always marks it with its ellipsis
-                out["diffs"][base, commit] = lab_git(self.sub.root / "project", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--", timeout=left, max_bytes=4 * SHOWN_MAX)  # fmt: skip
-            except (
-                RuntimeError,
-                OSError,
-                ValueError,
-                subprocess.SubprocessError,
-            ) as error:  # the note names the error's type only: git's own message holds a path
-                out["notes"].append(f"The code change of commit {commit[:12]} could not be read ({type(error).__name__}{f': the {rread.READ_TIMEOUT_S:g} s for the code changes of this page ran out' if isinstance(error, subprocess.TimeoutExpired) else ''}).")  # fmt: skip
         for number in wanted.get("threads", []):
             try:
                 out["threads"][number] = self.thread(number)
@@ -1359,17 +1353,15 @@ class Console:
         found = {a for a in sessions if role_of(a) == "student"} | {a.student for a in rec(Approach)} | {s for p in rec(Problem) for s in self.sub.allocations(p.id)}  # fmt: skip
         return {s: sessions.get(s) for s in sorted(found)}
 
-    def approach_candidates(self, record: Approach | Problem, rec: Callable[[type], list]) -> tuple[str | None, list[Candidate]]:  # fmt: skip
-        """Return the baseline commit of an approach's problem and the candidates nominated from the approach, in number order; ``(None, [])`` for a problem's own page.
+    def approach_candidates(self, record: Approach | Problem, rec: Callable[[type], list]) -> list[tuple[Candidate, str | None]]:  # fmt: skip
+        """Return ``(candidate, baseline commit of the candidate's own problem)`` for every candidate nominated from an approach, of any problem (from phase 3 an approach may be nominated on another), in problem and number order; ``[]`` for a problem's own page.
 
         The one source for :meth:`wanted` (which diffs to read) and :meth:`experiment` (which blocks to write).
         """
         if not isinstance(record, Approach):
-            return None, []
-        base = next(
-            (p.baseline_commit for p in rec(Problem) if p.id == record.problem), None
-        )
-        return base, [c for c in self.flow.trials.candidates(record.problem) if c.approach == record.id]  # fmt: skip
+            return []
+        base = {p.id: p.baseline_commit for p in rec(Problem)}
+        return [(c, base.get(c.problem)) for c in self.flow.trials.candidates() if c.approach == record.id]  # fmt: skip
 
     def subject(
         self, ident: str, rec: Callable[[type], list]
@@ -1938,18 +1930,23 @@ class Console:
                 ]  # an ended approach: the report that ended it comes first
                 out.append(f'<div class="agent"><p class="by">report {t(report.id)} ({t(report.stage)}) that ended the approach, marked {t(d.value)}; written by {t(report.originator)}, not checked by the lab</p><p>{t(self.flow.fill(report.claim))}</p>{t(self.flow.fill(report.summary), True)}</div>')  # fmt: skip
             out.append(self.summary(record, e["summary_due"], rec))
-            base, candidates = self.approach_candidates(record, rec)
-            rows, audits = {x["candidate"]: x for x in self.flow.trials.ranked(record.problem)}, rec(Audit)  # fmt: skip
+            candidates = self.approach_candidates(record, rec)
+            rows = {x["candidate"]: x for p in {c.problem for c, _ in candidates} for x in self.flow.trials.ranked(p)}  # fmt: skip
+            audits = rec(Audit)
             out.append("<h2>Candidates</h2>" + ("" if candidates else "<p>No candidate has been nominated from this approach.</p>"))  # fmt: skip
-            for c in candidates:  # only ``commit`` and ``trials`` of the record, never its hidden fields; status and score come from ``ranked`` (R-VIEW: released only)
+            for (
+                c,
+                base,
+            ) in candidates:  # only ``commit`` and ``trials`` of the record, never its hidden fields; status and score come from ``ranked`` (R-VIEW: released only)
                 row, diff = rows[c.id], reads.get("diffs", {}).get((base, c.commit))
                 marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(audits_of(r, audits))}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
                 out.append(
-                    f"<article><h3>{t(c.id) if row['status'] == 'under_evaluation' else self.link(c.id)}</h3>"
+                    f"<article><h3>{t(c.id) if row['status'] == 'under_evaluation' else self.link(c.id)}{'' if c.problem == record.problem else ', on ' + self.link(c.problem)}</h3>"
                     f"<table><tr><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr><tr><td>{t(row['status'])}</td><td>{fmt(row['full_rounded'])}</td><td>{fmt(row['working_mean'])}</td></tr></table>"
                     f"<p>Commit <code>{t(c.commit[:12])}</code>. Tested against: {t(row.get('compared_with', 'not recorded'))}. Nominated trials: {', '.join(self.link(x) for x in c.trials)}.</p>"
+                    f"<p>Audits of this candidate: {self.audit_outcome(a for a in audits if a.target == c.id)}</p>"
                     f"{marks or '<p>No report names this candidate yet.</p>'}"
-                    f"<details><summary>Code change from the problem's baseline commit to this commit</summary><p class=\"by\">written by {t(record.student)}, not checked by the lab</p>"
+                    f"<details><summary>Code change from the problem's baseline commit to this commit</summary><p>The change is between the problem's baseline commit and this commit of the student's branch. The lab has not checked it, and it can include code merged from main after the baseline.</p>"
                     f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff or 'no difference') + '</pre>' + (f'<p>The change is longer than shown; the whole of it is <code>git diff {base[:12]} {c.commit[:12]}</code> in the lab&#x27;s project clone.</p>' if len(diff) > SHOWN_MAX else '')}</details></article>"
                 )  # fmt: skip
         out.append("<h2>Configurations, newest first</h2>")
@@ -2601,7 +2598,14 @@ class Console:
                 raise Refusal(
                     "invalid", "the buttons are pause, stop, resume and replace"
                 )
-            answer = self.control.command(button, {"agent": need("agent")})
+            agent = need("agent")
+            records, errors = self.control.sessions.load()
+            if (
+                agent in errors
+                and self.session_state(agent, None, records) == UNREADABLE
+            ):  # a fixed sentence: the error of ``load`` holds the file's path and may quote it
+                raise Refused(409, f"{agent}: {UNREADABLE}")
+            answer = self.control.command(button, {"agent": agent})
             if not answer["ok"]:
                 raise Refused(409, answer["reason"])
             return answer["reason"]
