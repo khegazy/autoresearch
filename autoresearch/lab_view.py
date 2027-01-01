@@ -498,9 +498,8 @@ class LabView:
         free = (
             not sub.leaving(me) and not judged
         )  # the two notes below are asked for only then
-        if (
-            free and (owed := sub.owed_notes(me))
-        ):  # a moved student writes the note for the problem it left before it rests (R5-30)
+        # A moved student writes the note for the problem it left before it rests (R5-30).
+        if free and (owed := sub.owed_notes(me)):
             return self.gate(me, False, f"Write the handoff note for {', '.join(owed[0].notes_due)} ({', '.join(owed[0].left)}, the problem you moved away from): call write_handoff.")  # fmt: skip
         # An approach that ended on a problem the student left, or whose note it wrote after a move, is no reason to rest: it works on.
         left, noted = (

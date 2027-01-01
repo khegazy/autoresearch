@@ -1638,7 +1638,7 @@ def site(ctx: Ctx) -> None:
 def digest(ctx: Ctx) -> None:
     """Step 18: the digest is written at ``digest.time`` and the stand-in reads it. Run again if the time has not come."""
     expect(ctx, "step 18: digest.ready reached the inbox (if this times out before digest.time of lab.yaml, run the stage again)", lambda: events(ctx, "digest.ready"), 20)
-    expect(ctx, "step 18: the stand-in marked the digest read", lambda: decided(ctx, "digest_read", "stand_in"), 10)
+    expect(ctx, "step 18: the stand-in marked the digest read", lambda: [d for d in decided(ctx, "digest_read", "stand_in") if re.fullmatch(Digest.ID_RE, d.target)], 10)  # a memo marked read writes the same decision
 
 
 def restart_serve(ctx: Ctx, name: str, between: Callable[[], None] | None = None, stopped: Callable[[], bool] | None = None) -> None:

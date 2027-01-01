@@ -335,6 +335,11 @@ def test_every_owner_text_box_accepts_unrelated_numbers(tmp_path, released):
     assert (
         owner.act("/answer", question=question(released), text=text).status_code == 200
     )
+    for q in list_records(
+        released.notebook, Question
+    ):  # the thread cannot be read here, so an answered question stays open: close them, for the tests that share this lab
+        if q.status == "open":
+            assert owner.act("/close", question=q.id).status_code == 200
 
 
 def test_the_waits_on_box_refuses_a_hidden_id_and_writes_nothing(

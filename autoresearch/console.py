@@ -998,18 +998,14 @@ class Console:
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
-                # the postdoc's later messages in the question's thread, newest last (``ask_professor`` follows up there). The question itself is
-                # left out by its text, not its place: the server returns the newest ``THREAD_MESSAGES``, so past that the first is not the question.
-                later = [m for m in reads.get("threads", {}).get(int(q.thread_id or 0), {}).get("messages", []) if isinstance(m, dict) and m.get("text") != q.text]  # fmt: skip
-                try:
-                    asker = self.control.sessions.read_record(q.originator).lab_api_agent_id if later else None  # fmt: skip
-                except (
-                    ResumeRecordError,
-                    ValueError,
-                ):  # no resume record of the asker: the page still shows the question, without follow-ups
-                    asker = None
-                follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{self.by(q.originator, m.get('text', ''))}" for m in later if m.get("from_agent") == asker)  # fmt: skip
-                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{self.by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
+                shown = self.follow_ups(
+                    q,
+                    reads.get("threads", {})
+                    .get(int(q.thread_id or 0), {})
+                    .get("messages", []),
+                )
+                follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{self.by(q.originator, m.get('text', ''))}" for m in shown)  # fmt: skip
+                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{self.by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id, 'seen': str(max((m['id'] for m in shown if isinstance(m.get('id'), int)), default=0))}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
             for a in needs["alerts"]:
                 out.append(f"<article><h3>{t(a.id)}</h3>{self.by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}{form('/hold', {'alert': a.id}, reason, ('tag finished trials',)) if sub.lab.lab.phase >= 3 else ''}</article>")  # fmt: skip
@@ -1504,6 +1500,22 @@ class Console:
             )
         return html + f"<h4>Owner-only section</h4><pre>{t(json.dumps(section, indent=1, sort_keys=True, default=str), limit=20000)}</pre>"  # fmt: skip
 
+    def follow_ups(self, q: Question, messages: list) -> list[dict]:
+        """Return the postdoc's follow-ups of question ``q`` in its thread's ``messages``, newest last (``ask_professor`` follows up there).
+
+        The question itself is left out by its text, not its place: the server returns the newest ``THREAD_MESSAGES``, so past that the first is not the
+        question. ``/needs`` shows these and :meth:`act` compares their newest ``id`` with the one the page showed (the form's ``seen``).
+        """
+        later = [m for m in messages if isinstance(m, dict) and m.get("text") != q.text]
+        try:
+            asker = self.control.sessions.read_record(q.originator).lab_api_agent_id if later else None  # fmt: skip
+        except (
+            ResumeRecordError,
+            ValueError,
+        ):  # no resume record of the asker: the page still shows the question, without follow-ups
+            asker = None
+        return [m for m in later if m.get("from_agent") == asker]
+
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
         """Return what waits for the professor: open approval requests, the refinement memo written since the last digest read, questions still open, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         sub = self.sub
@@ -1561,7 +1573,7 @@ class Console:
         directions = sorted(rec(Direction), key=lambda d: (d.created_at, d.id))
         if directions:
             d = directions[-1]
-            out.append(f"<article><h3>{t(d.title)}</h3>{t(d.goal, True)}<p class=\"by\">{t(d.id)}, set by {t(d.originator)} at {t(d.created_at)}" + "".join(f"; previous: {t(p.id)} ({t(p.created_at[:10])})" for p in reversed(directions[:-1])) + "</p></article>")  # fmt: skip
+            out.append(f"<article><h3>{t(d.title)}</h3>{t(self.flow.fill(d.goal), True)}<p class=\"by\">{t(d.id)}, set by {t(d.originator)} at {t(d.created_at)}" + "".join(f"; previous: {t(p.id)} ({t(p.created_at[:10])})" for p in reversed(directions[:-1])) + "</p></article>")  # fmt: skip
         else:
             out.append(
                 "<p>No direction is set. The lab's work is the problems below.</p>"
@@ -1596,7 +1608,7 @@ class Console:
                 box = f'<p><textarea name="waits_on" rows="2" cols="60" placeholder="one line for each problem it waits on, as P-002: the issue; empty clears it">{t(lines)}</textarea></p>'
                 waits = f"<p>Waits on: {t(', '.join(w['problem'] for w in pv['waits_on']) or 'no problem')}. While it waits its day clock is stopped.</p>{form('/waiting', {'problem': p.id}, box, ('set what it waits on',))}"  # fmt: skip
             opening = f"<p>The lab first trains the baseline {sub.lab.evaluation.noise_seeds} times to measure its spread from seed to seed. The postdoc can share the budget once these opening runs have ended and a short settling time has passed.</p>" if sub.lab.lab.phase >= 2 and p.id not in sub.ready | finished else ""  # fmt: skip
-            out.append(f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>{opening}{waits}"
+            out.append(f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}: {t(self.flow.fill(pv['question']))}</h3><p>Success test: {t(self.flow.fill(pv['success_test']))}</p><p>Baseline: {t(self.flow.fill(p.baseline))}</p>{opening}{waits}"
                        f"<p>Pool left: {pool['node_hours']:g} node-hours, {pool['trials']} trials, {pool['days']} days. Next trial blocked by: {t(gate['code']) if gate else 'nothing'}.</p>"
                        f"<p>Current best: {t(best['candidate']) + ' (full score ' + fmt(best['full_rounded']) + ', rounded)' if best else 'the baseline'}. Students: {', '.join(self.link(s) for s in on) or 'none'}.</p>"
                        f'<p><a href="/experiments?problem={p.id}">experiments</a>, <a href="/leaderboard">leaderboard</a>, lab runs: {self.link(p.id)}</p>')  # fmt: skip
@@ -1626,7 +1638,7 @@ class Console:
             )
             summary = self.summary_state(e, rec)
             state = self.session_state(s, session, [a for a, r in students.items() if r])  # fmt: skip
-            out.append(f"<tr><td>{self.link(s)}</td><td>{self.link(problem)}</td><td>{t(e['task']) if e else 'no approach yet'}</td><td>{t(e['one_line']) if e else ''}</td><td>{self.link(e['approach']) + ' ' + t(e['flow_status']) if e else ''}</td><td>{summary}</td><td>{t(state)}</td></tr>")  # fmt: skip
+            out.append(f"<tr><td>{self.link(s)}</td><td>{self.link(problem)}</td><td>{t(self.flow.fill(e['task'])) if e else 'no approach yet'}</td><td>{t(self.flow.fill(e['one_line'])) if e else ''}</td><td>{self.link(e['approach']) + ' ' + t(e['flow_status']) if e else ''}</td><td>{summary}</td><td>{t(state)}</td></tr>")  # fmt: skip
         out.append("</table><h2>Queue</h2><table><tr><th>batch</th><th>problem</th><th>experiment</th><th>trials</th>" + ("" if self.standin else "<th>held by</th>") + "</tr>")  # fmt: skip
         flying: dict[str, list[str]] = defaultdict(list)
         for x, r in sorted(visible.items()):
@@ -1643,17 +1655,17 @@ class Console:
                 if n["taken_by"]
                 else ""
             )
-            out.append(f'<li>{self.link(n["belongs_to"])}: <span class="agent">{t(n["idea"])}</span> <span class="by">{t(n["note"])}, written by {t(n["originator"])}, not checked by the lab</span>{taken}</li>')  # fmt: skip
+            out.append(f'<li>{self.link(n["belongs_to"])}: <span class="agent">{t(self.flow.fill(n["idea"]))}</span> <span class="by">{t(n["note"])}, written by {t(n["originator"])}, not checked by the lab</span>{taken}</li>')  # fmt: skip
         for h in rec(Handoff):
-            out += [f'<li>{self.link(h.problem)}: <span class="agent">{t(i)}</span> <span class="by">from the handoff note, written by {t(h.student)}, not checked by the lab</span></li>' for i in h.next_ideas]  # fmt: skip
+            out += [f'<li>{self.link(h.problem)}: <span class="agent">{t(self.flow.fill(i))}</span> <span class="by">from the handoff note, written by {t(h.student)}, not checked by the lab</span></li>' for i in h.next_ideas]  # fmt: skip
         bad = {
             r.approach
             for r in rec(Report)
             for d in decisions
             if d.kind == "mark" and d.target == r.id and d.verdict == "bad"
         }  # the revisit list: approaches the postdoc judged bad
-        out += [f'<li>{self.link(a.problem)}: revisit {self.link(a.id)}, judged bad: <span class="agent">{t(a.claim)}</span></li>' for a in approaches if a.id in bad]  # fmt: skip
-        out += [f'<li>{self.link(a.problem)}: {self.link(a.id)} proposed by {self.link(a.student)}: <span class="agent">{t(a.claim)}</span></li>' for a in approaches if a.status == "proposed"]  # fmt: skip
+        out += [f'<li>{self.link(a.problem)}: revisit {self.link(a.id)}, judged bad: <span class="agent">{t(self.flow.fill(a.claim))}</span></li>' for a in approaches if a.id in bad]  # fmt: skip
+        out += [f'<li>{self.link(a.problem)}: {self.link(a.id)} proposed by {self.link(a.student)}: <span class="agent">{t(self.flow.fill(a.claim))}</span></li>' for a in approaches if a.status == "proposed"]  # fmt: skip
         fields = '<p><textarea name="idea" rows="2" cols="60" placeholder="the idea, at most 3 lines"></textarea></p><p><input name="belongs_to" placeholder="P-001, DIR-01 or outside"></p>'  # fmt: skip
         out.append(
             f"</ul><h3>Add an idea</h3>{form('/idea', None, fields, ('post idea',))}"
@@ -1687,7 +1699,7 @@ class Console:
                     )
             return "".join(forms)
 
-        out.append("<h2>Idea board</h2><table><tr>" + "".join(f"<th>{stage} ({len(held)})</th>" for stage, held in columns.items()) + "</tr><tr>" + "".join("<td><ul>" + "".join(f'<li>{self.link(c.id)}: <span class="agent">{t(c.idea if isinstance(c, IdeaNote) else c.title)}</span> <span class="by">written by {t(c.originator)}, not checked by the lab</span>{moves(c)}</li>' for c in held) + "</ul></td>" for held in columns.values()) + "</tr></table>")  # fmt: skip
+        out.append("<h2>Idea board</h2><table><tr>" + "".join(f"<th>{stage} ({len(held)})</th>" for stage, held in columns.items()) + "</tr><tr>" + "".join("<td><ul>" + "".join(f'<li>{self.link(c.id)}: <span class="agent">{t(self.flow.fill(c.idea if isinstance(c, IdeaNote) else c.title))}</span> <span class="by">written by {t(c.originator)}, not checked by the lab</span>{moves(c)}</li>' for c in held) + "</ul></td>" for held in columns.values()) + "</tr></table>")  # fmt: skip
         out.append(
             f"<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}"
         )
@@ -1732,9 +1744,9 @@ class Console:
         for i, e in enumerate(entries):
             a = records[e["approach"]]
             _, body = self.sub.find(Approach, a.id)
-            note = "".join(f"<li>{t(x.at)}: {t(x.text)} ({t(x.reason)})</li>" for x in a.amendments) + "".join(f"<li>{t(x.at)}: objection: {t(x.reason)}</li>" for x in a.objections)  # fmt: skip
-            block = (f"<h3>{self.link(a.id)} on {self.link(a.problem)}: {t(e['flow_status'])}</h3><p>Task now: {t(e['task'])}</p>"
-                     f'<div class="agent"><p class="by">approach note, written by {t(a.student)}, not checked by the lab</p><p>Claim: {t(a.claim)}</p><p>First decisive test: {t(a.first_decisive_test)}</p><p>Kill criterion: {t(a.kill_criterion)}</p>{t(body, True)}<ul>{note}</ul></div>'
+            note = "".join(f"<li>{t(x.at)}: {t(self.flow.fill(x.text))} ({t(self.flow.fill(x.reason))})</li>" for x in a.amendments) + "".join(f"<li>{t(x.at)}: objection: {t(self.flow.fill(x.reason))}</li>" for x in a.objections)  # fmt: skip
+            block = (f"<h3>{self.link(a.id)} on {self.link(a.problem)}: {t(e['flow_status'])}</h3><p>Task now: {t(self.flow.fill(e['task']))}</p>"
+                     f'<div class="agent"><p class="by">approach note, written by {t(a.student)}, not checked by the lab</p><p>Claim: {t(self.flow.fill(a.claim))}</p><p>First decisive test: {t(self.flow.fill(a.first_decisive_test))}</p><p>Kill criterion: {t(self.flow.fill(a.kill_criterion))}</p>{t(self.flow.fill(body), True)}<ul>{note}</ul></div>'
                      f"<h4>Summary</h4>{self.summary(a, e['summary_due'], rec)}")  # fmt: skip
             if self.sub.lab.lab.phase >= 3 and a.status in ("agreed", "student_choice_stands") and not e["flow_status"].startswith("ended"):  # fmt: skip
                 block += "<h4>Stop this approach</h4><p>The approach stops and its trials not yet finished are cancelled; its trials and findings still count. The approach has ended: its student writes its handoff note and is replaced. The student and the postdoc are told your reason, which is kept in the decision log.</p>" + form("/stop_approach", {"approach": a.id}, reason, ("stop this approach",))  # fmt: skip
@@ -1773,7 +1785,7 @@ class Console:
             is_approach = isinstance(record, Approach)
             out.append(
                 f"<tr><td>{self.link(record.problem if is_approach else record.id)}</td><td>{self.link(record.id)}{'' if is_approach else ' (lab runs)'}</td><td>{self.link(record.student) if is_approach else ''}</td>"
-                f"<td>{t(e['one_line']) if e else ''}</td><td>{t(e['flow_status']) if e else 'problem finished' if record.id in finished else ''}</td>"
+                f"<td>{t(self.flow.fill(e['one_line'])) if e else ''}</td><td>{t(e['flow_status']) if e else 'problem finished' if record.id in finished else ''}</td>"
                 f"<td>{t(', '.join(f'{n} {k}' for k, n in sorted(states.items())) or 'none')}</td>"
                 f"<td>{fmt(best['mean']) + ' ± ' + fmt(best['sd']) + ' (' + str(best['n']) + ')' if best else 'none'}</td><td>{charge / 1000:g}</td>"
                 f"<td>{self.summary_state(e, rec)}</td><td>{t(last)}</td></tr>"
@@ -1801,12 +1813,12 @@ class Console:
                 if e["approach"] == ident
             )
             charge = sub.spent(kinds=VISIBLE_KINDS, approach=ident)[0]
-            out.append(f'<p>{self.link(record.problem)}{" (finished)" if record.problem in sub.closed_problems() else ""}, student {self.link(record.student)}, branch {t(record.branch)}. Flow status: {t(e["flow_status"])}. Task now: {t(e["task"])}.</p>'
-                       f'<div class="agent"><p class="by">approach note, written by {t(record.student)}, not checked by the lab</p><p>Claim: {t(record.claim)}</p><p>First decisive test: {t(record.first_decisive_test)}</p><p>Kill criterion: {t(record.kill_criterion)}</p></div>')  # fmt: skip
+            out.append(f'<p>{self.link(record.problem)}{" (finished)" if record.problem in sub.closed_problems() else ""}, student {self.link(record.student)}, branch {t(record.branch)}. Flow status: {t(e["flow_status"])}. Task now: {t(self.flow.fill(e["task"]))}.</p>'
+                       f'<div class="agent"><p class="by">approach note, written by {t(record.student)}, not checked by the lab</p><p>Claim: {t(self.flow.fill(record.claim))}</p><p>First decisive test: {t(self.flow.fill(record.first_decisive_test))}</p><p>Kill criterion: {t(self.flow.fill(record.kill_criterion))}</p></div>')  # fmt: skip
         else:
             charge = sub.spent(kinds=VISIBLE_KINDS, problem=ident, approach=None)[0]
             out.append(
-                f"<p>The lab's own runs on {self.link(ident)}{' (finished)' if ident in sub.closed_problems() else ''} (baseline, noise and the like): {t(record.question)}</p>"
+                f"<p>The lab's own runs on {self.link(ident)}{' (finished)' if ident in sub.closed_problems() else ''} (baseline, noise and the like): {t(self.flow.fill(record.question))}</p>"
             )
         running = sum(
             any(sub.state(x) in CANCELLABLE for x in c["trials"])
@@ -1963,9 +1975,9 @@ class Console:
             _, *sections = re.split(
                 r"^## (.+)$", self.sub.find(Meeting, r.id)[1], flags=re.MULTILINE
             )
-            out += [f'<h2>{t(h)}</h2><div class="agent"><p class="by">quoted text; its author is named in the heading or in the text, and the lab has not checked it</p>{t(text, True)}</div>' for h, text in zip(sections[::2], sections[1::2], strict=True)]  # fmt: skip
+            out += [f'<h2>{t(h)}</h2><div class="agent"><p class="by">quoted text; its author is named in the heading or in the text, and the lab has not checked it</p>{t(self.flow.fill(text), True)}</div>' for h, text in zip(sections[::2], sections[1::2], strict=True)]  # fmt: skip
             if r.board:
-                out.append("<h2>Decisions and action items</h2><table><tr><th>kind</th><th>text</th><th>owner</th><th>status</th></tr>" + "".join(f"<tr>{''.join(f'<td>{t(e.get(k, ""))}</td>' for k in ('category', 'text', 'owner', 'status'))}</tr>" for e in r.board) + "</table>")  # fmt: skip
+                out.append("<h2>Decisions and action items</h2><table><tr><th>kind</th><th>text</th><th>owner</th><th>status</th></tr>" + "".join(f"<tr>{''.join(f'<td>{t(self.flow.fill(str(e.get(k, ""))))}</td>' for k in ('category', 'text', 'owner', 'status'))}</tr>" for e in r.board) + "</table>")  # fmt: skip
         else:
             out = [f'<p>Question of the postdoc to the professor, opened {t(r.created_at)}, {t(r.status)}.</p>{self.by(r.originator, r.text)}']  # fmt: skip
         thread = reads["threads"].get(int(r.thread_id), {}) if r.thread_id else {}
@@ -1979,7 +1991,7 @@ class Console:
         )
         for m in messages:
             m = m if isinstance(m, dict) else {}
-            out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(m.get("text", ""))}</pre></div>')  # fmt: skip
+            out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(self.flow.fill(m.get("text", "")))}</pre></div>')  # fmt: skip
         if isinstance(r, Meeting) and form is not None:
             box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
             out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file.</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
@@ -2030,11 +2042,11 @@ class Console:
                 if f.claim_released
                 else "<p>The claim is held by the lab and has not been shown to the agents.</p>"
             )
-            answers = "".join(f"<li>{t(who)}: {t(r.response)}: {t(r.reason)} <span class=\"by\">written by {t(who)}, not checked by the lab</span></li>" for who, r in sorted(f.responses.items()))  # fmt: skip
+            answers = "".join(f"<li>{t(who)}: {t(r.response)}: {t(self.flow.fill(r.reason))} <span class=\"by\">written by {t(who)}, not checked by the lab</span></li>" for who, r in sorted(f.responses.items()))  # fmt: skip
             out.append(
                 f"<article><h3>{t(f.id)}: {t(f.status)}{', key finding' if f.key else ''}</h3><p>Problems: {', '.join(self.link(p) for p in f.problems)}. Category: {t(f.category)}. The postdoc's check: {judged}. Route: {t(f.route)}.</p>"
                 f"{self.by(f.originator, f.claim)}{held}<p>Evidence: {', '.join(self.link(x) for x in f.evidence_trial_ids) or 'none'}.</p>"
-                + (f"<p>Not yet done: <span class=\"agent\">{t(f.not_yet_done)}</span></p>" if f.not_yet_done else "")
+                + (f"<p>Not yet done: <span class=\"agent\">{t(self.flow.fill(f.not_yet_done))}</span></p>" if f.not_yet_done else "")
                 + (f"<p>References: {t(', '.join(f.references))}</p>" if f.references else "")
                 + (f"<p>Responses of the students:</p><ul>{answers}</ul>" if answers else "")
                 + (form("/retract", {"finding": f.id}, reason, ("mark as wrong",)) if f.status != "retracted" else "")
@@ -2062,7 +2074,7 @@ class Console:
                 try:  # a card is ``---``, its front matter, ``---`` and the claim, written by ``Library.evidence_card``
                     _, head, claim = path.read_text().split("---\n", 2)
                     card = yaml.safe_load(head)
-                    cards += f"<article>Evidence card: {t(card['place'])}, by {t(card['by'])}, {t(card['at'])}<pre>{t(claim)}</pre></article>"
+                    cards += f"<article>Evidence card: {t(card['place'])}, by {t(card['by'])}, {t(card['at'])}<pre>{t(self.flow.fill(claim))}</pre></article>"
                 except (ValueError, KeyError, TypeError, yaml.YAMLError):
                     cards += f"<article>Evidence card {t(path.name)} could not be read.</article>"
             verify = (
@@ -2098,14 +2110,14 @@ class Console:
         out.append("<h2>Memos</h2>")
         for m in sorted(rec(Memo), key=lambda m: (m.created_at, m.id), reverse=True):
             refinements = "".join(
-                f"<p>{label}:</p><ul>{''.join(f'<li>{self.link(r.approach)}: {t(r.reason)}</li>' for r in rows)}</ul>"
+                f"<p>{label}:</p><ul>{''.join(f'<li>{self.link(r.approach)}: {t(self.flow.fill(r.reason))}</li>' for r in rows)}</ul>"
                 for label, rows in (
                     ("Refinements underway", m.refinements_underway),
                     ("Refinements ended", m.refinements_ended),
                 )
             )
             waiting = "".join(
-                f"<li>{t(w.item)}: {t(w.recommendation)}</li>"
+                f"<li>{t(w.item)}: {t(self.flow.fill(w.recommendation))}</li>"
                 for w in m.direction_changes_waiting
             )
             out.append(f"<article><h3>{t(m.id)}: {t(m.period.start)} to {t(m.period.end)}</h3>{self.by(m.originator, self.sub.find(Memo, m.id)[1])}{refinements}<p>Direction changes waiting:</p><ul>{waiting}</ul></article>")  # fmt: skip
@@ -2115,7 +2127,7 @@ class Console:
             if not self.standin
             or (d.kind in STANDIN_DECISIONS and d.target not in hidden)
         ]
-        rows = "".join(f"<tr><td>{t(d.at)}</td><td>{t(d.kind)}</td><td>{t(d.by)}</td><td>{self.link(d.target)}</td><td>{t(d.value if d.value is not None else '')}</td><td>{t(d.reason or '')}</td></tr>" for d in log[:DECISIONS_SHOWN])  # fmt: skip
+        rows = "".join(f"<tr><td>{t(d.at)}</td><td>{t(d.kind)}</td><td>{t(d.by)}</td><td>{self.link(d.target)}</td><td>{t(d.value if d.value is not None else '')}</td><td>{t(self.flow.fill(d.reason or ''))}</td></tr>" for d in log[:DECISIONS_SHOWN])  # fmt: skip
         return "".join(out) + f'<h2>Decision log (newest {DECISIONS_SHOWN})</h2><table><tr><th>time</th><th>kind</th><th>by</th><th>target</th><th>value</th><th>reason</th></tr>{rows}</table><p><a href="/message">Comment to the postdoc</a></p>'  # fmt: skip
 
     def hidden(self, c: Candidate) -> dict[str, list]:
@@ -2367,8 +2379,22 @@ class Console:
                     raise Refused(409, f"{question.id} has no thread to answer in")
                 self.post(need("text"), int(question.thread_id))
                 emit(sub.events, "question.answered", question.id, f"the professor answered {question.id}", data={"agent": question.originator})  # fmt: skip
-            write_record(sub.notebook, question.model_copy(update={"status": "answered" if path == "/answer" else "closed"}), body)  # fmt: skip
-            return f"{question.id}: {'answered' if path == '/answer' else 'closed'}"
+                # The answer is never lost or refused, but a follow-up newer than the page showed keeps the question open (else it would leave "Needs you" unseen).
+                # A missing or malformed ``seen`` counts as none seen, and a thread that cannot be read as an unseen follow-up.
+                seen = int(form["seen"]) if form.get("seen", "").isdecimal() else 0
+                try:
+                    reply = self.control.sessions.api.get(f"/api/v1/threads/{question.thread_id}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
+                    reply.raise_for_status()
+                    unseen = any(not isinstance(m.get("id"), int) or m["id"] > seen for m in self.follow_ups(question, reply.json().get("messages", [])))  # fmt: skip
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    unseen = True
+                status = "open" if unseen else "answered"
+            else:
+                status = "closed"
+            write_record(
+                sub.notebook, question.model_copy(update={"status": status}), body
+            )
+            return f"{question.id}: {status}" + (" (a follow-up came after your page was drawn, so it stays on Needs you)" if status == "open" else "")  # fmt: skip
         if (
             path == "/clear"
         ):  # clear_alert needs only ``lab_id`` of its caller, which is the decision's ``by`` (``professor`` or ``stand_in``)
@@ -2501,6 +2527,8 @@ class Console:
                 ("digest", Digest) if path == "/digest_read" else ("memo", Memo)
             )
             item, _ = sub.find(kind, need(field))
+            if path == "/memo_read" and item.id != list_records(sub.notebook, Memo)[-1].id:  # the decision is dated now, so it would hide a newer memo unseen and make ``write_memo`` count its ended refinements as reported (D-254)  # fmt: skip
+                raise Refused(409, f"{item.id} is not the newest memo; reload the page and look again")  # fmt: skip
             append_decision(sub.decisions, kind="digest_read", by=who, target=item.id)
             return f"{item.id} marked read"
         if path == "/disown":

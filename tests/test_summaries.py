@@ -906,6 +906,28 @@ def test_fill_leaves_an_unreleased_or_unscored_candidate_as_typed(tmp_path):
     assert lab.flow.fill("{{C-P-001-99:full}} {{H-000001:rel_l2}}") == "{{C-P-001-99:full}} {{H-000001:rel_l2}}"  # a name the lab does not know, or a hidden run, gets no note: it would tell them apart  # fmt: skip
 
 
+def test_fill_is_idempotent_and_rewrites_a_note_an_agent_quoted(tmp_path):
+    lab = make_phase1(tmp_path)
+    candidate(lab, 1)
+    text = "{{C-P-001-01:full}} and {{C-P-001-01:full}} (verdict not released yet) and {{C-P-001-01:full}} (not judged: no score)"  # fmt: skip
+    once = lab.flow.fill(text)
+    assert once == " and ".join(["{{C-P-001-01:full}} (verdict not released yet)"] * 3) and lab.flow.fill(once) == once  # fmt: skip  # the note is not doubled, and a quoted wrong one is corrected
+    release(lab, "C-P-001-01", "not_judged", None)
+    assert lab.flow.fill(once) == " and ".join(
+        ["{{C-P-001-01:full}} (not judged: no score)"] * 3
+    )
+    release_lab = make_phase1(tmp_path / "released")
+    candidate(release_lab, 1)
+    release(release_lab, "C-P-001-01", "accepted", -1.2)
+    assert release_lab.flow.fill(once) == " and ".join(
+        ["-1.2"] * 3
+    )  # a stale note goes with the placeholder
+    assert (
+        release_lab.flow.fill(release_lab.flow.fill(once)) == "-1.2 and -1.2 and -1.2"
+    )
+    assert lab.flow.typed_digits("{{C-P-001-01:full}} (verdict not released yet)") == []
+
+
 # ------------------------------------------------------------------------ ideas and direction (R9)
 
 

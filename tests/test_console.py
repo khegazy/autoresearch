@@ -43,6 +43,8 @@ from autoresearch.records import (
     Audit,
     Candidate,
     Digest,
+    Finding,
+    IdeaNote,
     Question,
     Report,
     Subject,
@@ -577,6 +579,26 @@ def test_agent_texts_show_the_values_of_their_placeholders_and_an_unreleased_can
     )  # filled once, so the note is not repeated
 
 
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_thread_messages_approach_notes_ideas_and_finding_responses_show_the_values_of_their_placeholders(
+    tmp_path, who
+):
+    """The texts of ``/meetings``, ``/experiments``, the dashboard and ``/findings`` that are not under ``Console.by`` are filled too."""
+    rig = Rig(tmp_path, who)
+    assert rig.login().status_code == 303
+    lab, trial = rig.lab, one_trial(rig.lab)
+    text = f"rel {{{{{trial}:rel_l2}}}}"
+    question(lab)
+    serve_question_thread(rig, text)  # a message of the question's thread
+    approach, body = find_record(lab.notebook, Approach, "A-001")
+    write_record(lab.notebook, approach.model_copy(update={"claim": text}), body)
+    write_record(lab.notebook, IdeaNote(id="N-0009", originator="student1-g1", created_at=NOW, idea=text, belongs_to="P-001"), "")  # fmt: skip
+    write_record(lab.notebook, Finding(id="F-0009", originator="student1-g1", created_at=NOW, problems=["P-001"], claim="plain claim", category="other", evidence_trial_ids=[trial], responses={"student2-g1": {"response": "use", "reason": text, "at": NOW}}), "")  # fmt: skip
+    for page in ("/meetings/Q-0001", "/experiments/A-001", "/", "/findings"):
+        got = rig.get(page).text
+        assert "rel 0.25 (evaluator v1)" in got and "{{" + trial not in got, page
+
+
 def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):
     reported(rig.lab)
     sha = re.search(r"record hash <code>([0-9a-f]{64})", rig.get("/needs").text).group(
@@ -598,8 +620,16 @@ def question(lab, text="Which direction?"):
     return lab.call(POSTDOC, "ask_professor", text=text)["question"]
 
 
+def serve_question_thread(rig, *follow_ups):
+    """Serve thread 101 (the first question's) as the_lab.api would: the question, then each of ``follow_ups`` from the postdoc, with ids 2, 3, ..."""
+    messages = [{"id": i, "from_agent": "api-postdoc", "text": text, "created_at": f"t{i}"} for i, text in enumerate(["Which direction?", *follow_ups], 1)]  # fmt: skip
+    serve_threads(rig.lab, {101: {"title": "question", "members": ["api-postdoc"], "messages": messages}})  # fmt: skip
+    rig.control.sessions.api = rig.lab.thread_client
+
+
 def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_it(rig):
     q = question(rig.lab)
+    serve_question_thread(rig)
     assert q in rig.get("/needs").text
     assert rig.act("/answer", question=q, text="").status_code == 400
     assert (
@@ -623,6 +653,7 @@ def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_i
 def test_a_follow_up_shows_under_its_question_and_the_question_waits_again(rig):
     """The live run of 25 Dec 2026: the stand-in's page showed only the first text of Q-0032, not the postdoc's follow-up."""
     q = question(rig.lab)
+    serve_question_thread(rig)
     assert (
         rig.act("/answer", question=q, text="Take the second one.").status_code == 200
     )
@@ -659,6 +690,29 @@ def test_a_follow_up_shows_under_its_question_and_the_question_waits_again(rig):
     rig.control.sessions.api = rig.lab.thread_client
     page = rig.get("/needs").text
     assert page.count("Follow-up of") == 2 and page.index("An older follow-up.") < page.index("The newest follow-up.")  # fmt: skip
+
+
+def test_an_answer_never_hides_a_follow_up_the_page_did_not_show(rig):
+    """The professor's answer is recorded either way; the question leaves "Needs you" only if no follow-up is newer than the one his page showed."""
+    q = question(rig.lab)
+    serve_question_thread(rig)
+    assert (
+        re.search(r'name="seen" value="([^"]*)"', rig.get("/needs").text)[1] == "0"
+    )  # the page showed no follow-up
+    serve_question_thread(
+        rig, "Hold on, new data."
+    )  # the postdoc follows up before the form is sent
+    for fields in ({"seen": "0"}, {"seen": "x"}, {}):
+        response = rig.act("/answer", question=q, text="Second.", **fields)
+        assert response.status_code == 200 and "stays on Needs you" in response.text
+        assert find_record(rig.lab.notebook, Question, q)[0].status == "open" and q in rig.get("/needs").text  # fmt: skip
+    assert (
+        rig.lab.posts[-1][2]["text"] == "[professor] Second."
+    )  # the answer is never lost
+    page = rig.get("/needs").text
+    assert "Hold on, new data." in page and 'name="seen" value="2"' in page
+    assert rig.act("/answer", question=q, text="Third.", seen="2").status_code == 200
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "answered" and q not in rig.get("/needs").text  # fmt: skip  # he has now seen it
 
 
 def test_a_message_to_the_postdoc_opens_the_thread_once_and_keeps_its_id(rig):
