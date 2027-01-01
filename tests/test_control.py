@@ -671,6 +671,36 @@ def test_a_student_cannot_be_replaced_twice(two):
     assert len(two.added) == 1
 
 
+def unreadable_record(two, how):
+    """Make one of the four ways a session record fails to read; return the command that meets it. The corrupt file holds ``SECRET-CONTENT``, which a parse error may quote."""
+    folder = lambda agent: two.sessions.state / "agents" / agent  # noqa: E731
+    if how == "no folder":
+        return ("replace", {"agent": S2})
+    if how == "no file yet":
+        folder(S2).mkdir(parents=True)
+        return ("replace", {"agent": S2})
+    target = (
+        S1 if how == "the record itself" else "student1-g2"
+    )  # a successor that is not the student's own record
+    folder(target).mkdir(parents=True, exist_ok=True)
+    (folder(target) / "resume.json").write_text('{"SECRET-CONTENT": not json')
+    return "replace", {
+        "agent": S1
+    }  # ``pause``, ``stop`` and ``resume`` meet no such record: they answer "no agent"
+
+
+@pytest.mark.parametrize(
+    "how", ["no folder", "no file yet", "a corrupt successor", "the record itself"]
+)
+def test_a_session_record_that_cannot_be_read_is_refused_with_one_fixed_sentence_and_the_log_has_the_rest(two, caplog, how):  # fmt: skip
+    """D-285: ``ResumeRecordError`` is ``"<path>: <error>"`` and the error may quote the file; the answer of a command holds neither."""
+    name, args = unreadable_record(two, how)
+    answer = two.control.command(name, args)
+    assert answer == {"ok": False, "reason": "a session record cannot be read; the lab manager's log has the file and the error"}  # fmt: skip
+    warning = next(r for r in caplog.records if r.levelname == "WARNING" and f"command {name}" in r.getMessage())  # fmt: skip
+    assert "resume.json" in warning.getMessage()  # the path is in the log, once
+
+
 def test_a_successor_that_waits_for_memory_is_queued(lab, two, monkeypatch):
     monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
     two.sessions.config = two.sessions.config.model_copy(

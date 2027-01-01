@@ -28,7 +28,7 @@ from autoresearch.records import (
     write_state_json,
 )
 
-from helpers import PROXY_AGENTS, make_agent, plant_hidden, plant_lab
+from helpers import PROXY_AGENTS, make_agent, plant_hidden, plant_lab, wait_for
 from test_console_pages import crawl, git_lab, rig_for
 
 # ------------------------------------------------------------------------------ agent text stays inert
@@ -329,9 +329,9 @@ def test_a_git_that_does_not_answer_is_a_note_and_a_stuck_reader_blocks_the_next
     rig = rig_for(tmp_path, monkeypatch, lab=lab)
     first = rig.get("/experiments/A-001")
     assert first.status_code == 200 and "Reading the code changes took longer than 1 s" in first.text  # fmt: skip
-    rig.console.stuck.proc.poll = lambda: (
-        None
-    )  # a child stuck in the kernel does not end when killed
+    wait_for(lambda: rig.console.stuck.proc.poll() is not None, "the killed diff child to end")  # fmt: skip
+    # Its git is stuck in the kernel, so it survives the group kill: signal 0 to the group still finds a member (``Child.alive``).
+    monkeypatch.setattr(rread.os, "killpg", lambda pid, sig: None)
     started, real = [], rread.Child
     monkeypatch.setattr(
         rread, "Child", lambda *a, **k: started.append(a) or real(*a, **k)

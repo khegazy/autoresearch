@@ -84,6 +84,7 @@ from autoresearch.sessions import (
     FUTURE_SKEW_S,
     STALL_PAUSE_HOURS,
     AdmissionDelayed,
+    ResumeRecordError,
     Sessions,
     admission_order,
     free_memory_gib,
@@ -288,7 +289,7 @@ def read_usage_files(homes: Mapping[str, Path]) -> dict[str, Reading | None]:
         If the child failed.
     """
     global _stuck_reader
-    if _stuck_reader is not None and _stuck_reader.proc.poll() is None:
+    if _stuck_reader is not None and _stuck_reader.alive():
         raise TimeoutError("an earlier reader of the usage files is still stuck")
     child = rread.Child({"op": "files", "cap": USAGE_FILE_BYTES, "names": {"usage": [".lab", "usage.json"]}, "items": [{"trial": a, "folder": str(h)} for a, h in homes.items()]}, rread.READ_TIMEOUT_S)  # fmt: skip
     child.wait()
@@ -761,7 +762,9 @@ class Control:
 
         A refusal (an unknown name or argument, a wrong type, an agent that does not exist, a
         move the agent's state does not allow) is ``ok: False`` with its reason; so is an
-        unexpected error, which is also logged with its traceback. Nothing is raised.
+        unexpected error, which is also logged with its traceback. Nothing is raised. A session record that cannot be
+        read is answered with one fixed sentence: the error of :class:`~autoresearch.sessions.ResumeRecordError` holds the
+        file's path and may quote the file, so it goes to the log only (a warning).
         """
         try:
             if name not in COMMANDS:
@@ -825,12 +828,15 @@ class Control:
                 "ok": True,
                 "reason": method(agent, hold_queue=args.get("hold_queue", False)),
             }
+        except ResumeRecordError as error:  # before ``RuntimeError``, which it is
+            logger.warning("command %s: %s", name, error)
+            return {"ok": False, "reason": "a session record cannot be read; the lab manager's log has the file and the error"}  # fmt: skip
         except (
             ValueError,
             KeyError,
             RuntimeError,
             OSError,
-        ) as error:  # includes ResumeRecordError, SessionStartError
+        ) as error:  # includes SessionStartError
             return {
                 "ok": False,
                 "reason": str(error.args[0] if isinstance(error, KeyError) else error),

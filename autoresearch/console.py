@@ -1245,7 +1245,7 @@ class Console:
         if pairs:
             asked.append({"op": "diff", "repo": str(self.sub.root / "project"), "cap": SHOWN_MAX, "items": pairs})  # fmt: skip
         noun = {"files": "trials' files", "diff": "code changes"}
-        if asked and self.stuck is not None and self.stuck.proc.poll() is None:
+        if asked and self.stuck is not None and self.stuck.alive():
             out["notes"].append(f"The {' and '.join(dict.fromkeys(noun[r['op']] for r in asked))} were not read: an earlier reader is still stuck on the file system.")  # fmt: skip
         else:
             # A ``diff`` line is JSON, which writes every non-ASCII character as ``\uXXXX`` (6 bytes; 12 for one beyond the BMP, a surrogate pair): at most 12 bytes for each of the ``SHOWN_MAX + 1`` characters of a pair's text, and 300 for its keys and two ids.
@@ -1939,7 +1939,7 @@ class Console:
                 base,
             ) in candidates:  # only ``commit`` and ``trials`` of the record, never its hidden fields; status and score come from ``ranked`` (R-VIEW: released only)
                 row, diff = rows[c.id], reads.get("diffs", {}).get((base, c.commit))
-                marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(audits_of(r, audits))}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
+                marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(a for a in audits if a.target == r.id)}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
                 out.append(
                     f"<article><h3>{t(c.id) if row['status'] == 'under_evaluation' else self.link(c.id)}{'' if c.problem == record.problem else ', on ' + self.link(c.problem)}</h3>"
                     f"<table><tr><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr><tr><td>{t(row['status'])}</td><td>{fmt(row['full_rounded'])}</td><td>{fmt(row['working_mean'])}</td></tr></table>"
@@ -2598,14 +2598,7 @@ class Console:
                 raise Refusal(
                     "invalid", "the buttons are pause, stop, resume and replace"
                 )
-            agent = need("agent")
-            records, errors = self.control.sessions.load()
-            if (
-                agent in errors
-                and self.session_state(agent, None, records) == UNREADABLE
-            ):  # a fixed sentence: the error of ``load`` holds the file's path and may quote it
-                raise Refused(409, f"{agent}: {UNREADABLE}")
-            answer = self.control.command(button, {"agent": agent})
+            answer = self.control.command(button, {"agent": need("agent")})
             if not answer["ok"]:
                 raise Refused(409, answer["reason"])
             return answer["reason"]

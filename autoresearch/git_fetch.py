@@ -195,7 +195,9 @@ def lab_git(
                     proc.kill()  # more than wanted: the rest is not read
                     code = proc.wait()  # a killed git exits at once; a limit here could throw away the text already read
                 else:
-                    code = proc.wait(timeout=max(deadline - time.monotonic(), 0))
+                    code = proc.wait(
+                        timeout=max(deadline - time.monotonic(), 1)
+                    )  # a grace of 1 s: output that ended just before the deadline is kept, and a git that closed its output and hangs is still killed
             finally:
                 proc.kill()  # a no-op once git has exited; ``Popen.__exit__`` then waits for it, so no zombie stays
             errors.seek(0)

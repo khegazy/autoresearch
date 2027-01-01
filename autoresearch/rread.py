@@ -221,6 +221,25 @@ class Child:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(self.proc.pid, signal.SIGKILL)
 
+    def alive(self) -> bool:
+        """Say whether the child, or any process it started, still lives: the test of a stuck reader.
+
+        A ``files`` child reads the files itself, so a stalled read keeps the leader alive. A ``diff`` child only waits for its git: the
+        group kill ends the leader at once, and a git stuck in the kernel lives on (its kill pending, adopted by init). So after the leader
+        is gone (:meth:`~subprocess.Popen.poll` first, which also reaps it), the group is asked with signal 0.
+
+        Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse" (as in :meth:`kill`): a process group ID is not reused while any
+        member lives, so the leader's pid still names the group; ``kill(-pgid, 0)`` (``os.killpg``) only tests it. ``ProcessLookupError`` says
+        that no member is left, and ``PermissionError`` that the pid is now another user's group, not ours.
+        """
+        if self.proc.poll() is None:
+            return True
+        try:
+            os.killpg(self.proc.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
+
     def close(self) -> None:
         """Kill the child if it runs and reap it (``serve``'s shutdown and the tests; waits at most 5 s)."""
         self.kill()

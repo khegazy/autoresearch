@@ -994,23 +994,17 @@ def test_an_agent_whose_record_cannot_be_read_has_a_row_with_no_form_and_an_agen
     assert console.UNREADABLE not in rig.get("/agents").text and "<form" in row()[0]
 
 
-def test_a_forged_command_for_an_agent_whose_record_cannot_be_read_gets_a_fixed_sentence_and_sends_nothing(tmp_path):  # fmt: skip
-    """D-285: the error of ``Sessions.load`` holds the file's path and may quote the file; neither reaches the answer, and no command is sent."""
+def test_a_command_for_an_agent_is_sent_to_the_control_and_its_refusal_is_shown_unchanged(tmp_path):  # fmt: skip
+    """D-285: the console adds no rule of its own to ``/agent``; what a record that cannot be read may say is decided once, in ``Control.command`` (``tests/test_control.py``)."""
     rig = Rig(tmp_path, "stand_in")
     assert rig.login().status_code == 303
-    records, errors = rig.control.sessions.load()
-    records.pop("student1-g1")
-    folder = rig.control.state / "agents" / "student1-g1"
-    folder.mkdir(parents=True)
-    (folder / "resume.json").write_text("SECRET-CONTENT")
-    errors["student1-g1"] = ResumeRecordError(
-        f"{folder / 'resume.json'}: SECRET-CONTENT is not JSON"
-    )
-    got = rig.act("/agent", agent="student1-g1", button="resume")
-    assert got.status_code == 409 and console.UNREADABLE in got.text  # fmt: skip
-    assert "resume.json" not in got.text and "SECRET-CONTENT" not in got.text and str(folder) not in got.text  # fmt: skip
-    assert rig.control.commands == []
     assert rig.act("/agent", agent="postdoc", button="pause").status_code == 200 and rig.control.commands == [("pause", {"agent": "postdoc"})]  # fmt: skip
+    rig.control.command = lambda name, args: {
+        "ok": False,
+        "reason": "THE REASON OF THE CONTROL",
+    }
+    got = rig.act("/agent", agent="student1-g1", button="resume")
+    assert got.status_code == 409 and "THE REASON OF THE CONTROL" in got.text
 
 
 def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):

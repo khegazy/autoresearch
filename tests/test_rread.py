@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -1144,3 +1145,25 @@ def test_diff_keeps_one_character_more_than_the_cap_and_its_line_fits_the_output
         assert (
             len(json.dumps(line)) <= 12 * (cap + 1) + 300
         )  # the bound the console gives the child's output
+
+
+def test_a_child_whose_leader_ended_is_alive_while_a_member_of_its_group_runs(tmp_path, monkeypatch):  # fmt: skip
+    """A ``diff`` child waits for its git, so a stuck git outlives the group kill that ends the leader (``Child.alive``, D-285)."""
+    pidfile = tmp_path / "sleeper"
+    monkeypatch.setattr(rread, "CHILD", ["sh", "-c", f"sleep 60 >/dev/null 2>&1 & echo $! > {pidfile}"])  # fmt: skip
+    child = rread.Child({"op": "none"}, 30)
+    wait_for(lambda: pidfile.exists() and pidfile.read_text().strip(), "the sleeper's pid")  # fmt: skip
+    child.proc.wait(timeout=30)  # the leader has ended
+    sleeper = int(pidfile.read_text())
+    try:
+        assert child.proc.poll() == 0 and child.alive()
+    finally:
+        os.kill(sleeper, signal.SIGKILL)
+        try:
+            os.waitpid(
+                sleeper, 0
+            )  # ours if this process adopted it (the suite's subreaper); init's otherwise
+        except ChildProcessError:
+            pass
+    wait_for(lambda: not child.alive(), "the group to be empty")
+    child.close()
