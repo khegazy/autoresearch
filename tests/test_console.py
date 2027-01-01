@@ -590,7 +590,9 @@ def test_thread_messages_approach_notes_ideas_and_finding_responses_show_the_val
     lab, trial = rig.lab, one_trial(rig.lab)
     text = f"rel {{{{{trial}:rel_l2}}}}"
     question(lab)
-    serve_question_thread(rig, text)  # a message of the question's thread
+    serve_question_thread(
+        rig, text, 12345, None
+    )  # messages of the question's thread, two of them not text (the server's JSON is not trusted)
     approach, body = find_record(lab.notebook, Approach, "A-001")
     write_record(lab.notebook, approach.model_copy(update={"claim": text}), body)
     write_record(lab.notebook, Direction(id="DIR-01", originator="postdoc", created_at=NOW, title=text, goal="a goal"), "")  # fmt: skip
@@ -599,6 +601,9 @@ def test_thread_messages_approach_notes_ideas_and_finding_responses_show_the_val
     for page in ("/meetings/Q-0001", "/experiments/A-001", "/", "/findings", "/plan"):
         got = rig.get(page).text
         assert "rel 0.25 (evaluator v1)" in got and "{{" + trial not in got, page
+    assert ">12345<" in rig.get("/meetings/Q-0001").text.replace("<pre>", ">").replace(
+        "</pre>", "<"
+    )  # a number is shown, not a crash
 
 
 def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):
@@ -749,11 +754,21 @@ def broken(error):
         broken(OSError("reset")),
         broken(httpx.ConnectError("down")),
         reply(200, messages=None),
+        reply(200, messages="abc"),
+        reply(200, messages={"id": 9}),
         lambda *a, **k: httpx.Response(
             200, json=[], request=httpx.Request("GET", "http://lab")
         ),
     ],
-    ids=["http500", "oserror", "connect_error", "messages_null", "not_an_object"],
+    ids=[
+        "http500",
+        "oserror",
+        "connect_error",
+        "messages_null",
+        "messages_string",
+        "messages_dict",
+        "not_an_object",
+    ],
 )
 def test_an_answer_whose_thread_cannot_be_read_is_sent_keeps_the_question_open_and_says_so(
     rig, get

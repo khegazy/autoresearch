@@ -2375,8 +2375,9 @@ class Console:
             if path == "/answer":
                 if question.thread_id is None:
                     raise Refused(409, f"{question.id} has no thread to answer in")
-                # The answer is never lost or refused, and nothing after its post may fail: a follow-up newer than the page showed keeps the question open
-                # (else it would leave "Needs you" unseen). A missing or malformed ``seen`` (not 1 to 18 ASCII digits) counts as none seen, parsed before the post.
+                # The answer is never refused. A follow-up newer than the page showed keeps the question open (else it would leave "Needs you" unseen), and a failure
+                # to read the thread after the post keeps it open too, instead of ending in an error page. A missing or malformed ``seen`` (not 1 to 18 ASCII digits)
+                # counts as none seen, parsed before the post.
                 seen = (
                     int(form["seen"])
                     if re.fullmatch("[0-9]{1,18}", form.get("seen", ""))
@@ -2384,18 +2385,22 @@ class Console:
                 )
                 self.post(need("text"), int(question.thread_id))
                 emit(sub.events, "question.answered", question.id, f"the professor answered {question.id}", data={"agent": question.originator})  # fmt: skip
-                try:
+                try:  # only what a read can raise is caught; ``follow_ups`` stays inside for the ``OSError`` of the asker's resume record
                     reply = self.control.sessions.api.get(f"/api/v1/threads/{question.thread_id}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
                     reply.raise_for_status()
-                    unseen = any(not isinstance(m.get("id"), int) or m["id"] > seen for m in self.follow_ups(question, reply.json().get("messages", [])))  # fmt: skip
+                    data = reply.json()
+                    messages = data.get("messages") if isinstance(data, dict) else None
+                    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):  # fmt: skip
+                        raise ValueError(
+                            "the reply is not an object with a list of messages"
+                        )
+                    unseen = any(not isinstance(m.get("id"), int) or m["id"] > seen for m in self.follow_ups(question, messages))  # fmt: skip
                 except (
                     httpx.HTTPError,
                     OSError,
                     ValueError,
-                    TypeError,
-                    AttributeError,
-                    KeyError,
-                ):  # a thread that cannot be read counts as an unseen follow-up
+                ) as error:  # a thread that cannot be read counts as an unseen follow-up
+                    logger.warning("the thread of %s could not be read after the answer (%s: %s); the question stays open", question.id, type(error).__name__, error)  # fmt: skip
                     unseen = unreadable = True
                 status = "open" if unseen else "answered"
             else:
