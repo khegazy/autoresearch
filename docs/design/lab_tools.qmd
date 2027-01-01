@@ -120,7 +120,7 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
    held request, an open approval request, or a report that is in: waiting for the postdoc or the
    professor. An approach that ended (a report the professor rejected, a closing report he approved,
    or the professor's stop or reversal; D-050, D-283) blocks the student until it writes the handoff note
-   with `write_handoff`; after the note it may stop, and the lab replaces it. A report returned by the postdoc, sent back by the
+   with `write_handoff` (not while a candidate of the student is still under hidden evaluation: the note has to tell the verdict); after the note it may stop, and the lab replaces it. A report returned by the postdoc, sent back by the
    professor, or approved and not closing leaves the student its work, so the student is blocked. The block
    is a JSON `decision: block` with the reason. After 8 blocks in a row the ninth stop is allowed
    and the journal gets `agent.stop_gate_exhausted`; any PostToolUse call resets the count.

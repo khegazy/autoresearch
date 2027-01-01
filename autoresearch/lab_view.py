@@ -510,7 +510,7 @@ class LabView:
             list_records(sub.notebook, Report), decisions
         )  # every report: ``a.student == me`` below is the ownership test
         # An own approach that has ended (a mark or the professor's stop, D-050, D-283) is followed by its handoff note before the student rests (spec: "the
-        # student cannot go idle ... without it"). Once the note is written the student is leaving, ``left`` and ``noted`` are empty and it rests until replaced.
+        # student cannot go idle without it"). Once the note is written the student is leaving, ``left`` and ``noted`` are empty and it rests until replaced.
         # ``write_handoff`` is callable here: its only refusals are a move proposal waiting for the student's answer (its text says to answer it), an over-long
         # note and a problem left by a move (excluded by ``left`` and ``noted``). A student whose candidate awaits the hidden evaluation rests first: the
         # note must tell the verdict, and ``verdict.released`` wakes it (D-085).

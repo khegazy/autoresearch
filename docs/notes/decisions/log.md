@@ -5780,8 +5780,8 @@ quiet moment instead.
 - **After the first review (no high finding, two medium).** (1) The Stop gate let a student rest once its approach had
   ended, before the handoff note existed; this was already so after a rejecting mark, and the change had extended it to a
   stop. The gate now blocks a student that owns an ended approach, for every kind of end, with "Write the handoff note
-  for A-nnn: call write_handoff", until the note is written (`Submission.leaving`); the specification's sentence "the
-  student cannot go idle or start a new intent without it" is now what the code does. A student that moved to another
+  for A-nnn: call write_handoff", until the note is written (`Submission.leaving`); the specification said "the
+  student cannot go idle or start a new intent without it", and the first half is now what the code does. A student that moved to another
   problem keeps its own rules. (2) The stop news left about 48 characters for the professor's reason. The news line is
   now short, and the whole reason travels as the event's text (`AGENT_TEXT["work.tagged"]`, up to 1500 characters) to the
   student and the postdoc, with ids of hidden runs masked; the decision log keeps the reason as written. Also corrected:
@@ -5795,6 +5795,16 @@ quiet moment instead.
   tell the verdict), and the gate and `write_handoff` read the rule over all reports, so the successor of an approach
   whose inherited report is later rejected is asked for the note and may write it. The specification's Stop rule table
   states the gate as built.
+- **After the third review (no high finding, one medium, about a text).** The entry and the specification claimed that a
+  student cannot start a new intent without the note. The code never refused that, for any kind of end: `post_intent`
+  and `write_approach_note` refuse only a student that is leaving or owes a note after a move. The texts now say what
+  is enforced: the student cannot go idle without the note, and an approach it proposes before the note is abandoned
+  when it is replaced. The exception for a pending verdict is worded as built (any candidate of the student). Two tests
+  were added: a successor's first stop is not asked for a note of its predecessor's ended approach, and the gate asks
+  for the note once the verdict is released.
+- **Known limits, left as they are.** A student with two ended approaches on two problems is asked for one note only,
+  as before for two rejecting marks. `write_handoff` accepts a note for an ended approach while its candidate is under
+  evaluation, though the gate lets that student rest until the verdict.
 - **A lab run under the old behaviour.** A student that proposed a new approach after a stop is now asked for the note of
   the stopped one first; it is then replaced, and the lab hands its live approach to the successor as it does for any
   replaced student.
