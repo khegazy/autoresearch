@@ -5954,8 +5954,9 @@ quiet moment instead.
 - **The read of the code change is bounded.** The console does not run git itself. A child process of `rread` (a new
   operation, `diff`) reads all code changes of one page, started together with the children that read the trials'
   files, with the same 30 seconds (`rread.READ_TIMEOUT_S`) and under the same rule for a reader that is stuck on a
-  stalled file system: it is killed and not waited for, and no page reads files or code changes while it lives. Inside
-  the child, `lab_git` keeps at most four bytes for each character a page shows of one text. `lab_git` had a fixed limit
+  stalled file system: it is killed and not waited for, and no page reads files or code changes while it or a process
+  it started lives (`rread.Child.alive`, which the reader of the agents' usage files uses too). Inside the child,
+  `lab_git` keeps at most four bytes for each character a page shows of one text. `lab_git` had a fixed limit
   of 600 seconds and kept all of git's output in memory; it now takes a time limit and a size limit as arguments, and
   the defaults leave every other caller as it was. A change that was cut is always marked as cut, and the page then
   says how to see the whole change in the clone. A change that could not be read is a note on the page that names only
@@ -5965,9 +5966,11 @@ quiet moment instead.
   from; the owner may prefer the other. A candidate page of its own for the stand-in: the hidden-detail page stays the
   owner's only.
 - **Agents page.** An agent whose session record exists and cannot be read gets a row with the state "its session
-  record cannot be read; it will not be started" and no buttons, because no command can act on it. A command posted
-  for such an agent without the form is refused with the same sentence; before, the refusal carried the record file's
-  path and could quote the file. The same wording, from one constant, is used where a student page names a successor.
+  record cannot be read; it will not be started" and no buttons, because no command can act on it. The same wording,
+  from one constant, is used where a student page names a successor. A command that meets a session record it cannot
+  read, from the console or from the command line, is refused by the lab manager with one fixed sentence, and the
+  file's path and the error go to the lab manager's log. Before, the refusal carried the path and could quote the
+  file, and a stand-in could provoke it with a request sent without the form.
 - **After the first review (no high finding, three medium).** The first version ran git inside the lab manager with
   a time limit. On a stalled file system a git that is stuck cannot be killed, and the lab manager waited for it
   without a limit, so the read is now made by a child of `rread`, as above. The block was missing for a candidate
@@ -5980,7 +5983,18 @@ quiet moment instead.
   byte for byte before a release had no report that names the candidate, and has one now. The review checked the
   audits shown to the stand-in against the viewing rule: an audit of a candidate exists only after the release, and
   holds nothing an agent cannot already read in the notebook.
-- **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. The block
+- **After the second review (no high finding, two medium).** The rule for a stuck reader looked only at the child
+  process. A child that reads a code change only waits for the git it started, so on a stalled file system the child
+  died at the kill and the stuck git lived on unseen, and every later page would have started one more. The rule now
+  counts a reader as alive while any process of its group lives. The refusal that named a record's path was closed
+  for one case only, in the console; three other cases of the "replace" command still returned the path. The fixed
+  sentence now comes from the one place that answers every command, and the console's own check is removed. Low: a
+  read that ended just before its time limit was thrown away, and has a grace of one second now; an audit of a
+  candidate was shown twice in its block, and the report headings in the block now show the audits of the report only.
+  Not done here: git looks in the folders above a clone that is missing, which holds for every use of git by the lab
+  and is on the list for later.
+- **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. A refusal
+  of a command for another reason than a session record can still name a path of this machine. The block
   shows the change from the baseline only, so the step from one accepted candidate to the next is not shown alone. A
   reader stuck on a code change also stops the reading of trials' files for the console's pages until it ends, and the
   other way round; this is the existing rule for a stuck reader, now shared. The byte-for-byte test covers hidden runs
