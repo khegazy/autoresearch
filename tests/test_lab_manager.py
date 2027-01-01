@@ -457,7 +457,8 @@ def test_a_configuration_folder_inside_another_repository_is_refused_as_not_a_re
     private, site = (
         (outer / "folder", own) if inside == "private" else (own, outer / "folder")
     )
-    with pytest.raises(ValueError, match="must be a git repository"):
+    sentence = "must be the top folder of its own git repository, whose .gitignore lists" if inside == "private" else "git status failed in .*, which must be the top folder of its own git repository"  # fmt: skip
+    with pytest.raises(ValueError, match=sentence):
         check_config_repos(private, site / "perlmutter.yaml")
 
 
