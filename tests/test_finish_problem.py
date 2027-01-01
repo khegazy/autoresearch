@@ -287,6 +287,26 @@ def test_after_a_rejection_or_send_back_the_held_window_expires_as_before(tmp_pa
     assert len(decisions(lab, "method_disagreement")) == objected and disagreements(lab) == 2 * objected  # fmt: skip
 
 
+def test_a_student_whose_note_is_held_may_rest_and_is_held_no_more_after_a_rejection(
+    tmp_path,
+):
+    """D-286: the postdoc objected and the window is held, so the student cannot act; the Stop gate must not block it 8 times and let it go over and over. Its approach A-001 is given to a peer first, so that no ended approach of the student asks it for a handoff note."""
+    lab = make_phase1(tmp_path)
+    lab.flow.rewrite(find_record(lab.notebook, Approach, "A-001")[0].model_copy(update={"student": PEER.lab_id}))  # fmt: skip
+    note, request = held_note(lab, objected=True)
+    stops = [
+        lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"]
+        for _ in range(10)
+    ]
+    assert stops == ["allow"] * 10 and not [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.stop_gate_exhausted"]  # fmt: skip
+    approve(lab, request, "reject")
+    lab.flow.step()
+    assert (
+        find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"
+    )
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "block"  # not held any more: it goes on with its approach  # fmt: skip
+
+
 @pytest.mark.parametrize("who", ["professor", "stand_in"])
 def test_the_two_consoles_show_and_decide_a_finish_request(tmp_path, who):
     lab = make_phase1(tmp_path)
