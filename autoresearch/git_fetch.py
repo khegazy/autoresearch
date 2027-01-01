@@ -62,6 +62,7 @@ import fnmatch
 import os
 import re
 import secrets
+import select
 import shutil
 import subprocess
 import tempfile
@@ -96,7 +97,8 @@ _NAME = re.compile(
 
 
 def lab_git(
-    repo: Path, *args: str, raw: bool = False, env: dict[str, str] | None = None, stdin: str | None = None
+    repo: Path, *args: str, raw: bool = False, env: dict[str, str] | None = None, stdin: str | None = None,
+    timeout: float = 600, max_bytes: int | None = None,
 ) -> str | bytes:  # fmt: skip
     """Run git in the lab's repository with the hardened configuration; return stdout.
 
@@ -113,16 +115,25 @@ def lab_git(
         here (spec Sec. 5.5.6), never in an argument. A variable of the fresh environment is replaced if named here.
     stdin : str, optional
         Text for git's standard input (``update-ref --stdin``, ``cat-file --batch-check``, ``--batch``), sent as UTF-8.
+    timeout : float, default 600
+        Seconds after which git is killed, counted from the start of the call (also with ``max_bytes``).
+    max_bytes : int, optional
+        Keep at most this many bytes of standard output. Git writes to a pipe; once more than ``max_bytes`` bytes have come, git is
+        killed and the first ``max_bytes`` bytes are returned, with no error for the kill. Standard error goes to a temporary file, so
+        it can never block git. Not with ``stdin``. ``None`` reads all of standard output, as before.
 
     Returns
     -------
     str or bytes
-        Standard output with the trailing newline removed (``raw``: unchanged bytes).
+        Standard output with the trailing newline removed (``raw``: unchanged bytes); with ``max_bytes``, at most that many bytes of it.
 
     Raises
     ------
     RuntimeError
-        If git exits with a non-zero status; the message holds its standard error, and ``returncode`` is the exit code.
+        If git exits with a non-zero status by itself (not through the kill of ``max_bytes``); the message holds its standard error, and
+        ``returncode`` is the exit code.
+    subprocess.TimeoutExpired
+        If git runs longer than ``timeout`` seconds (it is killed and waited for first).
     """
     git = shutil.which("git")
     if git is None:
@@ -139,25 +150,61 @@ def lab_git(
         **(env or {}),
     }
     # Constant arguments plus values validated by the callers.
-    done = subprocess.run(  # noqa: S603
-        [*command, *args],
-        capture_output=True,
-        text=not raw,
-        errors=None
-        if raw
-        else "replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
-        env=fresh,
-        input=stdin.encode() if raw and stdin is not None else stdin,
-        check=False,
-        timeout=600,
-    )
-    if done.returncode != 0:
-        error = RuntimeError(
-            f"git {args[0]} failed (rc={done.returncode}): {done.stderr.strip() if isinstance(done.stderr, str) else done.stderr.decode(errors='replace').strip()}"
+    if max_bytes is None:
+        done = subprocess.run(  # noqa: S603
+            [*command, *args],
+            capture_output=True,
+            text=not raw,
+            errors=None
+            if raw
+            else "replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
+            env=fresh,
+            input=stdin.encode() if raw and stdin is not None else stdin,
+            check=False,
+            timeout=timeout,
         )
-        error.returncode = done.returncode  # type: ignore[attr-defined]  # a caller that asks yes or no (``merge-base --is-ancestor``) reads exit code 1 as "no"
+        code, out, err = done.returncode, done.stdout, done.stderr
+    else:
+        if stdin is not None:
+            raise ValueError("max_bytes is not supported with stdin")
+        deadline, chunks, size = time.monotonic() + timeout, [], 0
+        with (
+            tempfile.TemporaryFile() as errors,
+            subprocess.Popen(  # noqa: S603
+                [*command, *args],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                env=fresh,
+            ) as proc,
+        ):
+            try:
+                while size <= max_bytes:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                        raise subprocess.TimeoutExpired([*command, *args], timeout)
+                    chunks.append(os.read(proc.stdout.fileno(), 1 << 16))
+                    size += len(chunks[-1])
+                    if not chunks[-1]:
+                        break
+                cut = size > max_bytes
+                if cut:
+                    proc.kill()  # more than wanted: the rest is not read
+                code = proc.wait(timeout=max(deadline - time.monotonic(), 0))
+            finally:
+                proc.kill()  # a no-op once git has exited; ``Popen.__exit__`` then waits for it, so no zombie stays
+            errors.seek(0)
+            err = errors.read()
+        out = b"".join(chunks)[:max_bytes]
+        out = out if raw else out.decode(errors="replace")
+        code = 0 if cut else code  # our own kill is not an error
+    if code != 0:
+        error = RuntimeError(
+            f"git {args[0]} failed (rc={code}): {err.strip() if isinstance(err, str) else err.decode(errors='replace').strip()}"
+        )
+        error.returncode = code  # type: ignore[attr-defined]  # a caller that asks yes or no (``merge-base --is-ancestor``) reads exit code 1 as "no"
         raise error
-    return done.stdout if raw else done.stdout.rstrip("\n")
+    return out if raw else out.rstrip("\n")
 
 
 def fetch_agent_branch(

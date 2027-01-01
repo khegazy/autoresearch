@@ -551,3 +551,50 @@ def test_lab_git_adds_env_to_its_fresh_environment_and_inherits_none(
         env={"LAB_GITHUB_TOKEN": "tok", "LANG": "C"},
     )
     assert out == "[tok][][C]"
+
+
+# ------------------------------------------------------------------------------ bounded reads (D-285)
+
+
+def no_child_left():
+    """``os.waitpid`` finds no child of this process, neither running nor a zombie."""
+    with pytest.raises(ChildProcessError):
+        os.waitpid(-1, os.WNOHANG)
+
+
+def test_max_bytes_keeps_the_first_bytes_kills_git_and_leaves_no_child(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    lab_git(repo, "init", "-q")
+    (repo / "big.txt").write_text(
+        "".join(f"line {i:07d}\n" for i in range(200_000))
+    )  # 2.4 MB
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "big")
+    whole = lab_git(repo, "show", "HEAD:big.txt")
+    assert len(whole) > 2_000_000
+    cut = lab_git(repo, "show", "HEAD:big.txt", max_bytes=1000)
+    assert cut == whole[:1000].rstrip("\n") and lab_git(repo, "show", "HEAD:big.txt", max_bytes=1000, raw=True) == whole.encode()[:1000]  # fmt: skip
+    assert (
+        lab_git(repo, "show", "HEAD:big.txt", max_bytes=10_000_000) == whole
+    )  # under the limit: all of it
+    no_child_left()
+    with pytest.raises(
+        RuntimeError, match="rc=128"
+    ) as error:  # git's own failure is still an error
+        lab_git(repo, "show", "no-such-revision", max_bytes=1000)
+    assert error.value.returncode == 128
+    no_child_left()
+
+
+def test_the_timeout_holds_with_and_without_max_bytes_and_git_is_waited_for(tmp_path, monkeypatch):  # fmt: skip
+    """A fake ``git`` that writes nothing and sleeps 30 s; the timeouts are 0.5 s (well under 30 s; a loaded runner may take a few seconds to start a process)."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (fake / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    for bound in ({}, {"max_bytes": 100}):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lab_git(tmp_path, "status", timeout=0.5, **bound)
+        no_child_left()

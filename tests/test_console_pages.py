@@ -875,7 +875,7 @@ def test_the_approach_page_shows_what_a_candidate_is_and_the_leaderboard_links_i
     assert (
         "CLAIM-OF-RP-002" in text and "AUDIT-PROSE" not in text
     )  # the claim under its writer's name; the audit's prose is the owner's page
-    assert "<details>" in text and "+answer = 42" in text and "feature.py" in text and "m.py" not in text.split("<details>")[1]  # fmt: skip
+    assert "longer than shown" not in text and "<details>" in text and "+answer = 42" in text and "feature.py" in text and "m.py" not in text.split("<details>")[1]  # fmt: skip
     assert (
         "<td>accepted</td><td>-1.5</td>" in text and "Tested against: baseline." in text
     )

@@ -1265,18 +1265,24 @@ class Console:
                 out["outputs_kept"] = self.sub.outputs_kept()
         except OSError as error:
             out["notes"].append(f"The size of the kept outputs could not be read ({type(error).__name__}).")  # fmt: skip
+        deadline = (
+            time.monotonic() + rread.READ_TIMEOUT_S
+        )  # the diffs of one page share one time budget
         for base, commit in wanted.get("diffs", []):
             try:
                 if not (HEX40.fullmatch(base) and HEX40.fullmatch(commit)):
                     raise ValueError("not a commit id")
-                out["diffs"][base, commit] = lab_git(self.sub.root / "project", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--")  # fmt: skip
+                if (left := deadline - time.monotonic()) <= 0:
+                    raise subprocess.TimeoutExpired("git diff", rread.READ_TIMEOUT_S)
+                # ``max_bytes`` is 4 bytes per shown character, the most UTF-8 needs: a diff that ``lab_git`` cut has more than ``SHOWN_MAX`` characters, so :meth:`t` always marks it with its ellipsis
+                out["diffs"][base, commit] = lab_git(self.sub.root / "project", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--", timeout=left, max_bytes=4 * SHOWN_MAX)  # fmt: skip
             except (
                 RuntimeError,
                 OSError,
                 ValueError,
                 subprocess.SubprocessError,
             ) as error:  # the note names the error's type only: git's own message holds a path
-                out["notes"].append(f"The code change of commit {commit[:12]} could not be read ({type(error).__name__}).")  # fmt: skip
+                out["notes"].append(f"The code change of commit {commit[:12]} could not be read ({type(error).__name__}{f': the {rread.READ_TIMEOUT_S:g} s for the code changes of this page ran out' if isinstance(error, subprocess.TimeoutExpired) else ''}).")  # fmt: skip
         for number in wanted.get("threads", []):
             try:
                 out["threads"][number] = self.thread(number)
@@ -1944,7 +1950,7 @@ class Console:
                     f"<p>Commit <code>{t(c.commit[:12])}</code>. Tested against: {t(row.get('compared_with', 'not recorded'))}. Nominated trials: {', '.join(self.link(x) for x in c.trials)}.</p>"
                     f"{marks or '<p>No report names this candidate yet.</p>'}"
                     f"<details><summary>Code change from the problem's baseline commit to this commit</summary><p class=\"by\">written by {t(record.student)}, not checked by the lab</p>"
-                    f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff or 'no difference') + '</pre>'}</details></article>"
+                    f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff or 'no difference') + '</pre>' + (f'<p>The change is longer than shown; the whole of it is <code>git diff {base[:12]} {c.commit[:12]}</code> in the lab&#x27;s project clone.</p>' if len(diff) > SHOWN_MAX else '')}</details></article>"
                 )  # fmt: skip
         out.append("<h2>Configurations, newest first</h2>")
         for c, table in zip(configurations, tables, strict=True):

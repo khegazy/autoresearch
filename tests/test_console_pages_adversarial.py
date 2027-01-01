@@ -300,7 +300,18 @@ def test_a_git_that_does_not_answer_is_a_note_and_not_an_error_page(tmp_path, mo
     assert "TimeoutExpired" in unread(lab, tmp_path, monkeypatch)
 
 
-def test_an_oversized_diff_is_cut_at_the_text_cap(tmp_path, monkeypatch):
-    lab, _, _ = git_lab(tmp_path, change="B" * (console.SHOWN_MAX + 5000) + "\nTAIL-MARK\n")  # fmt: skip
+@pytest.mark.parametrize("extra", [5000, 4 * console.SHOWN_MAX + 10_000])
+def test_an_oversized_diff_is_cut_at_the_text_cap_and_says_so(
+    tmp_path, monkeypatch, extra
+):
+    """The first size is cut by ``Console.t``; the second is longer than the bytes ``lab_git`` keeps (``4 * SHOWN_MAX``), so git is killed."""
+    lab, base, commit = git_lab(tmp_path, change="B" * (console.SHOWN_MAX + extra) + "\nTAIL-MARK\n")  # fmt: skip
     code = rig_for(tmp_path, monkeypatch, lab=lab).get("/experiments/A-001").text.split("<details>")[1]  # fmt: skip
     assert "TAIL-MARK" not in code and "BBBB" in code and "…</pre>" in code
+    assert f"<code>git diff {base[:12]} {commit[:12]}</code>" in code and "longer than shown" in code  # fmt: skip
+
+
+def test_no_time_left_for_the_diffs_is_a_note_and_not_an_error_page(tmp_path, monkeypatch):  # fmt: skip
+    lab, _, _ = git_lab(tmp_path)
+    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 0)
+    assert "ran out" in unread(lab, tmp_path, monkeypatch)
