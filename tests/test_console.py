@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -55,7 +56,7 @@ from autoresearch.records import (
     record_sha256,
     write_record,
 )
-from autoresearch.sessions import CHECKER_ROLES
+from autoresearch.sessions import CHECKER_ROLES, ResumeRecordError
 from autoresearch.show import CONSOLE_CSP
 from autoresearch.trial import write_durable
 
@@ -723,16 +724,16 @@ def test_an_answer_never_hides_a_follow_up_the_page_did_not_show(rig):
 
 
 class ThreadApi:
-    """The rig's the_lab.api, except that the first read of a thread (the answer's own) does ``get``; the page drawn after it reads the real thread."""
+    """The rig's the_lab.api, except that the first read of a thread (the answer's own) does ``get`` (every read with ``always``); otherwise the page reads the real thread."""
 
-    def __init__(self, real, get):
-        self.real, self.first = real, get
+    def __init__(self, real, get, always=False):
+        self.real, self.first, self.always = real, get, always
 
     def post(self, *args, **kwargs):
         return self.real.post(*args, **kwargs)
 
     def get(self, *args, **kwargs):
-        first, self.first = self.first, None
+        first, self.first = self.first, None if not self.always else self.first
         return first(*args, **kwargs) if first else self.real.get(*args, **kwargs)
 
 
@@ -756,6 +757,7 @@ def broken(error):
         reply(200, messages=None),
         reply(200, messages="abc"),
         reply(200, messages={"id": 9}),
+        reply(200, messages=[1]),
         lambda *a, **k: httpx.Response(
             200, json=[], request=httpx.Request("GET", "http://lab")
         ),
@@ -767,20 +769,24 @@ def broken(error):
         "messages_null",
         "messages_string",
         "messages_dict",
+        "messages_list_of_numbers",
         "not_an_object",
     ],
 )
 def test_an_answer_whose_thread_cannot_be_read_is_sent_keeps_the_question_open_and_says_so(
-    rig, get
+    rig, get, caplog
 ):
     q = question(rig.lab)
     serve_question_thread(rig)
     csrf = rig.csrf()  # reads the page, so the broken read comes after it
     rig.control.sessions.api = ThreadApi(rig.lab.thread_client, get)
     before = len(rig.lab.posts)
-    response = rig.post(
-        "/answer", {"csrf": csrf, "question": q, "text": "Yes.", "seen": "0"}
-    )
+    with caplog.at_level(logging.WARNING, logger="autoresearch.console"):
+        response = rig.post(
+            "/answer", {"csrf": csrf, "question": q, "text": "Yes.", "seen": "0"}
+        )
+    warned = [r.getMessage() for r in caplog.records if "could not be read after the answer" in r.getMessage()]  # fmt: skip
+    assert len(warned) == 1 and q in warned[0]  # logged once
     assert (
         response.status_code == 200
     )  # as on the normal path: never an error page after the post
@@ -790,6 +796,39 @@ def test_an_answer_whose_thread_cannot_be_read_is_sent_keeps_the_question_open_a
         and rig.lab.posts[-1][2]["text"] == "[professor] Yes."
     )  # posted once
     assert find_record(rig.lab.notebook, Question, q)[0].status == "open"
+
+
+def test_an_answer_cannot_tell_the_follow_ups_when_the_askers_record_cannot_be_read(
+    rig,
+):
+    """The page showed follow-up 2; follow-up 3 came; the postdoc's resume record cannot be read at the answer: the answer is sent and the question stays open."""
+    q = question(rig.lab)
+    serve_question_thread(rig, "two")
+    csrf = rig.csrf()
+    assert 'name="seen" value="2"' in rig.get("/needs").text
+    serve_question_thread(rig, "two", "three")
+
+    def unreadable(agent):
+        raise ResumeRecordError(f"{agent} has no readable record")
+
+    rig.control.sessions.read_record = unreadable
+    response = rig.post("/answer", {"csrf": csrf, "question": q, "text": "Yes.", "seen": "2"})  # fmt: skip
+    assert response.status_code == 200 and "the thread could not be read, so it stays on Needs you" in response.text  # fmt: skip
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "open" and rig.lab.posts[-1][2]["text"] == "[professor] Yes."  # fmt: skip
+    page = rig.get("/needs").text  # the page, too, says so, and its form has seen=0
+    assert f"follow-ups of {q} could not be read" in page and 'name="seen" value="0"' in page and "three" not in page  # fmt: skip
+
+
+@pytest.mark.parametrize("get", [reply(200, messages=None), lambda *a, **k: httpx.Response(200, json=[], request=httpx.Request("GET", "http://lab"))], ids=["messages_null", "not_an_object"])  # fmt: skip
+def test_a_thread_reply_of_the_wrong_shape_gives_the_pages_a_note_and_no_error(
+    rig, get
+):
+    q = question(rig.lab)
+    serve_question_thread(rig, "two")
+    rig.control.sessions.api = ThreadApi(rig.lab.thread_client, get, always=True)
+    for page in ("/needs", f"/meetings/{q}"):
+        got = rig.get(page)
+        assert got.status_code == 200 and "Thread 101 could not be read from the lab server" in got.text, page  # fmt: skip
 
 
 def test_a_forged_seen_of_thousands_of_digits_counts_as_none_seen_and_the_answer_goes_through(

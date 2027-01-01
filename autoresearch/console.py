@@ -995,14 +995,12 @@ class Console:
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
-                shown = self.follow_ups(
-                    q,
-                    reads.get("threads", {})
-                    .get(int(q.thread_id or 0), {})
-                    .get("messages", []),
-                )
+                try:
+                    shown, unread = self.follow_ups(q, reads.get("threads", {}).get(int(q.thread_id or 0), [])), ""  # fmt: skip
+                except ResumeRecordError:  # the asker's record cannot be read, so no message can be told to be a follow-up
+                    shown, unread = [], f"<p class=\"err\">The postdoc's follow-ups of {t(q.id)} could not be read.</p>"  # fmt: skip
                 follow = "".join(f"<p>Follow-up of {t(m.get('created_at', ''))}:</p>{self.by(q.originator, m.get('text', ''))}" for m in shown)  # fmt: skip
-                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{self.by(q.originator, q.text)}{follow}{form('/answer', {'question': q.id, 'seen': str(max((m['id'] for m in shown if isinstance(m.get('id'), int)), default=0))}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{self.by(q.originator, q.text)}{follow}{unread}{form('/answer', {'question': q.id, 'seen': str(max((m['id'] for m in shown if isinstance(m.get('id'), int)), default=0))}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
             for a in needs["alerts"]:
                 out.append(f"<article><h3>{t(a.id)}</h3>{self.by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}{form('/hold', {'alert': a.id}, reason, ('tag finished trials',)) if sub.lab.lab.phase >= 3 else ''}</article>")  # fmt: skip
@@ -1176,6 +1174,24 @@ class Console:
             return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]]}  # fmt: skip
         raise Refused(404, "no such page")
 
+    def thread(self, number: int | str) -> list[dict]:
+        """Return the newest :data:`THREAD_MESSAGES` messages of the_lab.api thread ``number``, read with ``peek=1`` so that looking marks nothing delivered.
+
+        The one reader of a thread, for the pages (:meth:`read`) and for the answer (:meth:`act`), so that a thread is readable for both or for neither.
+
+        Raises
+        ------
+        httpx.HTTPError, OSError, ValueError
+            If the server cannot be reached, answers with an error status, or does not answer with an object whose ``messages`` is a list of objects.
+        """
+        reply = self.control.sessions.api.get(f"/api/v1/threads/{number}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
+        reply.raise_for_status()
+        data = reply.json()
+        messages = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):  # fmt: skip
+            raise ValueError("the reply is not an object with a list of messages")
+        return messages
+
     def read(self, wanted: dict[str, Any]) -> dict[str, Any]:
         """Read what :meth:`wanted` named, outside the lab's lock; never raise for what was read, say it in ``notes``.
 
@@ -1227,9 +1243,7 @@ class Console:
             out["notes"].append(f"The size of the kept outputs could not be read ({type(error).__name__}).")  # fmt: skip
         for number in wanted.get("threads", []):
             try:
-                reply = self.control.sessions.api.get(f"/api/v1/threads/{number}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
-                reply.raise_for_status()
-                out["threads"][number] = reply.json()
+                out["threads"][number] = self.thread(number)
             except (httpx.HTTPError, ValueError) as error:
                 out["notes"].append(f"Thread {number} could not be read from the lab server ({type(error).__name__}).")  # fmt: skip
         if wanted.get(
@@ -1502,15 +1516,14 @@ class Console:
 
         The question itself is left out by its text, not its place: the server returns the newest ``THREAD_MESSAGES``, so past that the first is not the
         question. ``/needs`` shows these and :meth:`act` compares their newest ``id`` with the one the page showed (the form's ``seen``).
+
+        Raises
+        ------
+        ResumeRecordError
+            If the asker's resume record cannot be read: then no message can be told to be a follow-up, which is the same as an unreadable thread.
         """
-        later = [m for m in messages if isinstance(m, dict) and m.get("text") != q.text]
-        try:
-            asker = self.control.sessions.read_record(q.originator).lab_api_agent_id if later else None  # fmt: skip
-        except (
-            ResumeRecordError,
-            ValueError,
-        ):  # no resume record of the asker: the page still shows the question, without follow-ups
-            asker = None
+        later = [m for m in messages if m.get("text") != q.text]
+        asker = self.control.sessions.read_record(q.originator).lab_api_agent_id if later else None  # fmt: skip
         return [m for m in later if m.get("from_agent") == asker]
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
@@ -1977,10 +1990,7 @@ class Console:
                 out.append("<h2>Decisions and action items</h2><table><tr><th>kind</th><th>text</th><th>owner</th><th>status</th></tr>" + "".join(f"<tr>{''.join(f'<td>{t(self.flow.fill(str(e.get(k, ""))))}</td>' for k in ('category', 'text', 'owner', 'status'))}</tr>" for e in r.board) + "</table>")  # fmt: skip
         else:
             out = [f'<p>Question of the postdoc to the professor, opened {t(r.created_at)}, {t(r.status)}.</p>{self.by(r.originator, r.text)}']  # fmt: skip
-        thread = reads["threads"].get(int(r.thread_id), {}) if r.thread_id else {}
-        messages = (
-            thread.get("messages") if isinstance(thread.get("messages"), list) else []
-        )
+        messages = reads["threads"].get(int(r.thread_id), []) if r.thread_id else []
         out.append(
             f"<h2>Messages ({len(messages)} shown, the newest)</h2>"
             if r.thread_id
@@ -2375,7 +2385,7 @@ class Console:
             if path == "/answer":
                 if question.thread_id is None:
                     raise Refused(409, f"{question.id} has no thread to answer in")
-                # The answer is never refused. A follow-up newer than the page showed keeps the question open (else it would leave "Needs you" unseen), and a failure
+                # The answer is never refused because of a follow-up. A follow-up newer than the page showed keeps the question open (else it would leave "Needs you" unseen), and a failure
                 # to read the thread after the post keeps it open too, instead of ending in an error page. A missing or malformed ``seen`` (not 1 to 18 ASCII digits)
                 # counts as none seen, parsed before the post.
                 seen = (
@@ -2385,20 +2395,13 @@ class Console:
                 )
                 self.post(need("text"), int(question.thread_id))
                 emit(sub.events, "question.answered", question.id, f"the professor answered {question.id}", data={"agent": question.originator})  # fmt: skip
-                try:  # only what a read can raise is caught; ``follow_ups`` stays inside for the ``OSError`` of the asker's resume record
-                    reply = self.control.sessions.api.get(f"/api/v1/threads/{question.thread_id}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
-                    reply.raise_for_status()
-                    data = reply.json()
-                    messages = data.get("messages") if isinstance(data, dict) else None
-                    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):  # fmt: skip
-                        raise ValueError(
-                            "the reply is not an object with a list of messages"
-                        )
-                    unseen = any(not isinstance(m.get("id"), int) or m["id"] > seen for m in self.follow_ups(question, messages))  # fmt: skip
+                try:  # only what a read can raise is caught (``ResumeRecordError``: the asker's record, ``follow_ups``); a bug stays loud
+                    unseen = any(not isinstance(m.get("id"), int) or m["id"] > seen for m in self.follow_ups(question, self.thread(question.thread_id)))  # fmt: skip
                 except (
                     httpx.HTTPError,
                     OSError,
                     ValueError,
+                    ResumeRecordError,
                 ) as error:  # a thread that cannot be read counts as an unseen follow-up
                     logger.warning("the thread of %s could not be read after the answer (%s: %s); the question stays open", question.id, type(error).__name__, error)  # fmt: skip
                     unseen = unreadable = True
