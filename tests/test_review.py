@@ -372,6 +372,25 @@ def test_a_trial_counts_as_run_unless_it_was_rejected_or_cancelled_before_it_sta
         assert refused["ok"], refused
 
 
+def test_a_trial_submitted_after_a_closing_report_is_named_in_the_refusal_with_what_the_student_must_do_first(rv):  # fmt: skip
+    """The closing report was sent with no trial in flight; a trial that is in flight now must end or be cancelled before the report can be sent again."""
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(rv)
+    trial = rv.scored(rv.head, state="running")
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and f"{trial} is still running, so it must end or be cancelled" in refused["reason"], refused  # fmt: skip
+
+
+def test_a_trial_with_no_state_yet_counts_as_run_and_the_postdoc_is_refused_not_given_an_error(rv):  # fmt: skip
+    """A crash between ``create_run`` and the first ``move`` leaves a run record with no ``trial.state`` event: fail closed."""
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(rv)
+    trial = rv.scored(rv.head)
+    del rv.sub.last[trial]
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "is still" not in refused["reason"], refused  # fmt: skip
+
+
 @pytest.mark.parametrize("rv", [3], indirect=True)
 def test_the_exempted_acceptance_takes_no_affects_others_and_no_verdict_but_bad_and_writes_nothing_before(rv):  # fmt: skip
     """D-286: a closing report of an approach that ran no trial claims no result to call good or to bring to a professor's meeting."""
