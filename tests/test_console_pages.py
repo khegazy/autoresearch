@@ -13,6 +13,7 @@ import re
 import pytest
 from autoresearch import console, rread
 from autoresearch.console import chart_svg, moments, summarize
+from autoresearch.flow_tools import FILL_NOTES
 from autoresearch.lab_view import ADDRESSED, LabView
 from autoresearch.pings import emit
 from autoresearch.records import (
@@ -189,10 +190,9 @@ def test_an_agent_text_that_names_hidden_runs_in_placeholders_is_shown_as_typed_
         rig.lab.notebook, approach.model_copy(update={"claim": f"note {typed}"}), body
     )
     before = crawl(rig)
-    assert all(
-        "{{C-P-001-05:full}}" in before[page]
-        for page in ("/meetings/R-0001", "/experiments/A-001")
-    )  # as typed, with no note
+    for page in ("/meetings/R-0001", "/experiments/A-001"):  # as typed, with no note
+        assert "{{C-P-001-05:full}}" in before[page], page
+        assert not any(note in before[page] for note in FILL_NOTES), page
     assert "{{C-P-001-05:full}}" in before["/needs"] and ("{{H-000001:rel_l2}}" in before["/needs"]) == (who == "professor")  # fmt: skip  # the stand-in's page masks a hidden id (R-VIEW)
     plant_hidden(rig.lab)
     after = crawl(rig)

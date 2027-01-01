@@ -666,10 +666,7 @@ class Console:
         return self.t(ident_)
 
     def by(self, writer: str, text: str) -> str:
-        """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab, with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`, R-VIEW).
-
-        Pass the text as written: this fills it, and a second fill would repeat a note that the first added.
-        """
+        """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab, with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`, R-VIEW)."""
         return f'<div class="agent"><p class="by">written by {self.t(writer)}, not checked by the lab</p>{self.t(self.flow.fill(str(text)), True)}</div>'
 
     def matches(self, query: str | None, *texts: str) -> bool:
@@ -1573,7 +1570,7 @@ class Console:
         directions = sorted(rec(Direction), key=lambda d: (d.created_at, d.id))
         if directions:
             d = directions[-1]
-            out.append(f"<article><h3>{t(d.title)}</h3>{t(self.flow.fill(d.goal), True)}<p class=\"by\">{t(d.id)}, set by {t(d.originator)} at {t(d.created_at)}" + "".join(f"; previous: {t(p.id)} ({t(p.created_at[:10])})" for p in reversed(directions[:-1])) + "</p></article>")  # fmt: skip
+            out.append(f"<article><h3>{t(self.flow.fill(d.title))}</h3>{t(self.flow.fill(d.goal), True)}<p class=\"by\">{t(d.id)}, set by {t(d.originator)} at {t(d.created_at)}" + "".join(f"; previous: {t(p.id)} ({t(p.created_at[:10])})" for p in reversed(directions[:-1])) + "</p></article>")  # fmt: skip
         else:
             out.append(
                 "<p>No direction is set. The lab's work is the problems below.</p>"
@@ -1991,7 +1988,7 @@ class Console:
         )
         for m in messages:
             m = m if isinstance(m, dict) else {}
-            out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(self.flow.fill(m.get("text", "")))}</pre></div>')  # fmt: skip
+            out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(self.flow.fill(str(m.get("text", ""))))}</pre></div>')  # fmt: skip
         if isinstance(r, Meeting) and form is not None:
             box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
             out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file.</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
@@ -2074,7 +2071,7 @@ class Console:
                 try:  # a card is ``---``, its front matter, ``---`` and the claim, written by ``Library.evidence_card``
                     _, head, claim = path.read_text().split("---\n", 2)
                     card = yaml.safe_load(head)
-                    cards += f"<article>Evidence card: {t(card['place'])}, by {t(card['by'])}, {t(card['at'])}<pre>{t(self.flow.fill(claim))}</pre></article>"
+                    cards += f"<article>Evidence card: {t(self.flow.fill(str(card['place'])))}, by {t(card['by'])}, {t(card['at'])}<pre>{t(self.flow.fill(claim))}</pre></article>"
                 except (ValueError, KeyError, TypeError, yaml.YAMLError):
                     cards += f"<article>Evidence card {t(path.name)} could not be read.</article>"
             verify = (
@@ -2103,7 +2100,7 @@ class Console:
         t = self.t
         hidden = self.sub.hidden_requests() | {r.id for r, _ in self.sub.approvals() if r.subject.type in STANDIN_HIDDEN_PROPOSALS} if self.standin else set()  # fmt: skip
         out = ["<h2>Directions</h2>"]
-        out += [f"<article><h3>{t(d.id)}: {t(d.title)}</h3>{self.by(d.originator, d.goal)}<p class=\"by\">set at {t(d.created_at)}</p></article>" for d in sorted(rec(Direction), key=lambda d: (d.created_at, d.id), reverse=True)]  # fmt: skip
+        out += [f"<article><h3>{t(d.id)}: {t(self.flow.fill(d.title))}</h3>{self.by(d.originator, d.goal)}<p class=\"by\">set at {t(d.created_at)}</p></article>" for d in sorted(rec(Direction), key=lambda d: (d.created_at, d.id), reverse=True)]  # fmt: skip
         out.append("<h2>Problems</h2>")
         finished = self.sub.closed_problems()  # once per page (D-280)
         out += [f"<article><h3>{self.link(p.id)}{' (finished)' if p.id in finished else ''}</h3>{self.by(p.originator, f'Question: {p.question}\n\nSuccess test: {p.success_test}\n\nBaseline: {p.baseline}')}</article>" for p in sorted(rec(Problem), key=lambda p: (p.created_at, p.id), reverse=True)]  # fmt: skip
@@ -2374,27 +2371,42 @@ class Console:
             return f"{report.id}: {MARKS[button]}"
         if path in ("/answer", "/close"):
             question, body = sub.find(Question, need("question"))
+            unreadable = False
             if path == "/answer":
                 if question.thread_id is None:
                     raise Refused(409, f"{question.id} has no thread to answer in")
+                # The answer is never lost or refused, and nothing after its post may fail: a follow-up newer than the page showed keeps the question open
+                # (else it would leave "Needs you" unseen). A missing or malformed ``seen`` (not 1 to 18 ASCII digits) counts as none seen, parsed before the post.
+                seen = (
+                    int(form["seen"])
+                    if re.fullmatch("[0-9]{1,18}", form.get("seen", ""))
+                    else 0
+                )
                 self.post(need("text"), int(question.thread_id))
                 emit(sub.events, "question.answered", question.id, f"the professor answered {question.id}", data={"agent": question.originator})  # fmt: skip
-                # The answer is never lost or refused, but a follow-up newer than the page showed keeps the question open (else it would leave "Needs you" unseen).
-                # A missing or malformed ``seen`` counts as none seen, and a thread that cannot be read as an unseen follow-up.
-                seen = int(form["seen"]) if form.get("seen", "").isdecimal() else 0
                 try:
                     reply = self.control.sessions.api.get(f"/api/v1/threads/{question.thread_id}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
                     reply.raise_for_status()
                     unseen = any(not isinstance(m.get("id"), int) or m["id"] > seen for m in self.follow_ups(question, reply.json().get("messages", [])))  # fmt: skip
-                except (httpx.HTTPError, ValueError, AttributeError):
-                    unseen = True
+                except (
+                    httpx.HTTPError,
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    KeyError,
+                ):  # a thread that cannot be read counts as an unseen follow-up
+                    unseen = unreadable = True
                 status = "open" if unseen else "answered"
             else:
                 status = "closed"
             write_record(
                 sub.notebook, question.model_copy(update={"status": status}), body
             )
-            return f"{question.id}: {status}" + (" (a follow-up came after your page was drawn, so it stays on Needs you)" if status == "open" else "")  # fmt: skip
+            stays = "the thread could not be read, so it stays on Needs you; your answer was sent" if unreadable else "a follow-up came after your page was drawn, so it stays on Needs you"  # fmt: skip
+            return f"{question.id}: {status}" + (
+                f" ({stays})" if status == "open" else ""
+            )
         if (
             path == "/clear"
         ):  # clear_alert needs only ``lab_id`` of its caller, which is the decision's ``by`` (``professor`` or ``stand_in``)

@@ -43,6 +43,7 @@ from autoresearch.records import (
     Audit,
     Candidate,
     Digest,
+    Direction,
     Finding,
     IdeaNote,
     Question,
@@ -583,7 +584,7 @@ def test_agent_texts_show_the_values_of_their_placeholders_and_an_unreleased_can
 def test_thread_messages_approach_notes_ideas_and_finding_responses_show_the_values_of_their_placeholders(
     tmp_path, who
 ):
-    """The texts of ``/meetings``, ``/experiments``, the dashboard and ``/findings`` that are not under ``Console.by`` are filled too."""
+    """The texts (a direction's title included) of ``/meetings``, ``/experiments``, the dashboard, ``/plan`` and ``/findings`` that are not under ``Console.by`` are filled too."""
     rig = Rig(tmp_path, who)
     assert rig.login().status_code == 303
     lab, trial = rig.lab, one_trial(rig.lab)
@@ -592,9 +593,10 @@ def test_thread_messages_approach_notes_ideas_and_finding_responses_show_the_val
     serve_question_thread(rig, text)  # a message of the question's thread
     approach, body = find_record(lab.notebook, Approach, "A-001")
     write_record(lab.notebook, approach.model_copy(update={"claim": text}), body)
+    write_record(lab.notebook, Direction(id="DIR-01", originator="postdoc", created_at=NOW, title=text, goal="a goal"), "")  # fmt: skip
     write_record(lab.notebook, IdeaNote(id="N-0009", originator="student1-g1", created_at=NOW, idea=text, belongs_to="P-001"), "")  # fmt: skip
     write_record(lab.notebook, Finding(id="F-0009", originator="student1-g1", created_at=NOW, problems=["P-001"], claim="plain claim", category="other", evidence_trial_ids=[trial], responses={"student2-g1": {"response": "use", "reason": text, "at": NOW}}), "")  # fmt: skip
-    for page in ("/meetings/Q-0001", "/experiments/A-001", "/", "/findings"):
+    for page in ("/meetings/Q-0001", "/experiments/A-001", "/", "/findings", "/plan"):
         got = rig.get(page).text
         assert "rel 0.25 (evaluator v1)" in got and "{{" + trial not in got, page
 
@@ -704,7 +706,7 @@ def test_an_answer_never_hides_a_follow_up_the_page_did_not_show(rig):
     )  # the postdoc follows up before the form is sent
     for fields in ({"seen": "0"}, {"seen": "x"}, {}):
         response = rig.act("/answer", question=q, text="Second.", **fields)
-        assert response.status_code == 200 and "stays on Needs you" in response.text
+        assert response.status_code == 200 and "a follow-up came after your page was drawn, so it stays on Needs you" in response.text  # fmt: skip
         assert find_record(rig.lab.notebook, Question, q)[0].status == "open" and q in rig.get("/needs").text  # fmt: skip
     assert (
         rig.lab.posts[-1][2]["text"] == "[professor] Second."
@@ -713,6 +715,77 @@ def test_an_answer_never_hides_a_follow_up_the_page_did_not_show(rig):
     assert "Hold on, new data." in page and 'name="seen" value="2"' in page
     assert rig.act("/answer", question=q, text="Third.", seen="2").status_code == 200
     assert find_record(rig.lab.notebook, Question, q)[0].status == "answered" and q not in rig.get("/needs").text  # fmt: skip  # he has now seen it
+
+
+class ThreadApi:
+    """The rig's the_lab.api, except that the first read of a thread (the answer's own) does ``get``; the page drawn after it reads the real thread."""
+
+    def __init__(self, real, get):
+        self.real, self.first = real, get
+
+    def post(self, *args, **kwargs):
+        return self.real.post(*args, **kwargs)
+
+    def get(self, *args, **kwargs):
+        first, self.first = self.first, None
+        return first(*args, **kwargs) if first else self.real.get(*args, **kwargs)
+
+
+def reply(status, **body):
+    return lambda *a, **k: httpx.Response(status, request=httpx.Request("GET", "http://lab"), **({"json": body} if body or status == 200 else {}))  # fmt: skip
+
+
+def broken(error):
+    def get(*a, **k):
+        raise error
+
+    return get
+
+
+@pytest.mark.parametrize(
+    "get",
+    [
+        reply(500),
+        broken(OSError("reset")),
+        broken(httpx.ConnectError("down")),
+        reply(200, messages=None),
+        lambda *a, **k: httpx.Response(
+            200, json=[], request=httpx.Request("GET", "http://lab")
+        ),
+    ],
+    ids=["http500", "oserror", "connect_error", "messages_null", "not_an_object"],
+)
+def test_an_answer_whose_thread_cannot_be_read_is_sent_keeps_the_question_open_and_says_so(
+    rig, get
+):
+    q = question(rig.lab)
+    serve_question_thread(rig)
+    csrf = rig.csrf()  # reads the page, so the broken read comes after it
+    rig.control.sessions.api = ThreadApi(rig.lab.thread_client, get)
+    before = len(rig.lab.posts)
+    response = rig.post(
+        "/answer", {"csrf": csrf, "question": q, "text": "Yes.", "seen": "0"}
+    )
+    assert (
+        response.status_code == 200
+    )  # as on the normal path: never an error page after the post
+    assert "the thread could not be read, so it stays on Needs you; your answer was sent" in response.text and "a follow-up came" not in response.text  # fmt: skip
+    assert (
+        len(rig.lab.posts) == before + 1
+        and rig.lab.posts[-1][2]["text"] == "[professor] Yes."
+    )  # posted once
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "open"
+
+
+def test_a_forged_seen_of_thousands_of_digits_counts_as_none_seen_and_the_answer_goes_through(
+    rig,
+):
+    q = question(rig.lab)
+    serve_question_thread(rig, "Hold on.")
+    before = len(rig.lab.posts)
+    response = rig.act("/answer", question=q, text="Yes.", seen="9" * 5000)
+    assert response.status_code == 200 and "a follow-up came after" in response.text
+    assert len(rig.lab.posts) == before + 1 and find_record(rig.lab.notebook, Question, q)[0].status == "open"  # fmt: skip
 
 
 def test_a_message_to_the_postdoc_opens_the_thread_once_and_keeps_its_id(rig):
