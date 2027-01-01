@@ -314,6 +314,34 @@ def test_a_report_that_is_not_a_closing_report_and_names_no_trial_is_still_refus
         assert refused["code"] == "unreviewed" and "no trial" in refused["reason"], (stage, refused)  # fmt: skip
 
 
+def test_a_closing_report_that_names_nothing_after_a_trial_ran_is_refused(rv):  # fmt: skip
+    """D-286: the exemption rests on the lab's records of the approach, not on the lists the student wrote in the report."""
+    postdoc = make_agent("postdoc", "postdoc")
+    trial = rv.scored(rv.head)
+    accept = close_report(rv)  # a trial ran, and the report names none
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "must name the approach's trials" in refused["reason"], refused  # fmt: skip
+
+
+def test_a_closing_report_that_names_nothing_is_refused_while_the_approach_has_a_candidate(rv):  # fmt: skip
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(
+        rv
+    )  # the rig's one trial was cancelled before it started: no trial ran
+    write_state_json(rv.p.tools.candidate_dir / "P-001" / "C-P-001-01.json", Candidate(id="C-P-001-01", problem="P-001", number=1, nominated_at=utc_now(), level=0.05, commit="e" * 40, approach="A-001", trials=[], best_trials=[], review="passed", challenger_runs=[], best_runs=[]))  # fmt: skip
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and "C-P-001-01" in refused["reason"], refused  # fmt: skip
+
+
+def test_a_closing_report_of_an_approach_that_ran_no_trial_is_accepted_only_with_the_verdict_bad(rv):  # fmt: skip
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(rv)
+    assert rv.sub.state(rv.trial) == "cancelled" and not rv.sub.results.get(rv.trial)  # the only trial never started  # fmt: skip
+    refused = rv.call(postdoc, "record_verdict", **{**accept, "verdict": "good"})
+    assert refused["code"] == "invalid" and "verdict bad" in refused["reason"], refused
+    assert rv.call(postdoc, "record_verdict", **accept)["ok"]
+
+
 def test_a_closing_report_that_names_a_trial_still_needs_the_review_of_its_commit(rv):  # fmt: skip
     postdoc = make_agent("postdoc", "postdoc")
     accept = close_report(rv, [rv.scored(rv.head)])
