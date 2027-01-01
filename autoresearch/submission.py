@@ -54,7 +54,7 @@ import subprocess
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from datetime import time as day_time
 from decimal import Decimal
@@ -1624,8 +1624,8 @@ class Submission:
         """
         return [m for m in list_records(self.notebook, Move) if m.student == student and m.status == "accepted" and m.notes_due]  # fmt: skip
 
-    def notes_written(self, student: str, add: str | None = None) -> set[str]:
-        """Return the approaches whose handoff note ``student`` has written, from the lab's own file ``state/agents/<student>/notes_written`` (a JSON list of approach ids); with ``add``, first record that approach (the one writer, ``FlowTools.write_handoff``).
+    def notes_written(self, student: str, add: Collection[str] = ()) -> set[str]:
+        """Return the approaches whose handoff note ``student`` has written, from the lab's own file ``state/agents/<student>/notes_written`` (a JSON list of approach ids); with ``add``, first record those approaches (the approaches of the student on one problem that had ended when its note was written; the one writer, ``FlowTools.write_handoff``).
 
         The note itself (``HO-<problem>``) is shared by the problem's students, and whoever writes next overwrites it, so it cannot say what *this* student wrote.
         A missing file means nothing is written. A file that cannot be read or is not a list of ids is treated the same, so the student is asked for its notes
@@ -1649,17 +1649,17 @@ class Submission:
                 student,
             )
             found = set()
-        if add is not None:
+        if add:
             path.parent.mkdir(parents=True, exist_ok=True)
-            write_durable(path, json.dumps(sorted(found | {add})))
-            found.add(add)
+            write_durable(path, json.dumps(sorted(found | set(add))))
+            found.update(add)
         return found
 
     def unwritten_notes(self, student: str) -> list[tuple[Approach, Decision]]:
-        """Return ``(approach, ending decision)`` for each ended approach of ``student`` whose problem's handoff note is still unwritten, oldest first: the one rule of "a note is owed for each problem on which an approach ended" (D-286).
+        """Return ``(approach, ending decision)`` for each ended approach of ``student`` that no note of it has covered yet, oldest first: the one rule of "a note is owed for each problem on which an approach ended" (D-286).
 
         The ends are :func:`~autoresearch.records.approach_ends` over all reports (``a.student`` is the ownership test: a replaced student's
-        ended approaches stay its own and are never its successor's). A problem is settled once the student has written the note for one of its ended approaches there (:meth:`notes_written`, the lab's own record, not the shared note): a student with two ended approaches on one problem owes that note once, as before. A problem left by
+        ended approaches stay its own and are never its successor's). An approach is settled once a note of the student covered it (:meth:`notes_written`, the lab's own record, not the shared note): one note covers every approach of the student that had ended on its problem when it was written, so two ends on one problem owe one note, as before, and an end after the note is owed again. A problem left by
         a move, and an approach whose note was written after a move, are not counted: :meth:`owed_notes` owes those.
         The Stop gate asks for the first entry. If every note is written but the student is not leaving (no ``handoff`` marker: ``serve`` died between
         the last note and its marker), the last of those approaches is owed again, as it was before D-286: ``write_handoff`` for it rewrites the
@@ -1674,9 +1674,8 @@ class Submission:
             a for a in list_records(self.notebook, Approach) if a.student == student
         ]
         done = self.notes_written(student)
-        written = {a.problem for a in mine if a.id in done}
         owed = [(a, d) for a in mine if a.problem not in left and a.id not in noted for x, d in ends if x == a.id]  # fmt: skip
-        return [(a, d) for a, d in owed if a.problem not in written] or ([] if self.leaving(student) else owed[-1:])  # fmt: skip
+        return [(a, d) for a, d in owed if a.id not in done] or ([] if self.leaving(student) else owed[-1:])  # fmt: skip
 
     def noted(self, student: str) -> set[str]:
         """Return the approaches of ``student`` whose handoff note was written after a move (``move.noted``): never owed again, and no reason to rest."""
