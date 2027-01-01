@@ -6,6 +6,7 @@ Track B's real functions.
 
 from __future__ import annotations
 
+import html
 import json
 import math
 import os
@@ -48,7 +49,7 @@ from helpers import (
     plant_lab,
     serve_threads,
 )
-from test_console import EVIL, Rig, question
+from test_console import EVIL, Rig, candidate, one_trial, question, reported
 
 LINK = re.compile(r'href="(/(?:students|experiments|trials|meetings)/[A-Za-z0-9-]+)"')
 HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}")
@@ -94,11 +95,17 @@ def git_lab(tmp_path, change="answer = 42\n"):
     )
     path = lab.view.trials.candidate_dir / "P-001" / "C-P-001-01.json"
     write_state_json(path, Candidate.model_validate_json(path.read_bytes()).model_copy(update={"commit": commit, "trials": [lab.trials["x0"], lab.trials["x1"]], "compared_with": "baseline"}), overwrite=True)  # fmt: skip
-    lab.write_report("RP-002", created_at="2026-12-14T10:00:00Z", candidates=["C-P-001-01"], claim="CLAIM-OF-RP-002", summary="SUMMARY-OF-RP-002")  # fmt: skip
+    lab.write_report("RP-002", created_at="2026-12-14T10:00:00Z", candidates=["C-P-001-01"], claim="CLAIM-OF-RP-002", summary="SUMMARY-OF-RP-002", tables={"cells": {"x": "{{C-P-001-01:full}}"}})  # fmt: skip
     report, body = find_record(lab.notebook, Report, "RP-002")
     append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-002", value="accepted_by_postdoc", verdict="good", record_sha256=record_sha256(report, body))  # fmt: skip
     write_record(lab.notebook, Audit(id="AU-0001", originator="skeptic-RP-002", created_at="2026-12-14T10:00:00Z", method_vs_code="AUDIT-PROSE", config_check="c", verdict="pass", target="RP-002", skeptic="skeptic-RP-002", rederived=[Rederived(cell="c", reported="1", recomputed="2", match=False)]), "body")  # fmt: skip
     return lab, base, commit
+
+
+def shown_tables(page, report):
+    """Return the tables block a page shows for ``report`` as the JSON it holds (``Console.report_tables``), or ``None`` when it shows none."""
+    found = re.search(rf"tables of {report}, .*?<pre>(.*?)</pre>", page, re.DOTALL)
+    return found and json.loads(html.unescape(found[1]))
 
 
 def crawl(rig):
@@ -875,6 +882,9 @@ def test_the_approach_page_shows_what_a_candidate_is_and_the_leaderboard_links_i
     assert (
         "CLAIM-OF-RP-002" in text and "AUDIT-PROSE" not in text
     )  # the claim under its writer's name; the audit's prose is the owner's page
+    assert shown_tables(text, "RP-002") == {
+        "cells": {"x": "-1.5"}
+    }  # the report's tables, filled, in the candidate's block
     assert "longer than shown" not in text and "<details>" in text and "+answer = 42" in text and "feature.py" in text and "m.py" not in text.split("<details>")[1]  # fmt: skip
     assert (
         "<td>accepted</td><td>-1.5</td>" in text and "Tested against: baseline." in text
@@ -896,3 +906,53 @@ def test_the_standins_approach_page_is_the_same_with_and_without_hidden_runs(
     before = rig.get("/experiments/A-001").text
     plant_hidden(lab)
     assert rig.get("/experiments/A-001").text == before and not HIDDEN_ID.search(before)  # fmt: skip
+
+
+# ------------------------------------------------------------------------------ a report's tables on "Needs you" (D-286)
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_needs_shows_a_reports_tables_filled_as_any_agent_text_and_the_mark_still_succeeds(
+    tmp_path, who
+):
+    """A visible trial's and a released candidate's placeholders are filled; a hidden run's and an unreleased candidate's stay as typed (the stand-in's page masks the hidden id); the mark's hash is of the stored record."""
+    rig = Rig(tmp_path, who)
+    assert rig.login().status_code == 303
+    trial = one_trial(rig.lab)
+    candidate(rig.lab, 1, "accepted")
+    candidate(rig.lab, 2)
+    typed = {"main": {"seen": f"{{{{{trial}:rel_l2}}}}", "released": "{{C-P-001-01:full}}", "waiting": "{{C-P-001-02:full}}", "hidden": "{{H-000001:rel_l2}}"}, "label": "caf\u00e9 \"quoted\""}  # fmt: skip
+    report, body = reported(rig.lab, tables=typed)
+    page = rig.get("/needs").text
+    assert shown_tables(page, "RP-001") == {
+        "main": {
+            "seen": "0.25 (evaluator v1)",
+            "released": "0.1",
+            "waiting": "{{C-P-001-02:full}} (verdict not released yet)",
+            "hidden": "{{H-000001:rel_l2}}"
+            if who == "professor"
+            else "{{<hidden>:rel_l2}}",
+        },
+        "label": 'caf\u00e9 "quoted"',
+    }
+    assert "the lab filled the placeholders it could" in page and "the record holds them as typed" in page  # fmt: skip
+    assert ("H-000001" in page) == (who == "professor")
+    sha = re.search(r"record hash <code>([0-9a-f]{64})", page)[1]
+    assert sha == record_sha256(report, body) and find_record(rig.lab.notebook, Report, "RP-001")[0].tables == typed  # fmt: skip  # the page changed nothing it hashes
+    assert rig.act("/mark", report="RP-001", sha256=sha, button="approve").status_code == 200  # fmt: skip
+
+
+def test_needs_shows_no_tables_block_for_a_report_without_tables(tmp_path):
+    rig = Rig(tmp_path)
+    assert rig.login().status_code == 303
+    reported(rig.lab)
+    page = rig.get("/needs").text
+    assert "RP-001" in page and shown_tables(page, "RP-001") is None and "tables of" not in page  # fmt: skip
+
+
+def test_a_reports_tables_are_cut_at_the_same_limit_as_every_agent_text(tmp_path):
+    rig = Rig(tmp_path)
+    assert rig.login().status_code == 303
+    reported(rig.lab, tables={"big": "x" * (console.SHOWN_MAX + 100)})
+    block = re.search(r"tables of RP-001, .*?<pre>(.*?)</pre>", rig.get("/needs").text, re.DOTALL)[1]  # fmt: skip
+    assert len(block) < console.SHOWN_MAX + 100 and block.endswith("\u2026")

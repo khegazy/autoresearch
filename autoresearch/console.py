@@ -672,6 +672,18 @@ class Console:
         """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab, with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`, R-VIEW)."""
         return f'<div class="agent"><p class="by">written by {self.t(writer)}, not checked by the lab</p>{self.t(self.flow.fill(str(text)), True)}</div>'
 
+    def report_tables(self, report: Report) -> str:
+        """Return the tables of ``report`` as an indented JSON block with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`), or ``""`` for a report without tables.
+
+        The one place that shows them, on ``/needs`` and in a candidate's block of an approach page. The stored record holds the
+        cells as typed and the hash of a mark is computed from it, so what is shown here never enters the hash. ``json.dumps``
+        cannot raise: a loaded record passed :func:`~autoresearch.records.canonical_sha256`, which refuses a non-JSON value, a
+        float and a non-string key. The text is cut at :data:`SHOWN_MAX` by :meth:`t`, like every agent text.
+        """
+        if not report.tables:
+            return ""
+        return f'<div class="agent"><p class="by">tables of {self.t(report.id)}, written by {self.t(report.originator)}, not checked by the lab; the lab filled the placeholders it could, and the record holds them as typed</p><pre>{self.t(self.flow.fill(json.dumps(report.tables, indent=1, ensure_ascii=False)))}</pre></div>'
+
     def audit_outcome(self, audits: Iterable[Audit]) -> str:
         """Return the skeptic audits of a report as HTML: each verdict with the lab's own counts (:func:`~autoresearch.flow_tools.audit_counts`), or ``none yet``. The one heading of ``/needs`` and of a candidate's block on an approach page; only verdicts and counts, none of an audit's prose."""
         return ", ".join(f'<strong class="{"ok" if a.verdict == "pass" else "err"}">{self.t(a.verdict)}</strong> (cells not matching: {n["cells_not_matching"]}, comparisons with unequal compute: {n["comparisons_unequal"]})' for a in audits if (n := audit_counts(a))) or "none yet"  # fmt: skip
@@ -1029,7 +1041,7 @@ class Console:
                     beside += f"<p>{t(blocked)}</p>"
                 if r.checks != "placeholder":
                     beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}; audit: {outcome}) on {t(r.problem)}</h3>{self.by(r.originator, r.claim + "\n\n" + r.summary)}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}; audit: {outcome}) on {t(r.problem)}</h3>{self.by(r.originator, r.claim + "\n\n" + r.summary)}{self.report_tables(r)}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Checkers waiting for you</h2>")
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
@@ -1093,6 +1105,9 @@ class Console:
             digests = sorted(
                 list_records(sub.notebook, Digest)[::-1], key=lambda d: not d.away
             )  # every digest, newest first, the summaries of away periods before them
+            marked = {
+                x.target: x for x in decisions if x.kind == "digest_read"
+            }  # the log is oldest first, so the newest decision of a digest is kept
             for d in digests:
                 commentary = sub.notebook / "digests" / f"{d.id}.commentary.md"
                 body = sub.find(Digest, d.id)[1] + (
@@ -1101,7 +1116,7 @@ class Console:
                     else ""
                 )
                 if self.matches(q, d.id, body):
-                    out.append(f"<h2>{t(d.id)}{' (the summary of your away period)' if d.away else ''}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
+                    out.append(f"<h2>{t(d.id)}{' (the summary of your away period)' if d.away else ''}</h2>{t(body, True)}{f'<p>(marked read by {t(x.by)} at {t(x.at)})</p>' if (x := marked.get(d.id)) else ''}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
             if not digests:
                 out.append("<p>No digest has been written yet.</p>")
             if sub.lab.lab.phase >= 3 and (away := self.away_period()[0]):
@@ -1939,7 +1954,7 @@ class Console:
                 base,
             ) in candidates:  # only ``commit`` and ``trials`` of the record, never its hidden fields; status and score come from ``ranked`` (R-VIEW: released only)
                 row, diff = rows[c.id], reads.get("diffs", {}).get((base, c.commit))
-                marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(a for a in audits if a.target == r.id)}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
+                marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(a for a in audits if a.target == r.id)}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}{self.report_tables(r)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
                 out.append(
                     f"<article><h3>{t(c.id) if row['status'] == 'under_evaluation' else self.link(c.id)}{'' if c.problem == record.problem else ', on ' + self.link(c.problem)}</h3>"
                     f"<table><tr><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr><tr><td>{t(row['status'])}</td><td>{fmt(row['full_rounded'])}</td><td>{fmt(row['working_mean'])}</td></tr></table>"
@@ -2071,7 +2086,7 @@ class Console:
             out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(self.flow.fill(str(m.get("text", ""))))}</pre></div>')  # fmt: skip
         if isinstance(r, Meeting) and form is not None:
             box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
-            out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file.</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
+            out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file, but a decision written here sets no mark and decides no request: decide marks and requests on \"Needs you\".</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
         return "".join(out)
 
     def timeline(self, query: dict[str, str], reads: dict[str, Any]) -> str:

@@ -1108,10 +1108,34 @@ def test_the_digest_page_marks_read_and_disowns_items(rig):
     assert rig.act("/digest_read", digest="D-2026-12-14").status_code == 200
     assert rig.decisions("digest_read")[0].target == "D-2026-12-14"
     assert (
+        "(marked read by professor at " in rig.get("/digest").text
+    )  # D-286: the page says it after a reload
+    assert (
         rig.act("/disown", item="A-001").status_code == 404
     )  # not made from his words
     assert rig.act("/disown", item="A-002").status_code == 200
     assert rig.decisions("originator_disowned")[0].target == "A-002" and "A-002" not in rig.get("/digest").text  # fmt: skip
+
+
+def test_a_digest_marked_read_says_so_and_only_a_decision_that_names_it_marks_it(rig):
+    """D-286: the POST answers ``<id> marked read``; a later ``/digest`` shows, beside that digest only, the writer and time of the newest decision naming it; one that names a memo marks no digest."""
+    for ident in ("D-2026-12-14", "D-2026-12-15"):
+        write_record(rig.lab.notebook, Digest(id=ident, originator="lab_manager", created_at=NOW, period={"start": NOW, "end": NOW}, facts={}), f"Body of {ident}.\n")  # fmt: skip
+    append_decision(
+        rig.lab.decisions, kind="digest_read", by="stand_in", target="N-0001"
+    )  # as ``/memo_read`` writes it for a memo
+    assert "marked read by" not in rig.get("/digest").text
+    append_decision(
+        rig.lab.decisions, kind="digest_read", by="stand_in", target="D-2026-12-14"
+    )  # older than the professor's below
+    answer = rig.act("/digest_read", digest="D-2026-12-14")
+    assert answer.status_code == 200 and "D-2026-12-14 marked read" in answer.text
+    sections = dict(re.findall(r"<h2>(D-[0-9-]+)</h2>(.*?)(?=<h2>|$)", rig.get("/digest").text, re.DOTALL))  # fmt: skip
+    assert re.search(r"\(marked read by professor at [0-9T:Z-]+\)", sections["D-2026-12-14"]) and "stand_in" not in sections["D-2026-12-14"]  # fmt: skip
+    assert (
+        "marked read by" not in sections["D-2026-12-15"]
+        and 'value="mark read"' in sections["D-2026-12-14"]
+    )  # the other digest is unmarked; the button stays
 
 
 def candidate(lab, number=1, released=None):
