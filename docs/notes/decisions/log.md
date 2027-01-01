@@ -5921,3 +5921,50 @@ quiet moment instead.
   requests until the professor answers again or closes it. The lab's event summaries were not checked for quoted agent text.
 - **Reverse if:** the owner wants the lab to grade audits (a field on the audit record), a session that outlives 12
   hours, or answered questions kept on "Needs you" until he closes them.
+
+**D-285. A memo is read only when it is marked itself; a candidate can be checked by hand from the console; an agent with an unreadable record is listed (lead, 1 Jan 2027; follows D-254, D-284).**
+- **Where they came from.** The stand-in professors of graduation runs 1 and 3 reported that they could not get from a
+  result on the leaderboard to the code and the trials behind it without leaving the console. D-284 recorded as a known
+  limit that marking a digest read could hide a memo. A review of D-284 noted that an agent whose session record cannot
+  be read was missing from the Agents page. A planning agent read the code for each item first. Every choice here is
+  the lead's and the owner may change it.
+- **The memo rule.** Until now a refinement memo counted as read when any `digest_read` decision was dated after it. So
+  marking a digest read, even an older digest, hid a memo the professor had never seen, and "mark read" on a memo had
+  to be refused for every memo but the newest. Now a memo counts as read only when a `digest_read` decision names that
+  memo, or a later memo, as its target. The rule goes by the memos' order and not by time, and it has one source,
+  `records.unread_memos`, which the page "Needs you" and the postdoc's `write_memo` both read. The refusal is removed:
+  marking an older memo leaves every newer memo unread. Marking a digest read still writes its decision, which the
+  digest page reads, and touches no memo. The rule of D-254 keeps its meaning with the new source: a refinement that
+  ended is repeated in each new memo until the professor has marked read a memo that lists it.
+- **Effect on a lab that is running when it gets this code.** A memo that an earlier digest mark had hidden appears on
+  "Needs you" once more (unless it lists nothing), and the refinements it listed as ended are repeated in the next memo
+  until a memo is marked read. This errs on the side D-254 asks for: nothing that ended goes unseen.
+- **Checking a candidate by hand.** The page of an approach (`/experiments/<A-id>`) has one block for each candidate
+  nominated from it: the released status and rounded full score and the working mean, as the leaderboard gives them;
+  the commit; the version it was tested against; the nominated trials as links to their pages; every report that names
+  the candidate, with its mark, its claim and summary, and the outcome of its audits; and, folded, the code change from
+  the problem's baseline commit to the candidate's commit. The leaderboard links each approach to this page. The block
+  takes only the commit and the nominated trials from the candidate's record, so no hidden field can reach the page;
+  status and score come from the same rows as the leaderboard, which hold released values only, and the stand-in sees
+  what an agent's leaderboard tool already returns. The code change is the student's own code: it is shown as the
+  student's text ("written by ..., not checked by the lab"), escaped, and with hidden run ids masked for the stand-in
+  like every other text. Both commit ids must be full hexadecimal ids before git is called.
+- **The read of the code change is bounded.** The console reads it from the lab's project clone with `lab_git`, outside
+  the lab's lock. `lab_git` had a fixed limit of 600 seconds and kept all of git's output in memory. It now takes a time
+  limit and a size limit as arguments; the defaults leave every other caller as it was. The console gives all code
+  changes of one page one time budget (the 30 seconds a page may spend reading files, `rread.READ_TIMEOUT_S`) and keeps
+  at most four bytes for each character a page shows of one text, so a change that was cut is always marked as cut, and
+  the page then says how to see the whole change in the clone. A change that could not be read is a note on the page
+  that names only the kind of error, because git's own message holds a path.
+- **Not chosen.** A code change against the version the candidate was tested against: that version can be an earlier
+  candidate or a pull request, and the baseline commit exists for every problem and is what a professor would start
+  from; the owner may prefer the other. A candidate page of its own for the stand-in: the hidden-detail page stays the
+  owner's only.
+- **Agents page.** An agent whose session record exists and cannot be read gets a row with the state "its session
+  record cannot be read; it will not be started" and no buttons, because no command can act on it. The same wording,
+  from one constant, is used where a student page names a successor.
+- **Known limits, left as they are.** A code change longer than the page shows must be read in the clone. The block
+  shows the change from the baseline only, so the step from one accepted candidate to the next is not shown alone. The
+  known limit of D-284 about marking a digest read is removed by this entry.
+- **Reverse if:** the owner wants a digest marked read to clear the memo as well, or wants the code change shown against
+  the version the candidate was tested against.
