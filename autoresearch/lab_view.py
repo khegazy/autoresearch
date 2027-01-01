@@ -59,7 +59,7 @@ from autoresearch.records import (
     Question,
     Report,
     Request,
-    approach_ended,
+    approach_ends,
     cited_by,
     current_mark,
     disowned_items,
@@ -513,14 +513,26 @@ class LabView:
                 mark is None
                 or mark.value == "accepted_by_postdoc"
                 or (
-                    approach_ended(report, mark)
+                    (report.approach, mark) in ends
                     and report.problem not in left
                     and report.approach not in noted
                 )
             )
 
+        ends = approach_ends(reports, decisions)
+        # An approach the professor stopped has ended (D-283): its student owes the handoff note though no report names a trial.
+        stopped = any(
+            a.student == me
+            and a.id == target
+            and a.problem not in left
+            and a.id not in noted
+            for a in list_records(sub.notebook, Approach)
+            for target, d in ends
+            if d.kind != "mark"
+        )
         holds = (
-            any(sub.state(t) in IN_FLIGHT for t, o in sub.owners().items() if o == me)
+            stopped
+            or any(sub.state(t) in IN_FLIGHT for t, o in sub.owners().items() if o == me)
             or any(r.student == me and r.status in ("open", "held", "over_allowance") for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
@@ -755,7 +767,8 @@ class LabView:
         score or a verdict that is not released (``ranked`` shows released verdicts only).
 
         ``flow_status`` (where the approach is in the flow; the session's state is not part of it): ``abandoned``,
-        ``proposed``, ``ended (rejected by the professor)`` or ``ended (closed)`` (:func:`approach_ended`), then
+        ``proposed``, ``ended (rejected by the professor)``, ``ended (closed)`` or ``ended (stopped by the professor)`` (:func:`approach_ends`, D-050, D-283; tested first, so
+        an ended approach that is also ``abandoned`` reads as ended), then
         by the newest report: ``screening``, ``full report``, ``ablation`` or ``closing`` while it has no mark
         or was returned by the postdoc, ``awaiting the professor's mark``, ``sent back by the professor``, after
         the professor approved it the postdoc's verdict (``engineering``, ``bad``, ``in refinement``, or for
@@ -786,21 +799,21 @@ class LabView:
             ),  # by number: C-P-001-100 sorts before C-P-001-99 as text; a refinement's id ends in R<k>
             default=None,
         )
-        ended = next(
-            (m for r in mine if (m := marks[r.id]) and approach_ended(r, m)), None
-        )
+        ended = next((d for a, d in approach_ends(mine, decisions) if a == approach.id), None)  # fmt: skip
         last = mine[-1] if mine else None
         candidate_status = (
             CANDIDATE_STATUS[candidates["status"]] if candidates else None
         )
-        if approach.status in ("proposed", "abandoned"):
-            status = approach.status
-        elif ended:
+        if ended:
             status = (
-                "ended (rejected by the professor)"
+                "ended (stopped by the professor)"
+                if ended.kind != "mark"
+                else "ended (rejected by the professor)"
                 if ended.value == "rejected_by_professor"
                 else "ended (closed)"
             )
+        elif approach.status in ("proposed", "abandoned"):
+            status = approach.status
         elif last and value(last) in (None, "returned_by_postdoc"):
             status = STAGE_STATUS[last.stage]
         elif last and value(last) == "accepted_by_postdoc":
@@ -853,12 +866,12 @@ class LabView:
         )
         if sub.agent_state(me) != "running":
             task = f"session {sub.agent_state(me)}"
+        elif ended:
+            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if (approach.problem not in sub.left_problems(me) and approach.id not in sub.noted(me)) or any(approach.id in m.notes_due for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
         elif (
             approach.status == "abandoned"
         ):  # before the rules of live work: a request or trial of the student is not this approach's task
             task = "nothing; the approach was abandoned"
-        elif ended:
-            task = "done; waiting to be replaced" if me in self.finished_students() else "writing the handoff note" if (approach.problem not in sub.left_problems(me) and approach.id not in sub.noted(me)) or any(approach.id in m.notes_due for m in sub.owed_notes(me)) else "done; you moved to another problem"  # fmt: skip
         elif approach.status == "proposed":
             task = f"waiting for the postdoc to agree to {approach.id}" + (
                 f" (request {note.id})" if note else ""

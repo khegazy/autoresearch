@@ -1480,7 +1480,7 @@ def start(ctx: Ctx) -> dict:
     record = expect(ctx, "serve holds the lock", lambda: serve_record(ctx, required=False), 2)
     names = [lab_name(INSTANCE, agent) for agent in ctx.cast]
     expect(ctx, f"containers {names} run", lambda: set(names) <= set(containers(ctx)), 3)
-    expect(ctx, f"lab_manager.restarted says 0 of {len(ctx.cast)} agents were not resumed", lambda: any(f"0 of {len(ctx.cast)}" in e["summary"] for e in events(ctx, "lab_manager.restarted")), 3)
+    expect(ctx, "lab_manager.restarted says 0 agents could not be resumed", lambda: any("0 agents could not be resumed" in e["summary"] for e in events(ctx, "lab_manager.restarted")), 3)
     expect(ctx, "the stand-in's home has materials/", lambda: (ctx.lab / "standin" / "home" / "materials").is_dir(), 2)
     expect(ctx, "each scripted program began: it made its ~/.rehearsal (if not, the agent.died events and `cleanup`'s saved panes tell why)",
            lambda: all(folder_of(ctx, a).is_dir() for a in ctx.cast), 3)
@@ -1507,7 +1507,7 @@ def flow(ctx: Ctx) -> None:
         if not serve_record(ctx, required=False):
             lab_cli(ctx, "start")
         expect(ctx, "case 1: the lock is alive on the same sockets folder", lambda: (r := serve_record(ctx, required=False)) and r["sockets"] == before["sockets"], 3)
-        expect(ctx, "case 1: 0 agents were not resumed", lambda: len(events(ctx, "lab_manager.restarted")) >= 2 and "0 of 4" in events(ctx, "lab_manager.restarted")[-1]["summary"], 5)
+        expect(ctx, "case 1: 0 agents could not be resumed", lambda: len(events(ctx, "lab_manager.restarted")) >= 2 and "0 agents could not be resumed" in events(ctx, "lab_manager.restarted")[-1]["summary"], 5)
         expect(ctx, "case 1: every agent runs again with its session id, restarted mid-turn after the kill", lambda: all(  # ``started_at`` keeps the first start: the restart is ``stopped_at`` (sessions.start)
             (r := agents(ctx).get(a, {})).get("state") == "running" and r["session_id"] == before["sessions"][a] and r["stop_reason"] == "lab_restart"
             and r["stopped_mid_turn"] and r["stopped_at"] >= before["at"] for a in before["sessions"]), 5)

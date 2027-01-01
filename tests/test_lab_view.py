@@ -10,8 +10,15 @@ from __future__ import annotations
 import pytest
 from autoresearch.durable import read_jsonl
 from autoresearch.pings import emit
-from autoresearch.records import Alert, append_decision, write_record
+from autoresearch.records import (
+    Alert,
+    Approach,
+    append_decision,
+    find_record,
+    write_record,
+)
 from autoresearch.submission import CancelTrial, SubmitTrial
+from autoresearch.trial import write_durable
 
 from helpers import BIG_BUDGET, PROXY_AGENTS, make_agent, make_phase1
 
@@ -595,6 +602,30 @@ def test_an_open_request_an_open_approval_or_a_report_lets_the_student_stop(tmp_
         record_sha256="b" * 64,
     )
     assert stop(lab2)["decision"] == "block"  # a returned report is not a submitted one
+
+
+def test_a_stopped_approach_lets_its_student_rest_and_shows_ended_stopped_writing_the_handoff(tmp_path):  # fmt: skip
+    """D-283: a stop ends the approach as a rejecting mark does. Before, a stopped student with no report was blocked until the gate gave up."""
+    lab = make_phase1(tmp_path)
+
+    def shown() -> dict:
+        return next(
+            a
+            for a in lab.view.student_view("student1-g1")["approaches"]
+            if a["approach"] == "A-001"
+        )
+
+    assert stop(lab)["decision"] == "block"
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-001", value={"node_hours_milli": 0, "trials": 0}, reason="not promising")  # fmt: skip
+    write_record(lab.notebook, find_record(lab.notebook, Approach, "A-001")[0].model_copy(update={"status": "abandoned"}))  # fmt: skip
+    assert (shown()["flow_status"], shown()["task"]) == ("ended (stopped by the professor)", "writing the handoff note")  # fmt: skip
+    assert (
+        stop(lab)["decision"] == "allow"
+    )  # the student writes the note and rests until it is replaced
+    marker = lab.sub.state_dir / "agents" / "student1-g1" / "handoff"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    write_durable(marker, "problems/P-001/handoff.md")  # the note is written
+    assert shown()["task"] == "done; waiting to be replaced" and stop(lab)["decision"] == "allow"  # fmt: skip
 
 
 def test_eight_blocks_in_a_row_then_the_lab_lets_the_student_go_and_says_so(tmp_path):

@@ -204,7 +204,7 @@ talk to students and the professor). The project's files take precedence on codi
   (`criteria_change`, `evaluation_change` or `ranking_change`), or withdraws it (`withdraw`; the report still reaches the owner). Your case may answer
   the study and cannot alter it. Write results in a fault, a proposal or a case as placeholders.
 - **When a student writes its handoff.** A student writes its handoff note only after a closing report of its
-  approach was approved by the professor, or a report of it was rejected. Until then tell it to finish the approach,
+  approach was approved by the professor, or a report of it was rejected, or the professor stopped the approach. Until then tell it to finish the approach,
   and do not tell it to write the handoff while its candidate is under hidden evaluation: the lab wakes it with the
   verdict, and the handoff has to tell that verdict truthfully.
 

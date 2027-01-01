@@ -2108,7 +2108,8 @@ class Control:
                     if r[0] > last
                 ]:
                     tools = ", ".join(sorted({tool for _, tool in new}))
-                    emit(self.events, "agent.tool_refused", agent, f"Claude Code's safety check refused {len(new)} lab tool call{'s' * (len(new) > 1)} of {agent} ({tools}); the student is to ask the postdoc, quoting the refusal.", data={"agent": agent})  # fmt: skip
+                    then = "the student is to ask the postdoc, quoting the refusal" if role_of(agent) == "student" else "only the owner can allow it, at the agent's terminal"  # fmt: skip
+                    emit(self.events, "agent.tool_refused", agent, f"Claude Code's safety check refused {len(new)} lab tool call{'s' * (len(new) > 1)} of {agent} ({tools}); {then}.", data={"agent": agent})  # fmt: skip
                     write_durable(told, repr(new[-1][0]))
             except (
                 OSError,

@@ -727,6 +727,26 @@ SCENARIOS = {  # name -> (setup(lab), flow_status, start of task)
         "ended (closed)",
         "writing the handoff note",
     ),
+    "ended_stopped": (
+        lambda lab: (
+            append_decision(
+                lab.decisions,
+                kind="approach_stop",
+                by="professor",
+                target="A-001",
+                value={"node_hours_milli": 0, "trials": 0},
+                reason="r",
+            ),
+            write_record(
+                lab.notebook,
+                find_record(lab.notebook, Approach, "A-001")[0].model_copy(
+                    update={"status": "abandoned"}
+                ),
+            ),
+        ),
+        "ended (stopped by the professor)",
+        "writing the handoff note",
+    ),
     "abandoned": (
         lambda lab: write_record(
             lab.notebook,

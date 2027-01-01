@@ -324,7 +324,7 @@ have ended (step 11).
 
 | # | Who | Tool or route (names from the code) | Assert afterwards | Time |
 | --- | --- | --- | --- | --- |
-| 1 | Lead | `autoresearch start <sa>/rehearsal/private/rehearsal` | Lock record alive; 4 containers `rehearsal--postdoc`, `--student1-g1`, `--student2-g1`, `--standin` running; `lab_manager.restarted` with "0 of 4 agents were not resumed" (`lab_manager.py:847`); `materials/` in the stand-in's home (`lab_manager.py:765-772`) | 5 min |
+| 1 | Lead | `autoresearch start <sa>/rehearsal/private/rehearsal` | Lock record alive; 4 containers `rehearsal--postdoc`, `--student1-g1`, `--student2-g1`, `--standin` running; `lab_manager.restarted` with "0 agents could not be resumed" (`lab_manager.py:847`); `materials/` in the stand-in's home (`lab_manager.py:765-772`) | 5 min |
 | 2 | Stand-in | `GET /login`, `POST /login` on `console.sock`, then `POST /settings` with `acceptance.delta` (a value of at least 1e-3 from `baseline_measurements.md`), `acceptance.seeds: 2`, `acceptance.alpha`, `ranking.keys` and `rule_text` | `config_reload` decision by `stand_in` naming the changed keys; the private repository has a new commit (`console.py:733-744`; `lab_manager.py:1009`) | 2 min |
 | 3 | Stand-in | `POST /send` on `postdoc.sock` with one line: the question, the success test and the baseline, in words (at most 2000 printable characters, no leading `!`, `/` or `#`, `console.py:783-798`) | `relay.sent` (`console.py:812`); the postdoc's log shows the line | 1 min |
 | 4 | Postdoc | `write_problem_statement` (`question`, `success_test`, `baseline`, `site: perlmutter`) | Record `P-001` with `baseline_commit` = the project's `main` (`flow_tools.py:1064-1091`) | 1 min |
@@ -392,7 +392,7 @@ the start); the env files (removed at step 10, `lab_manager.py:787`); a scorer o
 adopted. Nothing of it needs a hand clean-up before the restart.
 
 Assert: the lock record is `alive` with the same sockets folder (a stale record's folder is reused,
-`lab_manager.py:1253-1255`); `lab_manager.restarted` says 0 agents were not resumed; each record is `running` with
+`lab_manager.py:1253-1255`); `lab_manager.restarted` says 0 agents could not be resumed; each record is `running` with
 the same `session_id` and `stop_reason: lab_restart`, `stopped_mid_turn: true` (`sessions.py:774-778`); each
 container has a new id; the two jobs keep their Slurm ids and are followed to the end; every trial reaches
 `counted` exactly once; no student wrote a second approach note. Not shown: a conversation resumed by Claude.

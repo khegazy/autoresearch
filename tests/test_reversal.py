@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from autoresearch.checkers import Checkers
 from autoresearch.durable import read_jsonl
-from autoresearch.flow_tools import ClearAlert
+from autoresearch.flow_tools import ClearAlert, WriteHandoff
 from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
     Alert,
@@ -712,13 +712,30 @@ def test_a_stop_ends_one_approach_cancels_its_unfinished_trials_and_leaves_its_w
         ["postdoc", "student1-g1"],
         "approach_stop",
     )
-    assert (
-        "no longer promising" in news["summary"]
-        and "student2-g1" not in news["data"]["agent"]
-    )
+    assert "student2-g1" not in news["data"]["agent"]
     assert "work.tagged" in news_for(lab, "student1-g1")
     with pytest.raises(Refusal, match="is not an approach that is still running"):
         lab.flow.tag_work("professor", "approach_stop", "A-001", "again")
+
+
+def test_the_stop_news_tells_the_student_to_write_its_handoff_note(tmp_path):
+    """D-283: the one announcement names the ended approach, the handoff note and the replacement; an event summary is cut to 200 characters, so the reason follows them."""
+    lab = world(tmp_path)
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "stale")
+    [news] = tagged_events(lab)
+    assert news["summary"].startswith("the professor stopped A-001 after ") and news["summary"].endswith("Reason: stale")  # fmt: skip
+    assert "it has ended: student1-g1 writes its handoff note with write_handoff (no closing report is needed) and is then replaced" in news["summary"]  # fmt: skip
+    assert "write_handoff" in news_for(lab, "student1-g1")
+    note = WriteHandoff(
+        approach="A-001",
+        learned=["l"],
+        next_ideas=["n"],
+        traps_in_code=["t"],
+        open_items=["o"],
+    )
+    assert lab.flow.write_handoff(make_agent("student1-g1"), note)["handoff"] == "HO-P-001"  # no report: the stop is the end  # fmt: skip
+    lab.flow.tag_work("professor", "refinement_reversal", "A-003", "wrong")
+    assert "has ended: student1-g1 writes its handoff note (write_handoff) and is replaced" in tagged_events(lab)[-1]["summary"]  # fmt: skip
 
 
 @pytest.mark.parametrize(

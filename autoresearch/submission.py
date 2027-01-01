@@ -110,7 +110,7 @@ from autoresearch.records import (
     Time,
     WhatIfJob,
     append_decision,
-    approach_ended,
+    approach_ends,
     batch_change,
     canonical_sha256,
     current_mark,
@@ -2565,7 +2565,7 @@ class Submission:
 
         Due means: a batch of the approach's ``agent`` trials settled (:meth:`record_state`) at journal position
         ``seq``, later than the approach's last ``checkpoint.posted`` event; the approach is ``agreed`` or
-        ``student_choice_stands`` and has not ended; and its student is not ``replaced``. Positions, not times,
+        ``student_choice_stands`` and has not ended (:func:`~autoresearch.records.approach_ends`; a stopped approach is not due, D-283); and its student is not ``replaced``. Positions, not times,
         are compared, so a checkpoint in the same second as the batch is ordered. ``seq`` moves with every
         hidden event, so it is for the lab and the owner's console, never for an agent.
         """
@@ -2573,8 +2573,7 @@ class Submission:
         if settled is None or settled[1] < self.posted.get(approach, 0):
             return None
         record, _ = self.find(Approach, approach)
-        marks = read_decisions(self.decisions.path)
-        ended = any(approach_ended(r, m) for r in list_records(self.notebook, Report) if r.approach == approach and (m := current_mark(marks, r.id)))  # fmt: skip
+        ended = any(a == approach for a, _ in approach_ends(list_records(self.notebook, Report), read_decisions(self.decisions.path)))  # fmt: skip
         if record.status not in ("agreed", "student_choice_stands") or ended or self.agent_state(record.student) == "replaced":  # fmt: skip
             return None
         return {"batch": settled[0], "seq": settled[1]}
