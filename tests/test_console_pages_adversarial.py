@@ -7,6 +7,7 @@ of ``helpers.plant_lab`` and the logged-in rigs of ``test_console_pages``.
 from __future__ import annotations
 
 import re
+import subprocess
 import unicodedata
 from datetime import UTC, datetime, timedelta
 
@@ -15,6 +16,7 @@ from autoresearch import console, rread
 from autoresearch.records import (
     Alert,
     Approach,
+    Candidate,
     Problem,
     Question,
     Report,
@@ -23,10 +25,11 @@ from autoresearch.records import (
     find_record,
     record_sha256,
     write_record,
+    write_state_json,
 )
 
 from helpers import PROXY_AGENTS, make_agent, plant_hidden, plant_lab
-from test_console_pages import crawl, rig_for
+from test_console_pages import crawl, git_lab, rig_for
 
 # ------------------------------------------------------------------------------ agent text stays inert
 
@@ -260,3 +263,44 @@ def test_the_student_page_opens_the_approach_the_dashboard_calls_current(
     assert re.search(r'href="/students/student1-g1">student1-g1</a></td>(?:(?!</tr>).)*href="/experiments/A-005"', dashboard)  # fmt: skip
     page = rig.get("/students/student1-g1").text
     assert re.search(r'<article><h3><a href="/experiments/A-005">', page), page
+
+
+# ------------------------------------------------------------------------------ the code change of a candidate (D-285)
+
+
+def unread(lab, tmp_path, monkeypatch, who="stand_in"):
+    """The approach page of ``A-001`` (status 200 required) and the note it carries when the code change cannot be read."""
+    page = rig_for(tmp_path, monkeypatch, who, lab=lab).get("/experiments/A-001")
+    assert page.status_code == 200
+    assert "The code change of commit" in page.text and "could not be read" in page.text
+    assert "The code change could not be read (see the note" in page.text and "<pre> " not in page.text.split("<details>")[1]  # fmt: skip
+    assert (
+        str(tmp_path) not in page.text and "fatal" not in page.text
+    )  # git's own message holds a path
+    return page.text
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_a_candidate_commit_missing_from_the_clone_is_a_note_and_not_an_error_page(
+    tmp_path, monkeypatch, who
+):
+    lab, _, _ = git_lab(tmp_path)
+    path = lab.view.trials.candidate_dir / "P-001" / "C-P-001-01.json"
+    write_state_json(path, Candidate.model_validate_json(path.read_bytes()).model_copy(update={"commit": "d" * 40}), overwrite=True)  # fmt: skip
+    assert "dddddddddddd" in unread(lab, tmp_path, monkeypatch, who)
+
+
+def test_a_git_that_does_not_answer_is_a_note_and_not_an_error_page(tmp_path, monkeypatch):  # fmt: skip
+    lab, _, _ = git_lab(tmp_path)
+
+    def stuck(*args, **kwargs):
+        raise subprocess.TimeoutExpired("git", 600)
+
+    monkeypatch.setattr(console, "lab_git", stuck)
+    assert "TimeoutExpired" in unread(lab, tmp_path, monkeypatch)
+
+
+def test_an_oversized_diff_is_cut_at_the_text_cap(tmp_path, monkeypatch):
+    lab, _, _ = git_lab(tmp_path, change="B" * (console.SHOWN_MAX + 5000) + "\nTAIL-MARK\n")  # fmt: skip
+    code = rig_for(tmp_path, monkeypatch, lab=lab).get("/experiments/A-001").text.split("<details>")[1]  # fmt: skip
+    assert "TAIL-MARK" not in code and "BBBB" in code and "…</pre>" in code

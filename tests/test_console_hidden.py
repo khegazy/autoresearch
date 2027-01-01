@@ -245,6 +245,45 @@ def test_the_standin_never_gets_the_page_by_any_route_and_its_pages_show_no_trac
     assert 'href="/hidden' not in standin.get("/leaderboard").text and 'href="/hidden' not in standin.get("/experiments/A-001").text  # fmt: skip
 
 
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+@pytest.mark.parametrize("state", ["released", "waiting"])
+def test_the_approach_page_shows_a_candidates_commit_and_trials_always_and_its_verdict_only_after_release(
+    tmp_path, request, state, who
+):
+    """D-285: from the record of a candidate only ``commit`` and ``trials``; the verdict and the rounded score as the leaderboard gives them; the owner's ``/hidden`` link only after release."""
+    lab, c = request.getfixturevalue(state), record(request.getfixturevalue(state))
+    rig, is_released = rig_for(tmp_path, lab, who), state == "released"
+    page, board = rig.get("/experiments/A-001").text, rig.get("/leaderboard").text
+    assert f"<code>{c.commit[:12]}</code>" in page and all(f'href="/trials/{x}"' in page for x in c.trials)  # fmt: skip
+    assert ("<td>accepted</td>" in page) == is_released and ("<td>under_evaluation</td>" in page) == (not is_released)  # fmt: skip
+    assert (f'href="/hidden/{CANDIDATE}"' in page) == (f'href="/hidden/{CANDIDATE}"' in board) == (is_released and who == "professor")  # fmt: skip
+    assert 'href="/experiments/A-001"' in board
+    assert (
+        "accepted" in board
+    ) == is_released  # the leaderboard says nothing of a verdict before release
+    for shown in (page, board):
+        assert not console.HIDDEN_ID.search(shown) and not any(fmt(v) in shown for v in hidden_numbers(lab))  # fmt: skip
+
+
+def test_the_standins_approach_page_and_leaderboard_do_not_change_when_the_hidden_runs_start_and_end(
+    tmp_path, monkeypatch
+):
+    """D-285, R-VIEW: before release the bytes of the stand-in's pages are the same with hidden runs only made, and with every one run, scored and the verdict reached."""
+    monkeypatch.setattr(rread, "CHILD", [sys.executable, "-I", str(FAKES / "crafted_child.py"), str(rread.ROOT)])  # fmt: skip
+    lab = make_lab(tmp_path / "lab", clock=Clock(datetime(2026, 12, 15, 10, 30, tzinfo=UTC)), evaluation={"verdict_release_minutes": 60})  # fmt: skip
+    nominate(lab)
+    standin = rig_for(tmp_path, lab, "stand_in")
+
+    def pages():
+        return [standin.get(p).text for p in ("/experiments/A-001", "/leaderboard")]
+
+    made = pages()
+    assert "<td>under_evaluation</td>" in made[0] and f"<code>{record(lab).commit[:12]}</code>" in made[0]  # fmt: skip
+    advance(lab, scores(challenger=RATIO, base=BASE))
+    assert verdict_of(lab) == "accepted" and not [d for d in read_decisions(lab.decisions.path) if d.kind == "acceptance"]  # fmt: skip
+    assert pages() == made
+
+
 def test_the_page_is_for_a_logged_in_owner_only(tmp_path, released):
     owner = Rig(tmp_path, "professor", lab=released)
     assert (

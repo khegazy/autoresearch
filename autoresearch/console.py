@@ -58,6 +58,7 @@ import os
 import re
 import secrets
 import statistics
+import subprocess
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable
@@ -82,6 +83,7 @@ from starlette.routing import Route
 
 from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
+from autoresearch.checkers import HEX40
 from autoresearch.control import POLL_S, AwayRecord, Control, read_away
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import (
@@ -96,6 +98,7 @@ from autoresearch.flow_tools import (
     audit_counts,
     audits_of,
 )
+from autoresearch.git_fetch import lab_git
 from autoresearch.investigator import (
     HIDDEN_KINDS,
     MAX_PATCH_BYTES,
@@ -246,6 +249,7 @@ STAGES = {
 }  # the Dashboard's idea board: the columns, and the ``idea_note.status`` or ``idea_card.status`` values each holds
 DECISIONS_SHOWN = 200  # decisions on the Plan page
 SHOWN_MAX = 20_000  # characters of any one agent text on a page
+UNREADABLE = "its session record cannot be read; it will not be started"  # the state of an agent whose ``resume.json`` exists and fails to load (:meth:`Console.session_state`)
 # The owner's boxes whose text reaches an agent (a reply, a reason on an approval or a mark, an alert's reason and patterns, the
 # direction, an idea, the message to the postdoc); :meth:`Console.refuse_hidden_numbers` reads exactly these fields. The other
 # fields of a form are ids and hashes (``belongs_to`` is checked as an id by ``FlowTools.post_idea_note``); a test lists the
@@ -669,6 +673,10 @@ class Console:
         """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab, with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`, R-VIEW)."""
         return f'<div class="agent"><p class="by">written by {self.t(writer)}, not checked by the lab</p>{self.t(self.flow.fill(str(text)), True)}</div>'
 
+    def audit_outcome(self, audits: Iterable[Audit]) -> str:
+        """Return the skeptic audits of a report as HTML: each verdict with the lab's own counts (:func:`~autoresearch.flow_tools.audit_counts`), or ``none yet``. The one heading of ``/needs`` and of a candidate's block on an approach page; only verdicts and counts, none of an audit's prose."""
+        return ", ".join(f'<strong class="{"ok" if a.verdict == "pass" else "err"}">{self.t(a.verdict)}</strong> (cells not matching: {n["cells_not_matching"]}, comparisons with unequal compute: {n["comparisons_unequal"]})' for a in audits if (n := audit_counts(a))) or "none yet"  # fmt: skip
+
     def matches(self, query: str | None, *texts: str) -> bool:
         """Say whether ``query`` (``?q=``) is in any of ``texts``, in upper or lower case; the stand-in's texts are searched as it sees them, so a hidden id cannot be found."""
         haystack = " ".join(texts)
@@ -1014,7 +1022,7 @@ class Console:
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
                 audits = audits_of(r, rec(Audit))
-                outcome = ", ".join(f'<strong class="{"ok" if a.verdict == "pass" else "err"}">{t(a.verdict)}</strong> (cells not matching: {n["cells_not_matching"]}, comparisons with unequal compute: {n["comparisons_unequal"]})' for a in audits if (n := audit_counts(a))) or "none yet"  # fmt: skip
+                outcome = self.audit_outcome(audits)
                 beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{self.by(a.skeptic, a.method_vs_code)}" for a in audits)  # fmt: skip
                 if (
                     blocked := self.flow.audit_block(r)
@@ -1027,7 +1035,7 @@ class Console:
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
         elif page == "/agents":
-            records, _ = self.control.sessions.load()
+            records, errors = self.control.sessions.load()
             last: dict[str, str] = {}
             refusals: dict[str, Counter[str]] = {}
             log = self.control.state / "proxy" / "requests.jsonl"
@@ -1048,7 +1056,13 @@ class Console:
             if usage is not None:
                 out.append(f"<p>Usage is the account's, as each agent's status line last wrote it (the agents share one account, so the rows differ only by when they were written): the share of the 5-hour and the 7-day limit used. It is written by the agent and not checked by the lab; the lab itself pauses all agents at <code>usage.pause_at</code>. Read by the lab as of {t(kept[0]) if kept else 'no time yet (nothing has been read since the lab manager started)'}; it reads every {POLL_S:g} s while agents run and the lab is not paused.</p>")  # fmt: skip
             out.append(f"<table><tr><th>agent</th><th>role</th><th>state</th><th>last activity</th><th>refusals (counts only)</th>{'<th>usage, 5-hour / 7-day (written by the agent)</th>' if usage is not None else ''}<th></th></tr>")  # fmt: skip
-            for agent, r in records.items():
+            for agent in sorted(
+                {*records, *errors}
+            ):  # an agent whose record fails to load is listed too, unless its folder has no ``resume.json`` yet
+                r = records.get(agent)
+                state = self.session_state(agent, r, records)
+                if r is None and state != UNREADABLE:
+                    continue
                 counts = (
                     ", ".join(
                         f"{k} {n}" for k, n in sorted(refusals.get(agent, {}).items())
@@ -1058,8 +1072,7 @@ class Console:
                 buttons = ("pause", "stop", "resume") + (
                     ("replace",) if role_of(agent) == "student" else ()
                 )
-                state = self.session_state(agent, r, records)
-                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(state)}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons)}</td></tr>")  # fmt: skip
+                out.append(f"<tr><td>{t(agent)}</td><td>{t(role_of(agent))}</td><td>{t(state)}</td><td>{t(last.get(agent, 'none'))}</td><td>{t(counts)}</td>{('<td>' + (t(f'{u.five_hour.used_percentage:g}% / {u.seven_day.used_percentage:g}%, read {u.at}') if (u := usage.get(agent)) else 'none') + '</td>') if usage is not None else ''}<td>{form('/agent', {'agent': agent}, '', buttons) if r else ''}</td></tr>")  # fmt: skip  # a command on an unreadable record would answer an error that names the file's path
             out.append("</table>")
             slots = len(
                 {a.split("-")[0] for a in records if role_of(a) == "student"}
@@ -1073,7 +1086,7 @@ class Console:
         elif page == "/leaderboard":
             for p in list_records(sub.notebook, Problem):
                 out.append(f"<h2>{t(p.id)}</h2><table><tr><th>rank</th><th>candidate</th><th>approach</th><th>status</th><th>full score (rounded to delta)</th><th>working mean</th></tr>")  # fmt: skip
-                out += [f"<tr><td>{t(r['rank'])}</td><td>{t(r['candidate']) if r['status'] == 'under_evaluation' else self.link(r['candidate'])}</td><td>{t(r['approach'])}</td><td>{t(r['status'])}</td><td>{t(r['full_rounded'])}</td><td>{t(r['working_mean'])}</td></tr>" for r in self.flow.trials.ranked(p.id)]  # fmt: skip
+                out += [f"<tr><td>{t(r['rank'])}</td><td>{t(r['candidate']) if r['status'] == 'under_evaluation' else self.link(r['candidate'])}</td><td>{self.link(r['approach'])}</td><td>{t(r['status'])}</td><td>{t(r['full_rounded'])}</td><td>{t(r['working_mean'])}</td></tr>" for r in self.flow.trials.ranked(p.id)]  # fmt: skip
                 out.append("</table>")
         elif page == "/digest":
             q = query.get("q", "")
@@ -1138,7 +1151,7 @@ class Console:
         Every unknown id, a hidden run's included, gets the same ``no such page`` as a malformed one, so the two
         cannot be told apart (as ``get_trial`` answers). The result has ``files`` (a list of ``{"trials", "names"}``,
         one :class:`autoresearch.rread.Child` each: one per configuration, so a child's output stays under
-        ``rread.OUTPUT_CAP``; console plan R6), ``threads`` (the_lab.api thread ids: the meeting's own, or those of the questions waiting for the professor, whose follow-ups ``/needs`` shows), ``events`` (read the journal), ``scores`` (the visible runs whose score records the dashboard and the experiments list read) and ``outputs`` (the dashboard's storage line).
+        ``rread.OUTPUT_CAP``; console plan R6), ``threads`` (the_lab.api thread ids: the meeting's own, or those of the questions waiting for the professor, whose follow-ups ``/needs`` shows), ``events`` (read the journal), ``scores`` (the visible runs whose score records the dashboard and the experiments list read), ``outputs`` (the dashboard's storage line) and ``diffs`` (``(baseline commit, candidate commit)`` pairs whose code change an approach's page shows).
         """
         sub, rec = self.sub, cache(partial(list_records, self.sub.notebook))
         if page in ("/", "/experiments") and ident is None:
@@ -1174,7 +1187,8 @@ class Console:
         if page == "/meetings" and (found := [r for cls in (ThreadRequest, Question, Meeting) for r in rec(cls) if r.id == ident]):  # fmt: skip
             return {"threads": [int(found[0].thread_id)] if found[0].thread_id else []}
         if page == "/experiments" and (subject := self.subject(ident, rec)) is not None:
-            return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]]}  # fmt: skip
+            base, candidates = self.approach_candidates(subject[0], rec)
+            return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]], "diffs": [(base, c.commit) for c in candidates] if base else []}  # fmt: skip
         raise Refused(404, "no such page")
 
     def thread(self, number: int | str) -> list[dict]:
@@ -1208,9 +1222,15 @@ class Console:
         Returns
         -------
         dict
-            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``threads`` ({thread id: the_lab.api's answer}, the ones that could be read), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first), ``scores`` (``read_once``'s seed: ``{("score", trial): record}``), ``outputs_kept`` (bytes, when asked) and ``notes`` (what could not be read, for the page to say).
+            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``threads`` ({thread id: the_lab.api's answer}, the ones that could be read), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first), ``scores`` (``read_once``'s seed: ``{("score", trial): record}``), ``outputs_kept`` (bytes, when asked), ``diffs`` ({(baseline, candidate commit): the code change between them}, from the lab's project clone by :func:`~autoresearch.git_fetch.lab_git`, only for commits that are full hexadecimal ids) and ``notes`` (what could not be read, for the page to say).
         """
-        out: dict[str, Any] = {"trials": {}, "threads": {}, "events": [], "notes": []}
+        out: dict[str, Any] = {
+            "trials": {},
+            "threads": {},
+            "events": [],
+            "notes": [],
+            "diffs": {},
+        }
         if (
             wanted.get("files")
             and self.stuck is not None
@@ -1244,6 +1264,18 @@ class Console:
                 out["outputs_kept"] = self.sub.outputs_kept()
         except OSError as error:
             out["notes"].append(f"The size of the kept outputs could not be read ({type(error).__name__}).")  # fmt: skip
+        for base, commit in wanted.get("diffs", []):
+            try:
+                if not (HEX40.fullmatch(base) and HEX40.fullmatch(commit)):
+                    raise ValueError("not a commit id")
+                out["diffs"][base, commit] = lab_git(self.sub.root / "project", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--")  # fmt: skip
+            except (
+                RuntimeError,
+                OSError,
+                ValueError,
+                subprocess.SubprocessError,
+            ) as error:  # the note names the error's type only: git's own message holds a path
+                out["notes"].append(f"The code change of commit {commit[:12]} could not be read ({type(error).__name__}).")  # fmt: skip
         for number in wanted.get("threads", []):
             try:
                 out["threads"][number] = self.thread(number)
@@ -1297,13 +1329,20 @@ class Console:
         session record, so a successor the lab has not created yet (the old student is still winding down) is marked. A successor whose
         ``resume.json`` exists but is not in ``made`` is corrupt and will not be started: ``Sessions.create`` writes that file last, so a
         folder without it is a successor still being made, and :meth:`~autoresearch.sessions.Sessions.load` reports both as errors. ``record`` is
-        ``None`` for a student without a session.
+        ``None`` for an agent that has none in ``made``: its state is :data:`UNREADABLE` if its ``resume.json`` exists (the file cannot be read), else ``no session``.
         """
+        written = lambda a: (self.control.state / "agents" / a / "resume.json").exists()  # noqa: E731  # the one place that spells the path
         if record is None:
-            return "no session"
+            return UNREADABLE if written(agent) else "no session"
         if record.state == "replaced" and role_of(agent) == "student":
             new = Sessions.successor(agent)
-            where = "" if new in made else " (its session record cannot be read; it will not be started)" if (self.control.state / "agents" / new / "resume.json").exists() else " (not yet made)"  # fmt: skip
+            where = (
+                ""
+                if new in made
+                else f" ({UNREADABLE})"
+                if written(new)
+                else " (not yet made)"
+            )
             return f"replaced by {new}{where}: {REPLACE_CAUSES.get(record.stop_reason, 'the cause was not recorded')}"  # fmt: skip
         return f"{record.state} {stop_reason_of(record) or ''}"
 
@@ -1312,6 +1351,18 @@ class Console:
         sessions, _ = self.control.sessions.load()
         found = {a for a in sessions if role_of(a) == "student"} | {a.student for a in rec(Approach)} | {s for p in rec(Problem) for s in self.sub.allocations(p.id)}  # fmt: skip
         return {s: sessions.get(s) for s in sorted(found)}
+
+    def approach_candidates(self, record: Approach | Problem, rec: Callable[[type], list]) -> tuple[str | None, list[Candidate]]:  # fmt: skip
+        """Return the baseline commit of an approach's problem and the candidates nominated from the approach, in number order; ``(None, [])`` for a problem's own page.
+
+        The one source for :meth:`wanted` (which diffs to read) and :meth:`experiment` (which blocks to write).
+        """
+        if not isinstance(record, Approach):
+            return None, []
+        base = next(
+            (p.baseline_commit for p in rec(Problem) if p.id == record.problem), None
+        )
+        return base, [c for c in self.flow.trials.candidates(record.problem) if c.approach == record.id]  # fmt: skip
 
     def subject(
         self, ident: str, rec: Callable[[type], list]
@@ -1880,12 +1931,20 @@ class Console:
                 ]  # an ended approach: the report that ended it comes first
                 out.append(f'<div class="agent"><p class="by">report {t(report.id)} ({t(report.stage)}) that ended the approach, marked {t(d.value)}; written by {t(report.originator)}, not checked by the lab</p><p>{t(self.flow.fill(report.claim))}</p>{t(self.flow.fill(report.summary), True)}</div>')  # fmt: skip
             out.append(self.summary(record, e["summary_due"], rec))
-            ranked = [
-                c
-                for c in self.flow.trials.ranked(record.problem)
-                if c["approach"] == ident
-            ]
-            out.append("<h2>Candidates</h2><table><tr><th>candidate</th><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr>" + "".join(f"<tr><td>{t(c['candidate']) if c['status'] == 'under_evaluation' else self.link(c['candidate'])}</td><td>{t(c['status'])}</td><td>{fmt(c['full_rounded'])}</td><td>{fmt(c['working_mean'])}</td></tr>" for c in ranked) + "</table>")  # fmt: skip
+            base, candidates = self.approach_candidates(record, rec)
+            rows, audits = {x["candidate"]: x for x in self.flow.trials.ranked(record.problem)}, rec(Audit)  # fmt: skip
+            out.append("<h2>Candidates</h2>" + ("" if candidates else "<p>No candidate has been nominated from this approach.</p>"))  # fmt: skip
+            for c in candidates:  # only ``commit`` and ``trials`` of the record, never its hidden fields; status and score come from ``ranked`` (R-VIEW: released only)
+                row, diff = rows[c.id], reads.get("diffs", {}).get((base, c.commit))
+                marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(audits_of(r, audits))}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
+                out.append(
+                    f"<article><h3>{t(c.id) if row['status'] == 'under_evaluation' else self.link(c.id)}</h3>"
+                    f"<table><tr><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr><tr><td>{t(row['status'])}</td><td>{fmt(row['full_rounded'])}</td><td>{fmt(row['working_mean'])}</td></tr></table>"
+                    f"<p>Commit <code>{t(c.commit[:12])}</code>. Tested against: {t(row.get('compared_with', 'not recorded'))}. Nominated trials: {', '.join(self.link(x) for x in c.trials)}.</p>"
+                    f"{marks or '<p>No report names this candidate yet.</p>'}"
+                    f"<details><summary>Code change from the problem's baseline commit to this commit</summary><p class=\"by\">written by {t(record.student)}, not checked by the lab</p>"
+                    f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff or 'no difference') + '</pre>'}</details></article>"
+                )  # fmt: skip
         out.append("<h2>Configurations, newest first</h2>")
         for c, table in zip(configurations, tables, strict=True):
             r = sub.runs[c["trials"][0]]

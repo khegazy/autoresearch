@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import subprocess
 
 import pytest
 from autoresearch import console, rread
@@ -18,21 +20,30 @@ from autoresearch.lab_view import ADDRESSED, LabView
 from autoresearch.pings import emit
 from autoresearch.records import (
     Approach,
+    Audit,
+    Candidate,
     Checkpoint,
     Direction,
     IdeaNote,
     Problem,
+    Rederived,
+    Report,
     Request,
+    append_decision,
     find_record,
     list_records,
+    record_sha256,
     write_record,
+    write_state_json,
 )
 from autoresearch.show import CONSOLE_CSP
 
 from helpers import (
+    GIT_IDENTITY,
     HIDDEN_SCORE,
     PROXY_AGENTS,
     SUBMISSION_LAB,
+    init_project,
     plant_hidden,
     plant_lab,
     serve_threads,
@@ -58,6 +69,36 @@ def rig_for(tmp_path, monkeypatch, who="professor", lab=None):
     rig.control.sessions.api = lab.thread_client
     assert rig.login().status_code == 303
     return rig
+
+
+def git_lab(tmp_path, change="answer = 42\n"):
+    """The planted lab with a real project clone, for the approach page's candidate block.
+
+    ``P-001`` gets a baseline commit (``m.py``); the released candidate ``C-P-001-01`` of ``A-001`` names a second commit that adds ``feature.py``
+    with the text ``change`` and the trials ``x0`` and ``x1``; the report ``RP-002`` names it, is marked ``accepted_by_postdoc`` and has a passed
+    audit with one re-derived cell that does not match. Return ``(lab, baseline commit, candidate commit)``.
+    """
+    lab = plant_lab(tmp_path)
+    base, repo, env = (
+        init_project(lab, {"m.py": "x = 1\n"}),
+        lab.root / "project",
+        {**os.environ, **GIT_IDENTITY},
+    )
+    (repo / "feature.py").write_text(change)
+    for args in (["add", "-A"], ["commit", "-q", "-m", "candidate"]):
+        subprocess.run(["git", "-C", repo, *args], check=True, env=env)
+    commit = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True, text=True, env=env).stdout.strip()  # fmt: skip
+    problem, body = find_record(lab.notebook, Problem, "P-001")
+    write_record(
+        lab.notebook, problem.model_copy(update={"baseline_commit": base}), body
+    )
+    path = lab.view.trials.candidate_dir / "P-001" / "C-P-001-01.json"
+    write_state_json(path, Candidate.model_validate_json(path.read_bytes()).model_copy(update={"commit": commit, "trials": [lab.trials["x0"], lab.trials["x1"]], "compared_with": "baseline"}), overwrite=True)  # fmt: skip
+    lab.write_report("RP-002", created_at="2026-12-14T10:00:00Z", candidates=["C-P-001-01"], claim="CLAIM-OF-RP-002", summary="SUMMARY-OF-RP-002")  # fmt: skip
+    report, body = find_record(lab.notebook, Report, "RP-002")
+    append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-002", value="accepted_by_postdoc", verdict="good", record_sha256=record_sha256(report, body))  # fmt: skip
+    write_record(lab.notebook, Audit(id="AU-0001", originator="skeptic-RP-002", created_at="2026-12-14T10:00:00Z", method_vs_code="AUDIT-PROSE", config_check="c", verdict="pass", target="RP-002", skeptic="skeptic-RP-002", rederived=[Rederived(cell="c", reported="1", recomputed="2", match=False)]), "body")  # fmt: skip
+    return lab, base, commit
 
 
 def crawl(rig):
@@ -813,3 +854,45 @@ def test_problem_view_without_a_student_is_the_problems_own_view(tmp_path):
         whole["pool_left"] == mine["pool_left"]
         and whole["next_trial_blocked_by"] is None
     )
+
+
+# ------------------------------------------------------------------------------ checking a candidate by hand (D-285)
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_the_approach_page_shows_what_a_candidate_is_and_the_leaderboard_links_its_approach(
+    tmp_path, monkeypatch, who
+):
+    """Its commit, its nominated trials (linked), the reports that name it with their marks and audit counts, and the code change."""
+    lab, base, commit = git_lab(tmp_path)
+    rig = rig_for(tmp_path, monkeypatch, who, lab=lab)
+    page = rig.get("/experiments/A-001")
+    assert page.status_code == 200
+    text = page.text
+    assert f"<code>{commit[:12]}</code>" in text and commit not in text and base not in text  # fmt: skip
+    assert all(f'href="/trials/{lab.trials[x]}"' in text for x in ("x0", "x1")) and f'href="/trials/{lab.trials["x2"]}"' not in text.split("Configurations")[0]  # fmt: skip
+    assert "Report RP-002 (screen): mark accepted_by_postdoc; audit: " in text and "(cells not matching: 1, comparisons with unequal compute: 0)" in text  # fmt: skip
+    assert (
+        "CLAIM-OF-RP-002" in text and "AUDIT-PROSE" not in text
+    )  # the claim under its writer's name; the audit's prose is the owner's page
+    assert "<details>" in text and "+answer = 42" in text and "feature.py" in text and "m.py" not in text.split("<details>")[1]  # fmt: skip
+    assert (
+        "<td>accepted</td><td>-1.5</td>" in text and "Tested against: baseline." in text
+    )
+    assert 'href="/experiments/A-001"' in rig.get("/leaderboard").text
+
+
+def test_agent_code_in_the_diff_is_escaped(tmp_path, monkeypatch):
+    lab, _, _ = git_lab(tmp_path, change="<script>alert(1)</script>\n")
+    text = rig_for(tmp_path, monkeypatch, lab=lab).get("/experiments/A-001").text
+    assert "+&lt;script&gt;alert(1)&lt;/script&gt;" in text and "<script" not in text
+
+
+def test_the_standins_approach_page_is_the_same_with_and_without_hidden_runs(
+    tmp_path, monkeypatch
+):
+    lab, _, _ = git_lab(tmp_path)
+    rig = rig_for(tmp_path, monkeypatch, "stand_in", lab=lab)
+    before = rig.get("/experiments/A-001").text
+    plant_hidden(lab)
+    assert rig.get("/experiments/A-001").text == before and not HIDDEN_ID.search(before)  # fmt: skip

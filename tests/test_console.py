@@ -117,6 +117,7 @@ class FakeControl:
             "postdoc": SimpleNamespace(state="running", stop_reason=None),
             "student1-g1": SimpleNamespace(state="paused", stop_reason="owner_pause"),
         }
+        self.errors = {}  # ``Sessions.load``'s second value: ``{agent: ResumeRecordError}`` for every folder whose record did not load; a test sets it
         self.slots = (
             {r: [] for r in CHECKER_ROLES},
             {r: [] for r in CHECKER_ROLES},
@@ -125,7 +126,7 @@ class FakeControl:
             root=lab.private
             / "sessions",  # the agents' homes: ``root/agents/<agent>/home``
             checker_slots=lambda records: self.slots,
-            load=lambda: (records, {}),
+            load=lambda: (records, self.errors),
             api=lab.api.client,
             lab_manager_api_id=lambda: "api-lab-manager",
             read_record=lambda agent: SimpleNamespace(lab_api_agent_id="api-" + agent),
@@ -957,6 +958,40 @@ def test_an_unreadable_successor_record_is_not_reported_as_not_yet_made(rig):
         state="running", stop_reason=None
     )  # once it is valid, nothing is said
     assert agents().startswith("replaced by student1-g5:")
+
+
+def test_an_agent_whose_record_cannot_be_read_has_a_row_with_no_form_and_an_agent_still_being_made_has_none(
+    rig,
+):
+    """D-285: a folder with a corrupt ``resume.json`` is listed, its state says so on the three pages and no command is offered on it; a folder without the file is an agent still being made. The student-slot count is unchanged."""
+    records, errors = rig.control.sessions.load()
+    records.pop("student1-g1")  # it has an approach (A-001) but no readable record
+    made, broken = rig.control.state / "agents" / "student1-g2", rig.control.state / "agents" / "student1-g1"  # fmt: skip
+    for folder in (made, broken):
+        folder.mkdir(parents=True)
+        errors[folder.name] = ResumeRecordError(
+            f"{folder / 'resume.json'}: cannot be read"
+        )
+    row = lambda: re.search(r"<tr><td>student1-g1</td>.*?</tr>", rig.get("/agents").text, re.S)  # noqa: E731  # fmt: skip
+    assert (
+        row() is None and "student1-g2" not in rig.get("/agents").text
+    )  # no file yet: agents still being made
+    for path in ("/", "/students/student1-g1"):
+        assert "no session" in rig.get(path).text and console.UNREADABLE not in rig.get(path).text, path  # fmt: skip
+    (broken / "resume.json").write_text("{not json")
+    (made / "x").write_text("")  # a file other than ``resume.json`` does not count
+    assert console.UNREADABLE in row()[0] and not re.search(
+        r"<form|<button|resume\.json", row()[0]
+    )
+    assert "student1-g2" not in rig.get("/agents").text
+    for path in ("/", "/students/student1-g1"):
+        assert console.UNREADABLE in rig.get(path).text, path
+    assert (
+        "The lab has 0 student slots" in rig.get("/agents").text
+    )  # the count is of the valid records only (the one student record was dropped)
+    records["student1-g1"] = SimpleNamespace(state="paused", stop_reason="owner_pause")
+    errors.clear()
+    assert console.UNREADABLE not in rig.get("/agents").text and "<form" in row()[0]
 
 
 def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):

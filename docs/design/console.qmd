@@ -39,7 +39,7 @@ Revision 1) sit beside the Phase 1 pages; what each shows is in [the user page](
 | `/` dashboard | `Console.dashboard` | Records, `LabView.student_view` once per student, `problem_view(p, None)`, `LabView.ideas`, `TrialTools.score` and `working_mean`. |
 | `/needs` | `Console.needs` (and the old page code in `render`) | Records and decisions, as the old front page did. |
 | `/students/<agent>` | `Console.student_page` | `student_view`, the approach notes, `Console.summary`. |
-| `/experiments`, `/experiments/<A-id or P-id>` | `Console.experiments`, `Console.experiment` | `Submission.approach_trials(ident, VISIBLE_KINDS)` (`Console.subject`), `Console.configurations`, `Console.seed_table` (`summarize`, `moments`), `Console.curves` (`rread` mode `series`). |
+| `/experiments`, `/experiments/<A-id or P-id>` | `Console.experiments`, `Console.experiment` | `Submission.approach_trials(ident, VISIBLE_KINDS)` (`Console.subject`), `Console.configurations`, `Console.seed_table` (`summarize`, `moments`), `Console.curves` (`rread` mode `series`). An approach's page also reads each candidate (`Console.approach_candidates`: `TrialTools.candidates` and `ranked`, and the problem's baseline commit); of a candidate record it takes only `commit` and `trials`, and the status, rounded score and reference from `ranked` (R-VIEW). The code change, `git diff --stat --patch <baseline> <commit>` in the lab's project clone through `lab_git`, is read outside the lab's lock by `Console.read` (ids checked as 40 hexadecimal digits first; a failure is a note on the page, never an error page). |
 | `/trials/<T-id>` | `Console.trial_page` | The run's records, `TrialTools.score`, `rread` modes `series` and `tail`. |
 | `/meetings`, `/meetings/<R-id, Q-id or M-id>` | `Console.meetings` | Records, and for an `M-id` the sections of the meeting's file; the thread with `GET /api/v1/threads/{id}?peek=1&limit=50`, 5 s timeout. |
 | `/timeline` | `Console.timeline` | The journal (`events.jsonl`), read outside the lock. |
@@ -73,6 +73,14 @@ SVG charts, the queue's and a trial's holds (`waiting_for`), every "blocked by" 
 an owner class, repeated `trial.state` events, the batch id of a due summary, and the direction
 form.
 
+**A candidate on its approach's page** (D-285). Each candidate of the approach has a block. Of the candidate's record the page takes
+`commit` and `trials` and nothing else: never `challenger_runs`, `best_runs`, `seed_reruns`, `statistic`, `bound` or `evaluated_at`
+(the last would show how long the hidden runs took). Its status, rounded score and the reference it was tested against come from
+`TrialTools.ranked`, the leaderboard's one source, so a candidate that is not released shows `under_evaluation` and no score. The
+reports that name it show the mark now current, their claim and summary through `Console.by`, and the outcome of their audits through
+`Console.audit_outcome`, the heading `/needs` uses. So the stand-in's approach page is the same, byte for byte, whether the hidden runs
+of a candidate exist, have started or have ended, until its verdict is released (`tests/test_console_hidden.py`).
+
 **Hidden numbers after release** (owner question Q-UI-3, answer (b); decision D-076). The owner's console, and
 never the stand-in's, shows a candidate's hidden numbers once its verdict is released. The rules:
 
@@ -84,7 +92,7 @@ never the stand-in's, shows a candidate's hidden numbers once its verdict is rel
    stand-in's console) `Console.wanted` raises the 404 `no such page` that any unknown page gets, so the status,
    headers and body are identical, and the answer does not say whether the candidate exists, whether hidden runs
    exist or how many. No page the stand-in can read links to it: `Console.link` does not link a candidate id for the
-   stand-in, and the owner's candidate tables link only released candidates.
+   stand-in, and the owner's candidate blocks and leaderboard rows link only released candidates.
 2. **What it shows.** One row per hidden run (arm, case as the run's overrides, seed, run id and score of
    `acceptance.primary_score`; each run is one case and one seed). For each arm, the mean and sample standard
    deviation of the run scores and of the per-seed mean log scores (the acceptance rule's own variable). The test's
