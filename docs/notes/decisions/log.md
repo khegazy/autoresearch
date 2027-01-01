@@ -5910,6 +5910,10 @@ quiet moment instead.
   of the same read (the page lacked the operating-system error of the thread read and the error of an asker id that
   is no agent's, which no lab can produce today because only the postdoc asks); both now catch the same. One new test
   case guards nothing this change altered; it is kept as extra cover.
+- **After the automated checks.** One existing test failed in the full suite, which no local run or review had
+  included: the stand-in's whole scenario against the real console (`tests/test_rehearsal.py`). Its stand-in lab server
+  did not serve the question's thread, so under the answer rule the question stayed open. The test now serves the
+  thread as the real server does; no code changed.
 - **Known limits, left as they are.** Marking a digest read is dated now as well, so marking an older digest, or a digest
   while a memo is written, can hide the newer one; this was so before this entry. A student's one-line claim is cut to
   200 characters before the console sees it, so a placeholder cut in the middle stays as typed. A question stays open
