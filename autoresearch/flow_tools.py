@@ -98,6 +98,7 @@ from autoresearch.records import (
     approach_ends,
     current_mark,
     disowned_items,
+    finished_problems,
     glob_records,
     ident,
     list_records,
@@ -1939,6 +1940,7 @@ class FlowTools:
         """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2).
 
         A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its request is closed first, and its student is told (``request.replied``, as ``agree_approach`` tells it): no new approach starts on it, and no ``method_disagreement`` is raised.
+        While a ``problem_finished`` request of the note's problem is still open (``finished_problems(..., None)``), the window is held (D-286): the note stays ``proposed`` and no disagreement is written, so no approach starts on a problem that is about to be closed. A rejection or a send back ends the hold, and the window then expires as usual.
         """
         proposed = [
             a
@@ -1953,6 +1955,7 @@ class FlowTools:
             if e["event"] == "approach.proposed"
         }
         finished = self.sub.closed_problems()
+        deciding = finished_problems(self.sub.approvals(), None)
         for approach in proposed:
             if approach.problem in finished:
                 note = Amendment(at=utc_now(), text=f"{approach.problem} was finished before {approach.id} was agreed, so it is abandoned", reason="the problem was finished")  # fmt: skip
@@ -1960,7 +1963,8 @@ class FlowTools:
                 self.rewrite(approach.model_copy(update={"status": "abandoned", "amendments": [*approach.amendments, note]}))  # fmt: skip
                 emit(self.sub.events, "request.replied", approach.id, f"{approach.id} is abandoned: {approach.problem} was finished before it was agreed; ask the postdoc for work on another problem", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip
             elif (
-                approach.id in since
+                approach.problem not in deciding
+                and approach.id in since
                 and self.view.postdoc_turns(since[approach.id])
                 >= self.sub.lab.communication.objection_turns
             ):
@@ -3138,7 +3142,7 @@ class FlowTools:
         the audit of the report, or of a released gap-flagged candidate it names, is written (:func:`unaudited`). A failed audit does not block; the
         event is then urgent (``data.audit_failed``). It is refused with ``review_failed``, ``review_pending`` or ``unreviewed`` until every trial commit of the report is
         covered by a passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``), or with a report
-        that names no trial and no candidate (``unreviewed``), an acceptance is refused too. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused.
+        that names no trial and no candidate (``unreviewed``), an acceptance is refused too, except a closing report (``stage`` ``close``) of an approach that, in the lab's records, never ran a trial (a trial cancelled or rejected before it started does not count, :meth:`~autoresearch.submission.Submission.cancelled_unstarted`) and has no candidate: it claims no result, so it needs no review, and the approach it ends can end (D-286). The report's own lists do not decide this; a closing report that names nothing while the approach ran a trial is refused with ``unreviewed``. Such an acceptance takes the verdict ``bad`` and no ``affects_others`` (``invalid`` otherwise). A closing report that names a trial is held to the review as any report is. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused.
 
         From phase 3, ``affects_others`` (an acceptance only; Plan L516) is stored in the report and files a request for a live meeting with the professor
         (:meth:`~autoresearch.meetings.Meetings.request_professor_meeting`, ``result_review``, the lab writing the six sections) before the mark is written, so a request
@@ -3177,9 +3181,19 @@ class FlowTools:
                 )
             # every commit the report rests on, the trials' and the candidates', is covered by a passed review, not the report's own review alone
             # (spec Sec. 5.5.3, item 2); a stored ``Candidate.review`` is not trusted
-            if not (commits := [sub.runs[t].commit for t in report.trial_ids] + [known[c].commit for c in report.candidates]):  # fmt: skip
-                raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate")  # fmt: skip
-            sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
+            commits = [sub.runs[t].commit for t in report.trial_ids] + [known[c].commit for c in report.candidates]  # fmt: skip
+            if commits:
+                sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
+            else:
+                # The report names nothing. Only a closing report of an approach that never ran a trial and has no candidate, by the lab's records and not the
+                # report's lists, claims no result and needs no review (D-286). A trial that was started counts, whatever its result, and so does (fail closed)
+                # one that failed at an unknown point; a trial rejected, or cancelled before it started, produced nothing to review.
+                ran = [t for t in sub.approach_trials(report.approach, frozenset({"agent"})) if sub.state(t) != "rejected" and not sub.cancelled_unstarted(t)] + [c.id for c in self.trials.candidates() if c.approach == report.approach]  # fmt: skip
+                if report.stage != "close" or ran:
+                    raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate" + (f"; {report.approach} has {ran[0]}, so the report must name the approach's trials and candidates, so that their code is reviewed" if report.stage == "close" else ""))  # fmt: skip
+                # no result to call good or to bring to a meeting; ``bad`` puts the approach on the console's revisit list
+                if a.verdict != "bad" or a.affects_others:
+                    raise Refusal("invalid", f"{report.id} is a closing report of an approach that ran no trial, so it claims no result: accept it with the verdict bad and without affects_others, or return it")  # fmt: skip
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
         if a.affects_others:

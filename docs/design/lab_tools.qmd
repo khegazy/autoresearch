@@ -254,6 +254,9 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 - **Postdoc turns** come from the journal event `postdoc.turn`; an objection window also ends
   without objections (`student_choice_stands`); the `method_disagreement` decision and event are
   written only if there are objections.
+  While a `problem_finished` request for the note's problem is still open, the window is held: the note stays
+  `proposed` and no disagreement is written. If the professor approves, the lab abandons the note; if he rejects or
+  sends back, the window expires at the next step as usual (D-286).
 - **Candidates:** the hidden case folder is `<private>/hidden/<case_set>` with `cases.yaml`, `inputs/` and
   `refs/`; both arms run every case with hidden seeds `0..k-1`; `acceptance.delta` is returned as `required_effect`; the record adds `challenger_runs`
   and `best_runs`. **Question** (folder and `delta`).
