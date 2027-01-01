@@ -467,7 +467,10 @@ def test_a_student_that_moved_to_the_problem_its_own_waits_on_keeps_its_session_
         ["A-001"],
     )
     if waits:  # the owner's one exception (Q-PLAN-10 (c), R5-30): no marker, so the lab does not replace it
-        assert "you keep this session: P-001 waited on P-002" in got["session"]
+        assert (
+            "you keep this session: a problem you left waited on P-002"
+            in got["session"]
+        )
         assert not marker.exists() and STUDENT not in lab.view.finished_students()
         assert (
             lab.view.stop(lab.agent)["decision"] == "block"
@@ -611,3 +614,22 @@ def test_the_note_of_another_problem_does_not_write_the_marker_while_the_note_af
     assert "A-001" in lab.view.stop(lab.agent)["reason"]
     last = lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
     assert "next" not in last and lab.sub.leaving(STUDENT) and lab.view.stop(lab.agent)["decision"] == "allow"  # fmt: skip
+
+
+def test_a_student_that_keeps_its_session_is_never_told_that_the_lab_replaces_it(tmp_path):  # fmt: skip
+    """A move that keeps the session with two notes owed (P-001 waits on P-002; A-003 on P-003 was stopped): neither answer says the lab replaces the student."""
+    lab = moving(tmp_path)
+    assert lab.call(POSTDOC, "set_waiting", **WAIT)["ok"]
+    third, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, third.model_copy(update={"id": "A-003", "problem": "P-003", "status": "abandoned"}), body)  # fmt: skip  # as a stop leaves it (D-283)
+    write_record(lab.notebook, lab.sub.find(Problem, "P-001")[0].model_copy(update={"id": "P-003", "waits_on": []}))  # fmt: skip
+    lab.sub.ready.add("P-003")
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-003", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    assert propose(lab)["ok"] and answer(lab)["ok"]
+    [move] = list_records(lab.notebook, Move)
+    assert move.keeps_session and move.notes_due == ["A-001", "A-003"], move
+    first = lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
+    assert first["next"] == "write the handoff note for A-003 (P-003) too; you keep this session after the last note", first  # fmt: skip
+    last = lab.call(lab.agent, "write_handoff", approach="A-003", **NOTE)
+    assert last["session"] == "you keep this session: a problem you left waited on P-002 when you moved there" and "next" not in last, last  # fmt: skip
+    assert not lab.sub.leaving(STUDENT)

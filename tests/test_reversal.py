@@ -845,6 +845,13 @@ def test_two_ended_approaches_on_two_problems_owe_two_notes_asked_for_one_after_
     assert notes(lab) == {"P-001": ("student1-g1", "A-001"), "P-002": ("student1-g1", "A-002")}  # fmt: skip
     again = lab.flow.write_handoff(student, handoff_note("A-002"))  # a call after the marker is not refused: it rewrites the note and the marker, as before D-286  # fmt: skip
     assert again == last and lab.sub.leaving("student1-g1") and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+    planted(lab, "A-003", "student1-g1", 7, state="running", batch="B-000009")  # an approach that ends after the marker, with a trial in flight: no note is asked for it (known limit, D-286)  # fmt: skip
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-003", value={"node_hours_milli": 0, "trials": 0}, reason="late")  # fmt: skip
+    shown = {
+        a["approach"]: a["task"]
+        for a in lab.view.student_view("student1-g1")["approaches"]
+    }
+    assert "student1-g1" not in lab.view.finished_students() and shown["A-003"] == "done; waiting to be replaced", shown  # fmt: skip
     assert asked["reason"] == "Write the handoff note for A-001 on P-001 (you owe notes on 2 problems, one after the other): call write_handoff" + ("" if how == "marks" else ended) + "."  # fmt: skip
 
 

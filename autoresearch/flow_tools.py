@@ -1861,7 +1861,7 @@ class FlowTools:
             raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
         due = [sub.find(Approach, x)[0] for m in sub.owed_notes(agent.lab_id) for x in m.notes_due] + [x for x, _ in sub.unwritten_notes(agent.lab_id) if x.id not in sub.notes_written(agent.lab_id)]  # fmt: skip  # not the approach that ``unwritten_notes`` asks for again after a crash (its note is recorded)
         rest = list({x.id: x for x in due if x.problem != approach.problem}.values())  # read before this note is written: the notes still owed for other problems, after a move (``owed_notes``) or at an approach's end (``unwritten_notes``, D-286); none means this is the last, and the marker, with it the replacement, comes now  # fmt: skip
-        then = {"next": f"write the handoff note for {', '.join(f'{x.id} ({x.problem})' for x in rest)} too; the lab replaces you after the last note"} if rest else {}  # fmt: skip
+        then = {"next": f"write the handoff note for {', '.join(f'{x.id} ({x.problem})' for x in rest)} too; " + ("you keep this session after the last note" if any(m.keeps_session for m in sub.owed_notes(agent.lab_id)) else "the lab replaces you after the last note")} if rest else {}  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
         sub.notes_written(agent.lab_id, add=[a.id for a in list_records(sub.notebook, Approach) if a.student == agent.lab_id and a.problem == approach.problem and a.id in ends])  # fmt: skip  # this note covers every approach of the caller that has ended on the problem by now; one that ends later is owed its own
@@ -1872,7 +1872,7 @@ class FlowTools:
             settled = moved.model_copy(update={"notes_due": [x for x in moved.notes_due if x not in done], "noted": [*moved.noted, *done]})  # fmt: skip
             if settled.notes_due or moved.keeps_session:
                 self.rewrite(settled)
-                return {"handoff": record.id, "path": record_path(record), **then, **({} if settled.notes_due else {"session": f"you keep this session: {approach.problem} waited on {moved.to_problem} when you moved there"})}  # fmt: skip
+                return {"handoff": record.id, "path": record_path(record), **then, **({} if settled.notes_due else {"session": f"you keep this session: a problem you left waited on {moved.to_problem} when you moved there"})}  # fmt: skip
         # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
         if not rest:
             marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
@@ -1979,7 +1979,7 @@ class FlowTools:
                 and self.view.postdoc_turns(since[approach.id])
                 >= self.sub.lab.communication.objection_turns
             ):
-                emit(self.sub.events, "request.replied", approach.id, f"the objection window on {approach.id} has ended; your choice stands, so you can start work on it", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip  # before the status change, so a crash repeats the news and never loses it: the student may be resting (``LabView.stop``) and nothing else wakes it
+                emit(self.sub.events, "request.replied", approach.id, f"the objection window on {approach.id} has ended; your choice stands, so you can start work on it", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip  # before the status change, so a crash repeats the news and never loses it: the student may be resting (``LabView.stop``) and nothing else wakes it. The cost: if the rewrite keeps failing (the record cannot be written, the notebook commit fails), the news is emitted again at every step and wakes the student anew each time
                 self.rewrite(
                     approach.model_copy(update={"status": "student_choice_stands"})
                 )
