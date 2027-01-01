@@ -576,6 +576,16 @@ def test_lab_git_never_looks_for_a_repository_above_its_folder(tmp_path):
         inner
     )
     assert lab_git(bare, "rev-parse", "--is-bare-repository") == "true"
+    colon = (
+        tmp_path / "a:b" / "repo"
+    )  # a colon splits the ceiling list: git would ignore the pieces and climb
+    colon.mkdir(parents=True)
+    git(colon.parent, "init", "-q", "-b", "main")
+    with pytest.raises(RuntimeError, match="colon"):
+        lab_git(colon, "rev-parse", "--show-toplevel")
+    assert lab_git(
+        colon, "rev-parse", "--show-toplevel", env={"GIT_CEILING_DIRECTORIES": ""}
+    ) == str(colon.parent)  # the caller's own ceiling is not refused
     climbing = lab_git(
         outer / "empty",
         "rev-parse",

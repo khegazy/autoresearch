@@ -41,7 +41,8 @@ https://git-scm.com/docs, unless noted):
   too (tested).
 * ``GIT_CEILING_DIRECTORIES=<parent of the folder>`` (``git help git``): git never climbs above the
   folder it is given, so a folder that holds no repository is refused instead of being answered by the
-  first repository above it (which would receive the refs of a fetch or adopt).
+  first repository above it (which would receive the refs of a fetch or adopt). The variable is a
+  colon-separated list without an escape, so a folder whose parent path holds a colon is refused.
 * ``--no-recurse-submodules``, ``--no-tags``, ``--no-write-fetch-head`` and ``gc.auto=0``
   keep the fetch to the one branch asked for; ``maintenance.auto=false`` keeps git from starting
   its detached maintenance after a commit, merge or fetch (an orphan process the lab never waits for).
@@ -136,7 +137,8 @@ def lab_git(
     Raises
     ------
     RuntimeError
-        If git exits with a non-zero status by itself (not through the kill of ``max_bytes``); the message holds its standard error, and
+        If the folder above ``repo`` has a colon in its path (``GIT_CEILING_DIRECTORIES`` is a colon-separated list without an escape, so it
+        could not stop git from climbing; a caller that sets that variable in ``env`` itself is not refused). Also if git exits with a non-zero status by itself (not through the kill of ``max_bytes``); the message holds its standard error, and
         ``returncode`` is the exit code.
     subprocess.TimeoutExpired
         If git runs longer than ``timeout`` seconds (it is killed and waited for first). With ``max_bytes``, git gets up to one second more to exit
@@ -145,6 +147,10 @@ def lab_git(
     git = shutil.which("git")
     if git is None:
         raise RuntimeError("git not found on PATH")
+    ceiling = str(Path(repo).resolve().parent)
+    if ":" in ceiling and "GIT_CEILING_DIRECTORIES" not in (env or {}):
+        # The variable is a colon-separated list with no escape (``git help git``): git would ignore the pieces of this path and climb upward again.
+        raise RuntimeError(f"git is not run in {repo}: the folder above it, {ceiling}, has a colon in its path, so git cannot be kept from looking for a repository higher up")  # fmt: skip
     command = [git, "-C", str(repo)]
     for setting in HARDENED_CONFIG:
         command += ["-c", setting]
@@ -157,7 +163,7 @@ def lab_git(
         # Git must not climb above ``repo`` to find a repository (``git help git``, GIT_CEILING_DIRECTORIES: a listed folder is not entered while
         # looking upward, the current folder itself is never excluded, and links in the entries are resolved). Without it a folder that holds no
         # repository would be answered by the first repository above it.
-        "GIT_CEILING_DIRECTORIES": str(Path(repo).resolve().parent),
+        "GIT_CEILING_DIRECTORIES": ceiling,
         **(env or {}),
     }
     # Constant arguments plus values validated by the callers.
