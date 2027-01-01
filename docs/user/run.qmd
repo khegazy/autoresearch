@@ -369,7 +369,8 @@ configuration repository with uncommitted changes.
 | You see | Cause and fix |
 | --- | --- |
 | `has uncommitted changes; commit them before the lab starts` | Commit in the private repository, or in the site file's repository. |
-| `must be a git repository whose .gitignore lists ...` | Add the four lines of [setup step 8](setup.qmd#private-repo). |
+| `must be the top folder of its own git repository, whose .gitignore lists ...` | Make the private folder a git repository of its own (not a subfolder of another one) and add the four lines of [setup step 8](setup.qmd#private-repo). |
+| `git status failed in ..., which must be the top folder of its own git repository` | The site file's folder (or the private folder) is not the top of its own git repository: run `git init` there, or read the error in brackets after the message. |
 | `tracks ...; git rm --cached it` | A secret or state file was committed before the ignore rule. Run the `git rm --cached` command it names, then commit. |
 | `... does not exist: make the parent folder of paths.backup_dir` | [Setup step 6](setup.qmd#backup-folder), sub-step 2. |
 | `must be a folder of yours with mode 700` | `chmod 700` the backup folder. |

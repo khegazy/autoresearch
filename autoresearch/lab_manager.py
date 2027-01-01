@@ -356,7 +356,7 @@ def check_config_repos(private: Path, site_file: Path) -> None:
             lab_git(private, "check-ignore", "-q", "--", name)
         except RuntimeError as error:
             raise ValueError(
-                f"{private} must be a git repository whose .gitignore lists {name.split('/')[0]}; "
+                f"{private} must be the top folder of its own git repository, whose .gitignore lists {name.split('/')[0]}; "
                 f"refusing to start ({error})"
             ) from error
         # A file committed before the ignore rule stays tracked, and check-ignore does not see it.
@@ -367,10 +367,8 @@ def check_config_repos(private: Path, site_file: Path) -> None:
         # this check; its temporary file (write_durable) is not an edit of the configuration.
         try:
             changes = lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*")  # fmt: skip
-        except (
-            RuntimeError
-        ) as error:  # the site file's folder: ``lab_git`` does not look above it
-            raise ValueError(f"{repo} must be a git repository (its own top folder); refusing to start ({error})") from error  # fmt: skip
+        except RuntimeError as error:  # any git failure, for example a folder that is no repository's top (``lab_git`` does not look above it)
+            raise ValueError(f"git status failed in {repo}, which must be the top folder of its own git repository; refusing to start ({error})") from error  # fmt: skip
         if changes:
             raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip
 
