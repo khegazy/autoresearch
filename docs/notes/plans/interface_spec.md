@@ -2220,7 +2220,8 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    requests", API version 2022-11-28). Pushes go over HTTPS with `lab_git`, which gains an optional
    `env` argument added to the fresh environment it builds (which already holds
    `GIT_CEILING_DIRECTORIES`, the parent of the resolved folder it is given, so git never answers from a
-   repository above that folder; D-286). Only the push call adds
+   repository above that folder; git reads that value as a list separated by colons, so `lab_git` refuses a folder
+   whose parent path holds a colon, unless the caller's `env` names its own ceiling; D-286). Only the push call adds
    `-c protocol.https.allow=always` (the hardened `protocol.allow=never` stays for every other
    call) and names its remote by URL, `https://github.com/<owner>/<repo>.git`, so no other remote
    is reached. The token reaches git through a one-line credential helper that prints it from an
