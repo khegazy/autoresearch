@@ -354,17 +354,23 @@ def test_an_oversized_diff_is_cut_at_the_text_cap_and_says_so(
     assert f"<code>git diff {base[:12]} {commit[:12]}</code>" in code and "longer than shown" in code  # fmt: skip
 
 
-@pytest.mark.parametrize("shown_of_id", [2, 5, 7])
-def test_a_hidden_run_id_across_the_cut_of_a_code_change_shows_the_standin_no_part_of_it(tmp_path, monkeypatch, shown_of_id):  # fmt: skip
-    """The ``diff`` child keeps ``SHOWN_MAX + 1`` characters; when that ends inside ``H-000001`` (too few digits for the mask), the console drops the last 8 characters of the masked text, so no part of the id is shown."""
-    hidden = "H-000001"
-    tail = f"{hidden}\nTAIL-MARK\n"  # two lines, so that the probe's header is as long as the real one's
-    probe, base, commit = git_lab(tmp_path / "probe", change=tail)
-    header = lab_git(Path(probe.root, "project"), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--").index(hidden)  # fmt: skip  # as ``rread.diff`` asks for it
+@pytest.mark.parametrize(("hidden", "shown_of_id"), [("H-000001", 2), ("H-000001", 5), ("H-000001", 7), ("HB-000001", 8)])  # fmt: skip
+def test_a_hidden_run_id_across_the_cut_of_a_code_change_shows_the_standin_no_part_of_it(tmp_path, monkeypatch, hidden, shown_of_id):  # fmt: skip
+    """The ``diff`` child keeps ``SHOWN_MAX + 1`` characters; when that ends inside ``hidden`` (too few digits for the mask), the console drops the last 8 characters of the masked text, so no part of the id is shown.
+
+    ``HB-00000`` is the longest piece the mask misses (8 characters), so a drop of 7 would fail the last case. A full id of 13 characters early in the change
+    is masked to 8, which shortens the text: without the drop, ``t`` would then show the end of the text.
+    """
+    early, tail = (
+        "H-00000000001\n",
+        f"{hidden}\nTAIL-MARK\n",
+    )  # three lines, so that the probe's header is as long as the real one's
+    probe, base, commit = git_lab(tmp_path / "probe", change=early + tail)
+    header = lab_git(Path(probe.root, "project"), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--").rindex(hidden)  # fmt: skip  # as ``rread.diff`` asks for it
     pad = (
         console.SHOWN_MAX + 1 - shown_of_id - header
     )  # the child's text ends after ``shown_of_id`` characters of the id
-    lab, _, _ = git_lab(tmp_path / "lab", change="B" * pad + tail)
+    lab, _, _ = git_lab(tmp_path / "lab", change=early + "B" * pad + tail)
     code = rig_for(tmp_path, monkeypatch, "stand_in", lab=lab).get("/experiments/A-001").text.split("<details>")[1].split("<pre>")[1].split("</pre>")[0]  # fmt: skip
     assert "BBBB" in code and "H" not in code and code.endswith("…")
 

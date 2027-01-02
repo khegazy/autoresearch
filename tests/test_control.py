@@ -778,7 +778,7 @@ def test_a_replace_whose_start_fails_with_a_path_in_its_error_is_answered_withou
     assert answer["detail"] == f"RuntimeError: student1-g2 could not be started: {PRIVATE_PATH} is not private"  # fmt: skip
 
 
-@pytest.mark.parametrize("how", ["not a record", "an error of the file system"])
+@pytest.mark.parametrize("how", ["not a record", pytest.param("an error of the file system", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of mode 0"))])  # fmt: skip
 def test_the_owners_resume_of_one_agent_while_the_pause_file_cannot_be_read_says_nothing_of_the_file(two, how):  # fmt: skip
     """D-286: an unreadable ``state/pause.json`` is a pause (:meth:`Control.held_by_pause`), so the agent stays queued and held; the answer holds no path and no quoted input."""
     two.control.pause(S1)
