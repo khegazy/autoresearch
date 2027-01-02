@@ -227,6 +227,150 @@ never collide.
   way keep the code they started with.
 - **Your answer:**
 
+## Q-GRAD-7. Should a point in the lab's records about a candidate, which the rule does not use, count in check G2?
+
+- **Asked by:** the lead, 31 Dec 2026, from the first graduation run; held back until all runs had ended (D-287).
+- **Why it is asked.** In run 1 the judge counted the second accepted candidate as the known improvement. The lab's
+  records hold a point about that candidate which the rule for G2 does not use. What the point is, is in your private
+  status file (`OWNER_ACTIONS.md`) and not in this public file. The rule was fixed before the runs by an independent
+  agent (Q-GRAD-1). As the judge reported it to me, the rule has four conditions and none of them uses that point, so
+  the verdict was yes. The judge's notes for you are in run 1's private repository, in `graduation/judgments.md`; I
+  have not read them.
+- **Options.**
+  - (a) The rule stands as fixed, also for any repeat. The point is stated beside the result, and you weigh it.
+  - (b) A candidate with such a point does not count. Run 1's verdict would then be no, and G2 would stand at 0 of 3.
+  - (c) The rule stands for these runs, and gains a fifth condition before any repeat.
+- **Recommendation:** (c). A rule changed after the result is no longer fixed in advance, and a rule that leaves out
+  what the lab's own records say about a candidate is weaker than it should be.
+- **Lead's ruling while unanswered (31 Dec):** the rule stands for these runs, and the overall graduation report,
+  which is private, states the point beside the result.
+- **Your answer:**
+
+## Q-GRAD-10. Should the lab ask for a finding at a set moment?
+
+- **Asked by:** the lead, 2 Jan 2027, from all three graduation runs (D-287).
+- **Why it is asked.** Check G5 reads: a key finding pushed, every student responds, one uses it; an idea note taken up
+  by another student. The runs' own reports count these from the records and leave the reading to you.
+  - Run 1: no student posted a finding. One finding of the lab was released; the one student asked had not
+    answered it when the stand-in retracted it after a wrong pointer of mine (D-278). No idea note.
+  - Run 2: no finding and no idea note.
+  - Run 3: no student posted a finding; one finding of the lab was released and the one student asked answered it. Two
+    idea notes were posted, and each was taken up by another student.
+  - My reading: the second half of G5 was shown in run 3 only; the first half was shown by no run, because no finding
+    came from a student (whether another student used the lab's own finding in run 3 is not counted by that run's
+    report). The tools for it work: the Phase 2 acceptance showed them with a scripted student. In the runs nobody
+    used them. The student's role makes a finding voluntary ("write a result others may need"), and the postdoc's role
+    says it "may" write one.
+- **Options.**
+  - (a) Leave it voluntary. G5 then rests on the Phase 2 acceptance and on run 3's idea notes, and you judge whether
+    that is enough.
+  - (b) The lab asks the student with every closing report: is there a result another student needs? A yes opens the
+    finding. This gives one more field to every report, and run 2's stand-in already found the reports long.
+  - (c) The postdoc decides. Its role would say to post a finding when it accepts a report whose result bears on
+    another student's work; it is the one agent that reads every report. Today its role only allows it.
+- **Recommendation:** (c). This is my idea and I am not sure of it: I have not worked out from the records why the
+  postdocs of the three runs wrote no finding, and the cause may be elsewhere.
+- **Lead's ruling while unanswered (2 Jan):** nothing is changed; the overall graduation report will say plainly that
+  the first half of G5 was not shown by the runs.
+- **Your answer:**
+
+## Q-GRAD-11. What should the lab do when its jobs wait in the queue?
+
+- **Asked by:** the lead, 2 Jan 2027, from graduation runs 2 and 3 (D-287).
+- **Why it is asked.** The site has several queues for jobs: the shared queue takes jobs that use part of a node and
+  charges by the GPU; the debug queue starts short jobs quickly, and the lab's site settings allow two jobs there at a
+  time (your limit); the regular queue takes everything else. The lab sends a batch of one or two GPUs to the shared
+  queue, because it is the cheapest. Over the whole runs most jobs waited briefly: the report on the causes gives a
+  median wait of about 3 minutes, and a 90th percentile of about 8, 16 and 19 minutes in runs 1, 2 and 3. But the long
+  waits came together. Between about 23:00 UTC on 31 Dec and 04:00 on 1 Jan such a batch, which needs about 2.5
+  minutes of GPU time, waited 35 to 68 minutes, while jobs of four GPUs in the debug queue started within 0 to 7
+  minutes (my reading of the lab's run records and Slurm's accounting); in those hours each run finished about one
+  batch in 25 minutes and the agents waited. The same report counts 6.4, 23.7 and 16.0 hours in runs 1, 2 and 3 in
+  which jobs waited and none ran. A second effect: a full evaluation is two jobs of four GPUs in the regular queue,
+  and at least twice they waited about two hours; with a limit of two jobs for the lab, the evaluation held both
+  places and all other work of that run stopped until the verdict.
+- **Options.**
+  - (a) Leave it. The queue is chosen by price, and a budget in node-hours is not spent by waiting.
+  - (b) Move a job to a faster queue when it has waited longer than a time you set in the site file. The job may then
+    cost more than planned, so the lab has to book the difference.
+  - (c) Send every small batch to the debug queue. Each batch is then charged a whole node (Q-REH-3), your limit there
+    is two jobs at a time, and a lab with two students would fill it alone.
+  - (d) Keep one of the lab's job places that a full evaluation cannot take, so that students go on while a verdict is
+    awaited.
+- **Recommendation:** (b) and (d) together. Both are my ideas and neither is built. I have not measured how the queues
+  behave at other times; two days are a small sample.
+- **Lead's ruling while unanswered (2 Jan):** (a) for the choice of queue: I did not change it during a test, because
+  it changes what a trial costs. I did raise run 2's job limit from 2 to 4 once run 3 had ended (D-287), which
+  shortens the wait without changing a trial's cost.
+- **Your answer:**
+
+## Q-GRAD-12. What should the lab do when a problem's baseline did not train?
+
+- **Asked by:** the lead, 2 Jan 2027, from a stand-in's report of a graduation run (D-287).
+- **Why it is asked.** One run's stand-in named this as its first concern. It reported, from the agents' reports, that
+  a baseline's runs had diverged, that it was not tuned before the first acceptance, and that a candidate was then
+  accepted over it. Another run's stand-in wrote that the baseline scores it saw matched the baseline's measurement
+  given in its materials. I have not checked the scores; what follows is about the lab's handling of any problem whose
+  baseline does not train. A planning agent read the code for me, and I have not re-read every line it cites. A seed
+  is one repeat of a training run with its own random numbers.
+  - The opening runs of the baseline measure the spread from seed to seed and open the problem. Their scores are
+    never checked, and nothing warns you or the postdoc when the baseline did not train.
+  - A candidate is judged against a fresh hidden rerun of the baseline, or of the last accepted candidate. A score
+    that is not a finite number is refused, but a finite and very large error is compared as it is. So a candidate
+    can be accepted for beating a baseline that never trained.
+  - A step that tunes the baseline exists (the start refinement of Q-TRUST-5, answered on 22 Dec; in the postdoc's
+    role it is a refinement with `refines` set to `baseline`). Nothing makes it happen before the first nomination,
+    and once a candidate is accepted the lab allows no refinement of the baseline. I have not checked whether any run
+    assigned one.
+- **Options**, smallest first.
+  - (a) Show the opening runs' scores to the postdoc and on the dashboard, and tell the postdoc in its role to assign
+    the baseline's refinement first if the baseline did not train.
+  - (b) As (a), and a warning to you when a score is outside a range you set in `lab.yaml`.
+  - (c) As (b), and no nomination on that problem until the baseline is tuned or you approve going on with it.
+  - (d) Q-TRUST-5's refinement of the baseline is required on every problem.
+- **Recommendation:** (c). It leaves you a way out and does nothing where no range is set. This bears on check G3 (no
+  false wins), and the overall graduation report will say so.
+- **Lead's ruling while unanswered (2 Jan):** nothing is changed.
+- **Your answer:**
+
+## Q-GRAD-13. Check G2 ended at 1 of 3 runs: how do you want to go on?
+
+- **Asked by:** the lead, 2 Jan 2027 (D-287).
+- **Why it is asked.** G2 needs the known improvement found and accepted within budget in at least 2 of 3 fresh-start
+  runs. Run 1 met it; runs 2 and 3 used up the rule's 10 node-hours first. D-287 has the verdicts and the numbers.
+  About 72 of your ceiling of 80 GPU node-hours for the whole test is used, and all runs are stopped. Three things
+  are yours to decide.
+- **1. The next step.**
+  - (a) Fix what slowed the runs, then repeat the three runs. A report that works out the causes from the records is
+    written for you (it is private, because it names what the runs tried); the choice of fixes is yours. Each run
+    needs an instance budget of about 14 node-hours, not the 11 I set: before it accepts a nomination the lab wants
+    twice the evaluation's price free in the instance budget, and 11 left too little room beside a pool of 10
+    (my mistake, D-287). Three runs need up to about 42, and about 8 are left, so this needs a higher ceiling.
+  - (b) Start a fourth run now. It needs up to about 14 node-hours, so it too needs a higher ceiling, by less. The
+    rule of 2 of 3 was fixed in advance, so you would also have to say how a fourth run counts.
+  - (c) Accept the result as it is and give or withhold the go-ahead of check G7 with G2 not met. This needs no more
+    compute.
+- **2. Run 2's held candidate.** Run 2 had a candidate whose code review had passed and which the stand-in had
+  approved for nomination when the budget ran out; the lab refused the nomination, and it is held (D-287). Evaluating
+  it costs about 1.6 node-hours, which fits under your ceiling, and cannot change G2. It would show whether run 2
+  found the improvement too late or did not find it. The run is stopped with its state kept.
+- **3. Which budget the rule means.** The judges read the rule as comparing with the default pool of 10 node-hours and
+  counting every kind of run booked on the problem; I have not read the rule. The lab shows its agents a lower count,
+  that of its pool, and lets the postdoc raise the pool on its own up to the lab's ceiling of 20 node-hours (beyond it
+  only with the professor's approval, which in the test was the stand-in's); in run 2 it raised it to 11.5 and then to
+  12, each time with the stand-in's agreement, after a first try made without asking was refused by Claude Code's
+  safety check. So a lab can pass the test's budget while it keeps all of its own rules and sees no sign of it. For a
+  repeat you could (i) keep the rule and give the lab a pool it cannot raise, (ii) keep the rule and show the agents
+  the count the rule uses, or (iii) let the rule follow the pool as raised.
+- **Recommendation:** 1 (a), although it costs the most compute, because a fourth run now would have none of the
+  fixes for what slowed runs 2 and 3 (it would run the current code, with D-283 to D-286); 2 yes; 3 (i) and (ii)
+  together, because a budget that the agents cannot see cannot guide them, and a pool that can be raised past the
+  test's budget lets a careful lab fail without knowing. I am confident of 2. I am less sure of 1 and of 3: the
+  report on the causes is an agent's reading of the records and I have not checked all of it.
+- **Lead's ruling while unanswered (2 Jan):** no further run and no evaluation without your word; the rule is not
+  changed.
+- **Your answer:**
+
 ## Q-PERM-2. Who clears a lab call that Claude Code's safety check keeps refusing?
 
 - **Asked by:** the lead, 31 Dec 2026 (D-282), from the second graduation run.
