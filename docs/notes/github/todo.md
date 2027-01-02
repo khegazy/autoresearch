@@ -9,11 +9,11 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-31.
+updated 2027-01-02.
 
 ## Pull requests
 
-#1 to #168 are merged (#47 went in through #48), the last on 1 Jan 2027. Since 23 Dec 2026 the lead agent merges pull requests
+#1 to #169 are merged (#47 went in through #48), the last on 2 Jan 2027. Since 23 Dec 2026 the lead agent merges pull requests
 itself, with a merge commit, once each has had its adversarial review, its high-severity security
 findings are fixed and CI passes; it tells you after each merge. You may still review or merge any
 open pull request yourself. No pull request waits for you now.
@@ -54,7 +54,9 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
   `<pa>/private/owner_review/Q-TEST-1_review.md`. Q-TEST-1 (the test lab's hidden cases, D-161) is closed once you have read them;
   nothing else waits on it.
 
-- **Answer the open questions** in `docs/notes/questions/open.md` that need you. On 31 Dec 2026 none holds up work: you answered
-  Q-GRAD-2 (the ceiling is 80 node-hours) and Q-GRAD-6 (the site tests count), and graduation runs 1 and 2 are going (D-275).
-  Q-GRAD-1, Q-GRAD-3 to Q-GRAD-5 and Q-PG-1 to Q-PG-6 each carry a decision the lead made, which you may change. The build
-  decides the others and records each answer in `answered.md`.
+- **Answer the open questions** in `docs/notes/questions/open.md` that need you. On 2 Jan 2027 one needs you before
+  graduation can go on: **Q-GRAD-13**, because check G2 ended at 1 of 3 runs (D-287) and all graduation runs are stopped. It
+  asks for the next step, whether to evaluate run 2's held nomination, and which budget the rule means. Q-GRAD-7 and
+  Q-GRAD-10 to Q-GRAD-12 came out of the runs and do not hold up work. Q-GRAD-1, Q-GRAD-3 to Q-GRAD-5, Q-GRAD-8, Q-GRAD-9,
+  Q-PERM-2, Q-P3-6 and Q-PG-1 to Q-PG-6 each carry a decision the lead made, which you may change. The build decides the others
+  and records each answer in `answered.md`.

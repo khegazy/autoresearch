@@ -6203,3 +6203,130 @@ quiet moment instead.
 - **Reverse if:** the owner wants the site file to live inside a larger repository (then the ceiling needs an
   exception for that folder), wants a student replaced after its first note, or wants the error text of a failed
   command on the console when no stand-in holds the professor's seat.
+
+**D-287. Graduation check G2 ended at 1 of 3 runs; what the lead ruled while the runs were live (lead, 2 Jan 2027; follows D-272, D-275, D-282).**
+- **The result.** Check G2 asks that the known improvement is found and accepted within budget in at least 2 of 3
+  independent fresh-start runs. One run met it, so G2 is not met. Each verdict is an independent judge's, by the rule
+  fixed before the runs (D-272). Two counts of the charge to the problem appear below and are explained in the
+  paragraph after next: the pool's count and the count of every kind of run. Run 1: "not yet" after its first accepted
+  candidate (30 Dec), YES after its second, accepted on 31 Dec at 02:57 UTC; the problem had then charged 8.072
+  node-hours and 496 trials by the pool's count, or 8.644 and 550 counting every kind of run, of the rule's 10 and
+  2000; 1.021 days had passed of 7. Run 3: "not yet" after its first accepted candidate (31 Dec, 6.624 node-hours and
+  440 trials, every kind), NO after its second, accepted on 1 Jan at 07:25 UTC. The judge's reason was that the budget
+  was exhausted: the charge was 9.972 node-hours and 646 trials at the acceptance and 10.010 soon after, every kind;
+  1.167 days. Run 2: "not yet" after its one accepted candidate (accepted on 31 Dec at 23:57 UTC), NO on 2 Jan with no
+  further acceptance: the charge stood at 11.585 node-hours and 966 trials counting every kind of run, or 10.133 and
+  804 by the pool's count; it had passed 10 on 1 Jan at 20:26 UTC counting every kind and on 2 Jan at 00:24 UTC by the
+  pool's count; 2.033 days. The time limit failed in no run.
+- **Who judged, and what the lead did not see.** An independent agent fixed the threshold and the rule before the
+  first run and committed them in the test lab's private repository, from which each run's repository was made. D-272
+  planned one judgement after each run. In practice a new independent agent applied the rule after each accepted
+  candidate, so that a run whose outcome was settled was known at once; each told the lead only the verdict, the
+  number of accepted candidates, the charge, the time, in two cases the instance budget used, the id of its private
+  commit and, in run 1, the point put to the owner in Q-GRAD-7. Each judge committed its notes to its run's private
+  repository, in a file that no agent can read. The lead read neither the rule nor the judges' notes, and told no lab
+  agent and no stand-in any verdict. The lead could not have judged: the rule needs hidden scores that the lead may
+  not see, and the lead had seen at the runs' terminals what each run had tried.
+- **How the charge is counted.** The judges read the rule as comparing the charge to the problem with the default
+  pool, 10 node-hours and 2000 trials. They found two readings of "the charge": the pool's count, which is what the
+  lab charges to the problem's pool (students' trials, full evaluations and locked tests, the noise runs of the
+  problem's opening, and reruns of the baseline after a change of reference), and the count of every kind of run the
+  lab books on the problem (those, and the skeptic's reruns, review tests and planted checks). The later judges gave
+  both counts and took the count of every kind as the rule's (one called it the rule's literal count, another the
+  binding reading); the first reported the pool's count only and left the choice open, since its verdict was the same
+  either way. In run 1 both counts were under the limit, and in run 2 both were over it. In run 3 the judge reported
+  9.972 counting every kind and 9.199 by the pool's count at the acceptance, and gave "budget exhausted" as its
+  reason; the lead has not read the rule and does not know at which moment it takes the charge. The charge is what the
+  lab books on the problem. It is not the same quantity as the node-hours measured for a whole run, which the
+  paragraph on compute below gives, and, counted over every kind of run, it is the larger of the two in every run. The
+  report on the causes infers why: the pool, whose count is the one agents see, charges a full evaluation at the size
+  the lab reserved, whatever the jobs used, so that the agents' counters give no sign of what a hidden run did
+  (Q-BUDGET-2, option (a), decided by the lead on 16 Dec 2026). It infers that the judges counted full evaluations the
+  same way, and puts the difference at about 0.6 to 0.7 node-hours for each evaluation, as an estimate.
+- **The lab could raise its pool; the rule did not move.** In run 2 the postdoc raised the problem's pool twice, to
+  11.5 and to 12 node-hours, with the lab's own tool. Inside the lab's ceiling of 20 the postdoc may do so alone
+  (`FlowTools.extend_pool`). The first time it tried alone and Claude Code's safety check refused the call; it then
+  asked the stand-in, which agreed, and the pool was raised. The second time it asked the stand-in first. The judge
+  compared with 10 all the same, as the judges read the rule. So a lab that kept every rule of its own passed the
+  test's budget without a sign that it had. No agent was told the criterion of this check or its budget, on purpose
+  (the stand-ins' materials say that theirs is a test lab with fixed test settings and that graduation checks exist,
+  and no more), and the lab shows them the pool's count and not the count of every kind of run. This is a limit of the
+  test as the lead set it up, and it is put to the owner in Q-GRAD-13.
+- **One judgement was asked for without a new acceptance.** On 2 Jan run 2 had a candidate whose code review had
+  passed and which the stand-in had approved for nomination. The lab refused the nomination three times: twice because
+  the pool could not pay for the full evaluation, which the lab priced at 1.36 and then at 1.6 node-hours and 80
+  trials, and, after the pool was raised a second time, to 12, because the instance's own budget of 11 node-hours (the
+  lead's share of the owner's ceiling for each run, D-275) could not cover it. The lead could raise that budget inside
+  the ceiling. Before spending it, the lead asked a new independent judge whether an acceptance could still count
+  under the rule. The answer was NO: the charge had passed the limit before the first attempt to nominate.
+- **The instance budget of run 2 was not raised.** The evaluation could not change G2, and it costs about 1.6
+  node-hours. The lead told the stand-in that the budget is not raised for now and that the nomination stays held for
+  the owner, said that students start no new trials, asked for its experience report, and stopped the lab with its
+  state kept and the problem not finished. The owner can have the candidate evaluated later: it would show whether run
+  2 found the improvement too late or did not find it (Q-GRAD-13).
+- **Run 3 was wound down by the lead** on 1 Jan, after its NO; it used 8.15 of its 11 node-hours in all. The lead
+  restarted it on newer code, which has the request that finishes a problem (D-279), and watched. Left alone, the lab
+  funded a new student half an hour later. The lead then asked the stand-in to wind the problem down. The postdoc's
+  finish request came 18 minutes after that message, and the stand-in decided it within a minute.
+- **What the lead did to the runs.** The runs' own reports are written by the lab from its records and do not list
+  these; the overall graduation report, which is private, does. The list is as complete as the lead's notes and two
+  independent readers of them could make it. Every run's stand-in got an opening note to the same effect from the
+  owner's seat, which says that the test settings are fixed and names no method: it was typed in run 1 and placed
+  among the stand-in's materials in runs 2 and 3 (D-272, D-273). Run 1, while its outcome was open: a budget of 6
+  node-hours and a limit of two jobs at its start; two minutes after the opening note the lead undid a change of the
+  test settings that the stand-in had made, reloaded the lab manager and typed a second message (D-273); on 30 Dec a
+  restart, begun at 06:13 UTC and done at 06:24, that raised the job limit to 4 once the boundary test had ended
+  (D-273); a lab-wide pause begun just after 12:03 UTC on 30 Dec and complete at 12:13, when the count with the site
+  tests had passed the owner's ceiling of 50 and the owner had not yet said which count held (D-274); and a restart on
+  31 Dec at 00:53 UTC with a budget of 11 and a limit of two jobs once the owner had raised the ceiling (D-275). After
+  the deciding acceptance: a restart with a limit of one job, begun at 03:12 UTC before the lead had the judge's
+  answer and done at 03:23; the messages of the professor's day (check G6), one of which pointed the stand-in wrongly
+  and made it retract the lab's key finding (D-278), which changes what run 1 shows for check G5; a pause of one
+  student that had no work left; the stop of the lab on 31 Dec at 10:08 UTC, after the professor's day; and a restart
+  on newer code with the students stopped, to exercise the request that finishes a problem, with one message, and the
+  stop after it at 11:42 UTC (D-280). Run 2: a limit of two jobs from its start; on 31 Dec an owner's note to the
+  stand-in, about operations only, when a nomination refused by Claude Code's safety check left three agents waiting
+  on each other (D-282; the lab then withdrew that nomination itself after a failed replication, and it was never
+  evaluated); on 1 Jan a restart that raised the job limit from 2 to 4 once run 3 had stopped; on 2 Jan the message
+  and the stop above. Run 3: a limit of one job at its start; a restart on 31 Dec that raised the limit to 2 once run
+  1 had stopped; the restart and the wind-down above; and, after its stop, the cancelling of one job it had left in
+  the queue. No message gave a verdict or a hidden result, and the lead's files of the messages name no method; one
+  message of the professor's day, typed after run 1's YES, said from the owner's seat that the accepted candidate was
+  satisfactory for now and asked for the problem to be wound down.
+- **A point about run 1's candidate that the rule does not use.** The lab's records hold a point about the candidate
+  that the judge counted as the known improvement. What the point is, is in the owner's private status file and not
+  here. The judges' rule, as reported to the lead, has four conditions and none uses it. The lead's ruling: the rule
+  stands as fixed, and the overall graduation report, which is private, states the point beside the result (Q-GRAD-7).
+- **What else the runs showed, each put to the owner as a question.** No student in any run posted a finding of its
+  own (Q-GRAD-10). In some hours batches of one or two GPUs waited 35 to 68 minutes in the shared queue for about 2.5
+  minutes of work, although over the whole runs the median wait of a job was about 3 minutes by the report on the
+  causes (Q-GRAD-11). One run's stand-in reported, from the agents' reports, that a baseline had not trained and was
+  not tuned before a candidate was accepted over it; the lead has not checked this against the scores (Q-GRAD-12).
+- **Compute.** About 72 of the owner's ceiling of 80 GPU node-hours for the whole test is used: 43.06 in the old test
+  lab, 7.53 in run 1, 10.61 in run 2 and 8.15 in run 3 by the labs' run records, and 2.69 in the build's site tests by
+  Slurm's accounting, which is 72.05 together before each part is rounded. All three runs are stopped.
+- **The instance budget was too small for the pool, and this is the lead's fault.** Each run had a pool of 10
+  node-hours for its problem and an instance budget of 11 (D-275). Before it accepts a nomination the lab checks the
+  instance budget for twice the evaluation's price, because its reservation also covers one rerun of each job
+  (`TrialTools.nominate_candidate`, `RERUNS_PER_ARM`). An evaluation was priced at 1.36 to 1.6 node-hours, so a run
+  could not nominate once about 8 node-hours were measured, whatever its pool held. The lead did not know this rule
+  when it set 11. The report on the causes reads from Slurm's accounting that run 2's measured use passed 7.8
+  node-hours at about 17:00 UTC and 8.3 at about 19:00 on 1 Jan, and infers that from then on no nomination could have
+  passed this check (at a price of 1.6 from the first time, at 1.36 from the second). It notes that its curve runs
+  about 5 percent below the lab's own count, so by the lab's count this came somewhat earlier (the lead's reading).
+  Both times are before the rule's own count passed 10 at 20:26; no nomination was tried in those hours, so no verdict
+  turned on it as far as the records show. The instance budget also pays for the kinds of run that the pool leaves
+  out. So a repeat needs an instance budget of the pool, plus twice an evaluation's price, plus those kinds: about 14
+  node-hours, as Q-GRAD-13 says.
+- **Known limits.** Three runs are a small sample: one more success would have met the check, and the order in which
+  ideas were tried differed from run to run. The judges were agents, not people; each worked alone, read the rule
+  itself, and wrote notes for the owner that the lead has not read. The runs were not untouched: the list above is
+  long, and several of its entries, the pause of run 1 and the job limits above all, changed how fast a run could work
+  while its outcome was open. The runs were not all on the same code: run 1 ran an earlier version than runs 2 and 3;
+  run 1 was restarted on a newer one for the exercise of the finish request (D-280) and run 3 for its wind-down. All
+  three ran with the role texts of the code that run 1 started on (the merge of #155), and only run 3's wind-down
+  restart changed them. No run used the code of D-283 to D-286. The report on the causes is an agent's reading of the
+  records, with its estimates and inferences marked; this entry does not claim a cause.
+- **Reverse if:** the owner reads the rule's budget as the pool the lab itself may raise (then run 2's held candidate
+  should be evaluated and judged again), wants the point of Q-GRAD-7 to count against a candidate, or decides that a
+  fourth run may replace one of the three.
