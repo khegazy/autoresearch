@@ -856,8 +856,8 @@ def test_two_ended_approaches_on_two_problems_owe_two_notes_asked_for_one_after_
 
 
 @pytest.mark.parametrize("problems", [1, 2])
-def test_a_crash_between_the_last_note_and_its_marker_is_asked_for_again_and_the_retry_writes_the_marker(tmp_path, monkeypatch, problems):  # fmt: skip
-    """``serve`` dying after the last note and before the ``handoff`` marker leaves the note written and no marker. The test makes the marker write raise: the note is written and nothing after the marker write runs, the state of a crash at that point. The gate must ask again (before D-286 it did, for one ended approach), and the retry writes the marker."""
+def test_a_crash_before_the_marker_leaves_an_unrecorded_note_asked_for_again_and_a_crash_after_it_a_leaving_student(tmp_path, monkeypatch, problems):  # fmt: skip
+    """D-286: ``write_handoff`` writes the note, then the marker, then the record. A crash at the marker leaves the note unrecorded, so the gate asks for it again and the repeat writes the marker and the record; a crash at the record leaves the marker, so the student is leaving and is replaced."""
     lab = world(tmp_path)
     student = make_agent("student1-g1")
     if problems == 2:
@@ -867,16 +867,38 @@ def test_a_crash_between_the_last_note_and_its_marker_is_asked_for_again_and_the
         lab.flow.tag_work("professor", "approach_stop", "A-001", "first")
     last = "A-002" if problems == 2 else "A-001"
 
-    def dies(*args):
+    def dies(*args, **kwargs):
         raise OSError("serve died")
 
     with monkeypatch.context() as patched:
-        patched.setattr("autoresearch.flow_tools.write_durable", dies)
+        patched.setattr(
+            "autoresearch.flow_tools.write_durable", dies
+        )  # the marker's write
         with pytest.raises(OSError, match="serve died"):
             lab.flow.write_handoff(student, handoff_note(last))
-    assert len(notes(lab)) == problems and not lab.sub.leaving("student1-g1")  # every note is written, no marker  # fmt: skip
+    assert len(notes(lab)) == problems and not lab.sub.leaving("student1-g1")  # the note is written, unrecorded, and there is no marker  # fmt: skip
+    assert last not in lab.sub.notes_written("student1-g1") and [a.id for a, _ in lab.sub.unwritten_notes("student1-g1")] == [last]  # fmt: skip
     assert f"Write the handoff note for {last}" in stop_gate(lab)["reason"] and "student1-g1" not in lab.view.finished_students()  # fmt: skip
     assert "next" not in lab.flow.write_handoff(student, handoff_note(last))
+    assert last in lab.sub.notes_written("student1-g1") and lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+
+
+def test_a_crash_after_the_marker_leaves_a_leaving_student_that_is_replaced(tmp_path, monkeypatch):  # fmt: skip
+    lab = world(tmp_path)
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "first")
+
+    real = lab.sub.notes_written
+
+    def dies(student, add=()):
+        if add:
+            raise OSError("serve died")
+        return real(student)
+
+    monkeypatch.setattr(
+        lab.sub, "notes_written", dies
+    )  # the record (the call with ``add``) is written after the marker
+    with pytest.raises(OSError, match="serve died"):
+        lab.flow.write_handoff(make_agent("student1-g1"), handoff_note("A-001"))
     assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
 
 

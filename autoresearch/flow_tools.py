@@ -1822,10 +1822,9 @@ class FlowTools:
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
         One note is owed for each problem on which an approach of the caller has ended (:meth:`~autoresearch.submission.Submission.unwritten_notes`, also the Stop
         gate's, D-286). While a note for another problem is still owed (``rest``, read before this note is written), the answer's ``next`` names it and no marker is written; the marker comes with the last note. An approach that ends after the last note (after the marker) gets no note: the student is leaving and is not asked again (known limit, D-286).
-        The writes go in this order: (1) the note, (2) the caller's own record of it (:meth:`~autoresearch.submission.Submission.notes_written`: the note is shared by the
-        problem's students, so only the lab's per-student file says what this student wrote: the ids of the caller's approaches on the problem that had ended when it was written), (3) with the last note, the ``handoff`` marker. A crash after (1) leaves the note
-        written and not recorded: the gate asks for it again and the repeat rewrites the note, and with it any text a peer on the same problem wrote into ``HO-<problem>`` since. A crash after (2) and before (3) leaves every note recorded and no marker: the
-        student is not leaving and has an ended approach outside a problem left by a move, so the gate asks again (:meth:`~autoresearch.submission.Submission.unwritten_notes`) and the next call writes the marker.
+        The writes go in this order: (1) the note, (2) with the last note, the ``handoff`` marker, (3) the caller's own record of it (:meth:`~autoresearch.submission.Submission.notes_written`: the note is shared by the
+        problem's students, so only the lab's per-student file says what this student wrote: the ids of the caller's approaches on the problem that had ended when it was written), (4) the rewrite of the move that owed the note, if any. Where a note leaves more notes owed, or settles a move that keeps the session, no marker is written, and the order is the note, the record, the move's rewrite. A crash after (1) leaves the note
+        written and not recorded: the gate asks for it again and the repeat rewrites the note, and with it any text a peer on the same problem wrote into ``HO-<problem>`` since. A crash after (2) leaves a student that is leaving, and it is replaced; its record is incomplete and is never read again for a replaced student. So "every note recorded and no marker" is no crash state: it is the state of a student whose move kept its session.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
         approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
         refused), and if that move keeps its session (``move.keeps_session``, set at the accept: the problem waited on the one moved to) the
@@ -1859,18 +1858,19 @@ class FlowTools:
             size := sum(len(item) for items in fields.values() for item in items)
         ) > limit:  # characters of the note, not of its encoding
             raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
-        due = [sub.find(Approach, x)[0] for m in sub.owed_notes(agent.lab_id) for x in m.notes_due] + [x for x, _ in sub.unwritten_notes(agent.lab_id) if x.id not in sub.notes_written(agent.lab_id)]  # fmt: skip  # not the approach that ``unwritten_notes`` asks for again after a crash (its note is recorded)
+        due = [sub.find(Approach, x)[0] for m in sub.owed_notes(agent.lab_id) for x in m.notes_due] + [x for x, _ in sub.unwritten_notes(agent.lab_id)]  # fmt: skip
         rest = list({x.id: x for x in due if x.problem != approach.problem}.values())  # read before this note is written: the notes still owed for other problems, after a move (``owed_notes``) or at an approach's end (``unwritten_notes``, D-286); none means this is the last, and the marker, with it the replacement, comes now  # fmt: skip
         then = {"next": f"write the handoff note for {', '.join(f'{x.id} ({x.problem})' for x in rest)} too; " + ("you keep this session after the last note" if any(m.keeps_session for m in sub.owed_notes(agent.lab_id)) else "the lab replaces you after the last note")} if rest else {}  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
-        sub.notes_written(agent.lab_id, add=[a.id for a in list_records(sub.notebook, Approach) if a.student == agent.lab_id and a.problem == approach.problem and a.id in ends])  # fmt: skip  # this note covers every approach of the caller that has ended on the problem by now; one that ends later is owed its own
+        covered = [a.id for a in list_records(sub.notebook, Approach) if a.student == agent.lab_id and a.problem == approach.problem and a.id in ends]  # this note covers every approach of the caller that has ended on the problem by now; one that ends later is owed its own  # fmt: skip
         # One note settles the owed approaches on its problem. No marker while another problem's note is owed, and none at all for the one
         # exception to a fresh agent at every approach end (owner, Q-PLAN-10 (c); R5-30): no marker, so no replacement.
         if moved is not None:
             done = [x for x in moved.notes_due if sub.find(Approach, x)[0].problem == approach.problem]  # fmt: skip
             settled = moved.model_copy(update={"notes_due": [x for x in moved.notes_due if x not in done], "noted": [*moved.noted, *done]})  # fmt: skip
             if settled.notes_due or moved.keeps_session:
+                sub.notes_written(agent.lab_id, add=covered)
                 self.rewrite(settled)
                 return {"handoff": record.id, "path": record_path(record), **then, **({} if settled.notes_due else {"session": f"you keep this session: a problem you left waited on {moved.to_problem} when you moved there"})}  # fmt: skip
         # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
@@ -1878,9 +1878,10 @@ class FlowTools:
             marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
             marker.parent.mkdir(parents=True, exist_ok=True)
             write_durable(marker, record_path(record))
-        if (
-            moved is not None
-        ):  # after the marker: a crash in between leaves a student that is replaced, never one that keeps its session unasked
+        sub.notes_written(
+            agent.lab_id, add=covered
+        )  # after the marker: a crash between them leaves a student that is leaving and is replaced; a crash before the marker leaves the note unrecorded, so the gate asks for it again
+        if moved is not None:
             self.rewrite(settled)
         return {"handoff": record.id, "path": record_path(record), **then}  # fmt: skip
 

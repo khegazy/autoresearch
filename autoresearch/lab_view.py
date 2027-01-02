@@ -505,7 +505,7 @@ class LabView:
         # An own approach that has ended (a mark or the professor's stop, D-050, D-283) is followed by its handoff note before the student rests (spec: "the
         # student cannot go idle without it"), one note for each problem on which an approach ended, asked for one after the other (D-286:
         # :meth:`~autoresearch.submission.Submission.unwritten_notes`, which leaves out a problem left by a move, whose note :meth:`~autoresearch.submission.Submission.owed_notes` owes).
-        # Once the last note is written the student is leaving and rests until replaced: an approach that ends after that is not asked for (known limit, D-286). ``write_handoff`` is callable here: its only refusals are a move
+        # Once the last note is written the student is leaving and rests until replaced (unless its move kept its session: that note writes no marker, and the student goes on): an approach that ends after that is not asked for (known limit, D-286). ``write_handoff`` is callable here: its only refusals are a move
         # proposal waiting for the student's answer (its text says to answer it), an over-long note and a candidate under evaluation (``free`` excludes it).
         if free and (owed := sub.unwritten_notes(me)):
             (first, end), problems = owed[0], {a.problem for a, _ in owed}

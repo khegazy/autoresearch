@@ -1661,15 +1661,12 @@ class Submission:
         The ends are :func:`~autoresearch.records.approach_ends` over all reports (``a.student`` is the ownership test: a replaced student's
         ended approaches stay its own and are never its successor's). An approach is settled once a note of the student covered it (:meth:`notes_written`, the lab's own record, not the shared note): one note covers every approach of the student that had ended on its problem when it was written, so two ends on one problem owe one note, as before, and an end after the note is owed again while the student is not leaving. A problem left by
         a move, and an approach whose note was written after a move, are not counted: :meth:`owed_notes` owes those.
-        The Stop gate asks for the first entry. If every note is written but the student is not leaving (no ``handoff`` marker: ``serve`` died between
-        the last note and its marker), the last of those approaches outside a problem left by a move is owed again, as it was before D-286: ``write_handoff`` for it rewrites the
-        note and writes the marker. ``write_handoff`` reads this list before it writes, and writes no marker while a note for another
+        The Stop gate asks for the first entry. ``write_handoff`` reads this list before it writes, and writes no marker while a note for another
         problem than the one it writes is owed (in this list, or after a move: :meth:`owed_notes`), and none after the note that settles a move that keeps the
-        session (the student keeps it).
+        session (the student keeps it). It writes the note, then the marker, then the record (:meth:`notes_written`), so a note that is recorded has its marker where one is due: "every note recorded and no marker" is the state of a student whose move kept its session, not of a crash.
 
-        Two known limits (D-286, no code change). (1) A student that is leaving is not asked (the Stop gate, ``LabView.stop``, asks only a student that is not leaving),
-        so an approach that ends between the ``handoff`` marker and the replacement gets no note from anyone: a successor does not inherit an ended approach. (2) The crash
-        rule asks again for the last ended approach in that order (problem, then id), which need not be the note written last; the repeat still writes the marker.
+        A known limit (D-286, no code change): a student that is leaving is not asked (the Stop gate, ``LabView.stop``, asks only a student that is not leaving),
+        so an approach that ends between the ``handoff`` marker and the replacement gets no note from anyone: a successor does not inherit an ended approach.
         """
         left, noted = self.left_problems(student), self.noted(student)
         ends = approach_ends(
@@ -1680,7 +1677,7 @@ class Submission:
         ]
         done = self.notes_written(student)
         owed = [(a, d) for a in mine if a.problem not in left and a.id not in noted for x, d in ends if x == a.id]  # fmt: skip
-        return [(a, d) for a, d in owed if a.id not in done] or ([] if self.leaving(student) else owed[-1:])  # fmt: skip
+        return [(a, d) for a, d in owed if a.id not in done]
 
     def noted(self, student: str) -> set[str]:
         """Return the approaches of ``student`` whose handoff note was written after a move (``move.noted``): never owed again, and no reason to rest."""

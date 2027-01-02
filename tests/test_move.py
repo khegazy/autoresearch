@@ -652,3 +652,44 @@ def test_a_note_written_before_a_move_is_not_owed_again_after_it(tmp_path):  # f
     assert "A-003" in gate["reason"] and "A-001" not in gate["reason"], gate
     last = lab.call(lab.agent, "write_handoff", approach="A-003", **NOTE)
     assert "next" not in last and lab.sub.leaving(STUDENT)
+
+
+def ended_on_p003(lab):
+    """Give the student A-003 on a new problem P-003, stopped by the professor (as a stop leaves it, D-283); P-001 waits on P-002."""
+    assert lab.call(POSTDOC, "set_waiting", **WAIT)["ok"]
+    third, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, third.model_copy(update={"id": "A-003", "problem": "P-003", "status": "abandoned"}), body)  # fmt: skip
+    write_record(lab.notebook, lab.sub.find(Problem, "P-001")[0].model_copy(update={"id": "P-003", "waits_on": []}))  # fmt: skip
+    lab.sub.ready.add("P-003")
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-003", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+
+
+def test_a_student_that_moves_back_after_a_kept_session_is_not_asked_for_a_recorded_note_and_is_not_replaced(tmp_path):  # fmt: skip
+    """D-286: "every note recorded and no marker" is the state of a kept session, not a crash: after the move back the list is empty, the gate asks for nothing, and no marker is written."""
+    lab = moving(tmp_path)
+    ended_on_p003(lab)
+    assert "A-003 (P-003)" in lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["next"]  # fmt: skip
+    assert propose(lab)["ok"] and answer(lab)["ok"]
+    assert list_records(lab.notebook, Move)[0].keeps_session
+    assert "session" in lab.call(lab.agent, "write_handoff", approach="A-003", **NOTE)
+    assert propose(lab, to_problem="P-001").get("move") == "MV-0002"
+    assert answer(lab, move="MV-0002")["ok"]
+    marker = lab.sub.state_dir / "agents" / STUDENT / "handoff"
+    assert lab.sub.unwritten_notes(STUDENT) == [] and lab.sub.owed_notes(STUDENT) == []
+    assert "handoff note" not in lab.view.stop(lab.agent)["reason"] and not marker.exists() and not lab.sub.leaving(STUDENT)  # fmt: skip
+
+
+def test_a_kept_session_is_not_asked_for_the_note_of_the_problem_it_moved_to_again(tmp_path):  # fmt: skip
+    """The move to P-002 keeps the session and owes A-001's note; A-002, on P-002, ends afterwards and its note is written first (it names A-001 as still owed); after A-001's note A-002 is not asked for again and no marker exists. (A move to a problem on which the student already has an ended approach is refused, so A-002 ends after the move.)"""
+    lab = moving(tmp_path)
+    assert lab.call(POSTDOC, "set_waiting", **WAIT)["ok"]
+    assert propose(lab)["ok"] and answer(lab)["ok"]
+    second, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, second.model_copy(update={"id": "A-002", "problem": "P-002", "status": "abandoned"}), body)  # fmt: skip
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-002", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    [move] = list_records(lab.notebook, Move)
+    assert move.keeps_session and move.notes_due == ["A-001"], move
+    assert "A-001 (P-001)" in lab.call(lab.agent, "write_handoff", approach="A-002", **NOTE)["next"]  # fmt: skip
+    assert "session" in lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
+    marker = lab.sub.state_dir / "agents" / STUDENT / "handoff"
+    assert lab.sub.unwritten_notes(STUDENT) == [] and "handoff note" not in lab.view.stop(lab.agent)["reason"] and not marker.exists()  # fmt: skip
