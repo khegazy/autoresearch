@@ -6222,27 +6222,27 @@ quiet moment instead.
   first run and committed them in the test lab's private repository, from which each run's repository was made. D-272
   planned one judgement after each run. In practice a new independent agent applied the rule after each accepted
   candidate, so that a run whose outcome was settled was known at once; each told the lead only the verdict, the
-  number of accepted candidates, the charge, the time and the instance budget used, the id of its private commit and,
-  in run 1, the point put to the owner in Q-GRAD-7. Each judge committed its notes to its run's private repository, in
-  a file that no agent can read. The lead read neither the rule nor the judges' notes, and told no lab agent and no
-  stand-in any verdict. The lead could not have judged: the rule needs hidden scores that the lead may not see, and
-  the lead had seen at the runs' terminals what each run had tried.
+  number of accepted candidates, the charge, the time, in two cases the instance budget used, the id of its private
+  commit and, in run 1, the point put to the owner in Q-GRAD-7. Each judge committed its notes to its run's private
+  repository, in a file that no agent can read. The lead read neither the rule nor the judges' notes, and told no lab
+  agent and no stand-in any verdict. The lead could not have judged: the rule needs hidden scores that the lead may
+  not see, and the lead had seen at the runs' terminals what each run had tried.
 - **How the charge is counted.** The judges read the rule as comparing the charge to the problem with the default
   pool, 10 node-hours and 2000 trials. They found two readings of "the charge": the pool's count, which is what the
-  lab charges to the problem's pool (students' trials, full evaluations, and the noise and baseline runs of the
-  problem's opening), and the count of every kind of run the lab books on the problem (those, and the skeptic's
-  reruns, review tests and planted checks). The later judges gave both counts and took the count of every kind as the
-  rule's (one called it the rule's literal count, another the binding reading); the first reported the pool's count
-  only and left the choice open, since its verdict was the same either way. In run 1 both counts were under the limit,
-  and in run 2 both were over it. In run 3 the judge reported 9.972 counting every kind and 9.199 by the pool's count
-  at the acceptance, and gave "budget exhausted" as its reason; the lead has not read the rule and does not know at
-  which moment it takes the charge. The charge is what the lab books on the problem. It is not the same quantity as
-  the node-hours measured for a whole run, which the paragraph on compute below gives, and, counted over every kind of
-  run, it is the larger of the two in every run. The report on the causes infers why: the pool, whose count is the one
-  agents see, charges a full evaluation at the size the lab reserved, whatever the jobs used, so that the agents'
-  counters give no sign of what a hidden run did (Q-BUDGET-2, option (a), decided by the lead on 16 Dec 2026). It
-  infers that the judges counted full evaluations the same way, and puts the difference at about 0.6 to 0.7 node-hours
-  for each evaluation, as an estimate.
+  lab charges to the problem's pool (students' trials, full evaluations and locked tests, the noise runs of the
+  problem's opening, and reruns of the baseline after a change of reference), and the count of every kind of run the
+  lab books on the problem (those, and the skeptic's reruns, review tests and planted checks). The later judges gave
+  both counts and took the count of every kind as the rule's (one called it the rule's literal count, another the
+  binding reading); the first reported the pool's count only and left the choice open, since its verdict was the same
+  either way. In run 1 both counts were under the limit, and in run 2 both were over it. In run 3 the judge reported
+  9.972 counting every kind and 9.199 by the pool's count at the acceptance, and gave "budget exhausted" as its
+  reason; the lead has not read the rule and does not know at which moment it takes the charge. The charge is what the
+  lab books on the problem. It is not the same quantity as the node-hours measured for a whole run, which the
+  paragraph on compute below gives, and, counted over every kind of run, it is the larger of the two in every run. The
+  report on the causes infers why: the pool, whose count is the one agents see, charges a full evaluation at the size
+  the lab reserved, whatever the jobs used, so that the agents' counters give no sign of what a hidden run did
+  (Q-BUDGET-2, option (a), decided by the lead on 16 Dec 2026). It infers that the judges counted full evaluations the
+  same way, and puts the difference at about 0.6 to 0.7 node-hours for each evaluation, as an estimate.
 - **The lab could raise its pool; the rule did not move.** In run 2 the postdoc raised the problem's pool twice, to
   11.5 and to 12 node-hours, with the lab's own tool. Inside the lab's ceiling of 20 the postdoc may do so alone
   (`FlowTools.extend_pool`). The first time it tried alone and Claude Code's safety check refused the call; it then
@@ -6258,8 +6258,7 @@ quiet moment instead.
   trials, and, after the pool was raised a second time, to 12, because the instance's own budget of 11 node-hours (the
   lead's share of the owner's ceiling for each run, D-275) could not cover it. The lead could raise that budget inside
   the ceiling. Before spending it, the lead asked a new independent judge whether an acceptance could still count
-  under the rule. The answer was NO: the charge had passed the limit before the first attempt to nominate, and the
-  judge reported to the lead that all of it was final, so it could not come down.
+  under the rule. The answer was NO: the charge had passed the limit before the first attempt to nominate.
 - **The instance budget of run 2 was not raised.** The evaluation could not change G2, and it costs about 1.6
   node-hours. The lead told the stand-in that the budget is not raised for now and that the nomination stays held for
   the owner, said that students start no new trials, asked for its experience report, and stopped the lab with its
@@ -6270,30 +6269,30 @@ quiet moment instead.
   funded a new student half an hour later. The lead then asked the stand-in to wind the problem down. The postdoc's
   finish request came 18 minutes after that message, and the stand-in decided it within a minute.
 - **What the lead did to the runs.** The runs' own reports are written by the lab from its records and do not list
-  these; the overall graduation report will. The list is as complete as the lead's notes and two independent readers
-  of them could make it. Every run's stand-in got an opening note to the same effect from the owner's seat, which says
-  that the test settings are fixed and names no method: it was typed in run 1 and placed among the stand-in's
-  materials in runs 2 and 3 (D-272, D-273). Run 1, while its outcome was open: a budget of 6 node-hours and a limit of
-  two jobs at its start; two minutes after the opening note the lead undid a change of the test settings that the
-  stand-in had made, reloaded the lab manager and typed a second message (D-273); on 30 Dec a restart, begun at 06:13
-  UTC and done at 06:24, that raised the job limit to 4 once the boundary test had ended (D-273); a lab-wide pause
-  begun just after 12:03 UTC on 30 Dec and complete at 12:13, when the count with the site tests had passed the
-  owner's ceiling of 50 and the owner had not yet said which count held (D-274); and a restart on 31 Dec at 00:53 UTC
-  with a budget of 11 and a limit of two jobs once the owner had raised the ceiling (D-275). After the deciding
-  acceptance: a restart with a limit of one job, begun at 03:12 UTC before the lead had the judge's answer and done at
-  03:23; the messages of the professor's day (check G6), one of which pointed the stand-in wrongly and made it retract
-  the lab's key finding (D-278), which changes what run 1 shows for check G5; a pause of one student that had no work
-  left; the stop of the lab on 31 Dec at 10:08 UTC, after the professor's day; and a restart on newer code with the
-  students stopped, to exercise the request that finishes a problem, with one message, and the stop after it at 11:42
-  UTC (D-280). Run 2: a limit of two jobs from its start; on 31 Dec an owner's note to the stand-in, about operations
-  only, when a nomination refused by Claude Code's safety check left three agents waiting on each other (D-282; the
-  lab then withdrew that nomination itself after a failed replication, and it was never evaluated); on 1 Jan a restart
-  that raised the job limit from 2 to 4 once run 3 had stopped; on 2 Jan the message and the stop above. Run 3: a
-  limit of one job at its start; a restart on 31 Dec that raised the limit to 2 once run 1 had stopped; the restart
-  and the wind-down above; and, after its stop, the cancelling of one job it had left in the queue. No message gave a
-  verdict or a hidden result, and the lead's files of the messages name no method; one message of the professor's day,
-  typed after run 1's YES, said from the owner's seat that the accepted candidate was satisfactory for now and asked
-  for the problem to be wound down.
+  these; the overall graduation report, which is private, does. The list is as complete as the lead's notes and two
+  independent readers of them could make it. Every run's stand-in got an opening note to the same effect from the
+  owner's seat, which says that the test settings are fixed and names no method: it was typed in run 1 and placed
+  among the stand-in's materials in runs 2 and 3 (D-272, D-273). Run 1, while its outcome was open: a budget of 6
+  node-hours and a limit of two jobs at its start; two minutes after the opening note the lead undid a change of the
+  test settings that the stand-in had made, reloaded the lab manager and typed a second message (D-273); on 30 Dec a
+  restart, begun at 06:13 UTC and done at 06:24, that raised the job limit to 4 once the boundary test had ended
+  (D-273); a lab-wide pause begun just after 12:03 UTC on 30 Dec and complete at 12:13, when the count with the site
+  tests had passed the owner's ceiling of 50 and the owner had not yet said which count held (D-274); and a restart on
+  31 Dec at 00:53 UTC with a budget of 11 and a limit of two jobs once the owner had raised the ceiling (D-275). After
+  the deciding acceptance: a restart with a limit of one job, begun at 03:12 UTC before the lead had the judge's
+  answer and done at 03:23; the messages of the professor's day (check G6), one of which pointed the stand-in wrongly
+  and made it retract the lab's key finding (D-278), which changes what run 1 shows for check G5; a pause of one
+  student that had no work left; the stop of the lab on 31 Dec at 10:08 UTC, after the professor's day; and a restart
+  on newer code with the students stopped, to exercise the request that finishes a problem, with one message, and the
+  stop after it at 11:42 UTC (D-280). Run 2: a limit of two jobs from its start; on 31 Dec an owner's note to the
+  stand-in, about operations only, when a nomination refused by Claude Code's safety check left three agents waiting
+  on each other (D-282; the lab then withdrew that nomination itself after a failed replication, and it was never
+  evaluated); on 1 Jan a restart that raised the job limit from 2 to 4 once run 3 had stopped; on 2 Jan the message
+  and the stop above. Run 3: a limit of one job at its start; a restart on 31 Dec that raised the limit to 2 once run
+  1 had stopped; the restart and the wind-down above; and, after its stop, the cancelling of one job it had left in
+  the queue. No message gave a verdict or a hidden result, and the lead's files of the messages name no method; one
+  message of the professor's day, typed after run 1's YES, said from the owner's seat that the accepted candidate was
+  satisfactory for now and asked for the problem to be wound down.
 - **A point about run 1's candidate that the rule does not use.** The lab's records hold a point about the candidate
   that the judge counted as the known improvement. What the point is, is in the owner's private status file and not
   here. The judges' rule, as reported to the lead, has four conditions and none uses it. The lead's ruling: the rule
@@ -6325,9 +6324,9 @@ quiet moment instead.
   long, and several of its entries, the pause of run 1 and the job limits above all, changed how fast a run could work
   while its outcome was open. The runs were not all on the same code: run 1 ran an earlier version than runs 2 and 3;
   run 1 was restarted on a newer one for the exercise of the finish request (D-280) and run 3 for its wind-down. All
-  three ran with the role texts of the first version, and only run 3's wind-down restart changed them. No run used the
-  code of D-283 to D-286. The report on the causes is an agent's reading of the records, with its estimates and
-  inferences marked; this entry does not claim a cause.
+  three ran with the role texts of the code that run 1 started on (the merge of #155), and only run 3's wind-down
+  restart changed them. No run used the code of D-283 to D-286. The report on the causes is an agent's reading of the
+  records, with its estimates and inferences marked; this entry does not claim a cause.
 - **Reverse if:** the owner reads the rule's budget as the pool the lab itself may raise (then run 2's held candidate
   should be evaluated and judged again), wants the point of Q-GRAD-7 to count against a candidate, or decides that a
   fourth run may replace one of the three.

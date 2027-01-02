@@ -300,19 +300,19 @@ never collide.
 - **Recommendation:** (b) and (d) together. Both are my ideas and neither is built. I have not measured how the queues
   behave at other times; two days are a small sample.
 - **Lead's ruling while unanswered (2 Jan):** (a) for the choice of queue: I did not change it during a test, because
-  it changes what a trial costs. I did raise run 2's job limit from 2 to 4 once run 3 had ended (D-287), which
-  shortens the wait without changing a trial's cost.
+  it changes what a trial costs. I did raise run 2's job limit from 2 to 4 once run 3 had ended (D-287), which was
+  meant to shorten the waiting without changing a trial's cost.
 - **Your answer:**
 
 ## Q-GRAD-12. What should the lab do when a problem's baseline did not train?
 
 - **Asked by:** the lead, 2 Jan 2027, from a stand-in's report of a graduation run (D-287).
-- **Why it is asked.** One run's stand-in named this as its first concern. It reported, from the agents' reports, that
-  a baseline's runs had diverged, that it was not tuned before the first acceptance, and that a candidate was then
-  accepted over it. Another run's stand-in wrote that the baseline scores it saw matched the baseline's measurement
-  given in its materials. I have not checked the scores; what follows is about the lab's handling of any problem whose
-  baseline does not train. A planning agent read the code for me, and I have not re-read every line it cites. A seed
-  is one repeat of a training run with its own random numbers.
+- **Why it is asked.** One run's stand-in called this the most important of the graduation thresholds it would set. It
+  reported, from the agents' reports, that a baseline's runs had diverged, that it was not tuned before the first
+  acceptance, and that a candidate was then accepted over it. Another run's stand-in wrote that the baseline scores it
+  saw matched the baseline's measurement given in its materials. I have not checked the scores; what follows is about
+  the lab's handling of any problem whose baseline does not train. A planning agent read the code for me, and I have
+  not re-read every line it cites. A seed is one repeat of a training run with its own random numbers.
   - The opening runs of the baseline measure the spread from seed to seed and open the problem. Their scores are
     never checked, and nothing warns you or the postdoc when the baseline did not train.
   - A candidate is judged against a fresh hidden rerun of the baseline, or of the last accepted candidate. A score
