@@ -783,14 +783,25 @@ def test_the_owners_resume_of_one_agent_while_the_pause_file_cannot_be_read_says
     """D-286: an unreadable ``state/pause.json`` is a pause (:meth:`Control.held_by_pause`), so the agent stays queued and held; the answer holds no path and no quoted input."""
     two.control.pause(S1)
     pause_file = two.sessions.state / "pause.json"
-    pause_file.write_text('{"SECRET-CONTENT": not json') if how == "not a record" else pause_file.mkdir()  # fmt: skip
-    answer = two.control.command("resume", {"agent": S1})
-    assert answer["ok"] is True and "SECRET-CONTENT" not in json.dumps(answer) and str(two.sessions.state) not in json.dumps(answer)  # fmt: skip
-    assert answer["reason"] == "started nobody; held: state/pause.json cannot be read; the lab-wide resume removes it"  # fmt: skip
-    assert states(two)[S1][0] == "paused" and [a for _, a in two.control.queue] == [S1]  # fmt: skip
-    assert (
-        len(two.events("lab.io_stalled")) == 1
-    )  # the owner is told once, by the rule that holds the start
+    pause_file.write_text('{"SECRET-CONTENT": not json')
+    if how != "not a record":
+        pause_file.chmod(
+            0o000
+        )  # a real read error of a file (PermissionError), not a folder, so that the lab-wide resume can remove it
+    try:
+        answer = two.control.command("resume", {"agent": S1})
+        assert answer["ok"] is True and "SECRET-CONTENT" not in json.dumps(answer) and str(two.sessions.state) not in json.dumps(answer)  # fmt: skip
+        assert answer["reason"] == "started nobody; held: state/pause.json cannot be read; the lab-wide resume removes it"  # fmt: skip
+        assert states(two)[S1][0] == "paused" and [a for _, a in two.control.queue] == [S1]  # fmt: skip
+        assert (
+            len(two.events("lab.io_stalled")) == 1
+        )  # the owner is told once, by the rule that holds the start
+        assert (
+            two.control.command("resume", {})["ok"] is True and not pause_file.exists()
+        )  # as the answer says
+    finally:
+        if pause_file.exists():
+            pause_file.chmod(0o644)  # so that pytest can clean up
 
 
 def test_a_successor_that_waits_for_memory_is_queued(lab, two, monkeypatch):

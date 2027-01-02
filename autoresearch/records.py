@@ -1315,7 +1315,7 @@ _RECORDS: dict[
 
 
 def validation_text(error: ValidationError) -> str:
-    """Return ``loc: msg`` for each error of a pydantic ``ValidationError``, joined by ``"; "``: the text a page or a command may show.
+    """Return ``loc: msg`` for each error of a pydantic ``ValidationError``, joined by ``"; "``: the text a page or a command may show, without the values pydantic quotes (the lab's own validators can name an id, a verdict or a kind).
 
     ``str(error)`` quotes each field's ``input_value``, which can be the content of a file the reader may not see (R-VIEW), and pydantic's error has no args.
     """
@@ -1340,12 +1340,15 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
     Raises
     ------
     ValueError
-        If the file has no frontmatter, names an unknown ``kind``, has an unknown or
+        If the file is not valid UTF-8, has no frontmatter, names an unknown ``kind``, has an unknown or
         invalid field, or its ``id`` is not in its path.
     """
 
     def parse() -> tuple[Record, str]:
-        text = (root / relative).read_text(encoding="utf-8")
+        try:  # ``UnicodeDecodeError`` is a ``ValueError`` whose text quotes a byte and a position, which a page would show as if the lab had written it
+            text = (root / relative).read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"{relative}: it is not valid UTF-8") from error
         head, found, body = text.removeprefix("---\n").partition("\n---\n")
         if not text.startswith("---\n") or not found:
             raise ValueError(f"{relative}: no frontmatter between --- lines")

@@ -367,7 +367,7 @@ def check_config_repos(private: Path, site_file: Path) -> None:
         # this check; its temporary file (write_durable) is not an edit of the configuration.
         try:
             changes = lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*")  # fmt: skip
-        except RuntimeError as error:  # any failure: git's own (for example a folder that is no repository's top, as ``lab_git`` does not look above it) or ``lab_git``'s refusal of a path with a colon; the text in brackets is the reason
+        except RuntimeError as error:  # a failure of this call that ``lab_git`` raises as ``RuntimeError``: git's own (for example a folder that is no repository's top, as ``lab_git`` does not look above it) or ``lab_git``'s refusal of a path with a colon; the text in brackets is the reason
             raise ValueError(f"git status failed in {repo}, which must be the top folder of its own git repository; refusing to start ({error})") from error  # fmt: skip
         if changes:
             raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip

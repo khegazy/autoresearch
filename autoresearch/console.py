@@ -649,15 +649,17 @@ class Console:
         """Return the ASGI application: one route, so every path, method and error answers through :meth:`handle` with the same headers."""
         return Starlette(routes=[Route("/{path:path}", self.handle, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])])  # fmt: skip
 
+    def masked(self, text: str) -> str:
+        """Return ``text`` with every hidden run id replaced by ``<hidden>`` on the stand-in's console (R-VIEW), and unchanged on the owner's."""
+        return HIDDEN_ID.sub("<hidden>", text) if self.standin else text
+
     def t(self, value: object, markdown: bool = False, limit: int = SHOWN_MAX) -> str:
         """Return ``value`` as HTML-safe text: R-SHOW (``show``), and for the stand-in R-VIEW (a hidden run id is replaced).
 
         At most ``limit`` characters of what is shown are kept (the rest is replaced by an ellipsis), so no agent text can make a page
         large. A hidden id is replaced before the cut, so that a cut inside an id shows no part of it.
         """
-        text = str(value)
-        if self.standin:
-            text = HIDDEN_ID.sub("<hidden>", text)
+        text = self.masked(str(value))
         text = text[:limit] + "…" if len(text) > limit else text
         return show(text, "html_markdown" if markdown else "html_text")
 
@@ -697,14 +699,7 @@ class Console:
 
     def matches(self, query: str | None, *texts: str) -> bool:
         """Say whether ``query`` (``?q=``) is in any of ``texts``, in upper or lower case; the stand-in's texts are searched as it sees them, so a hidden id cannot be found."""
-        haystack = " ".join(texts)
-        return (
-            not query
-            or query.lower()
-            in (
-                HIDDEN_ID.sub("<hidden>", haystack) if self.standin else haystack
-            ).lower()
-        )
+        return not query or query.lower() in self.masked(" ".join(texts)).lower()
 
     @property
     def library(self) -> Library | None:
@@ -1960,6 +1955,11 @@ class Console:
                 base,
             ) in candidates:  # only ``commit`` and ``trials`` of the record, never its hidden fields; status and score come from ``ranked`` (R-VIEW: released only)
                 row, diff = rows[c.id], reads.get("diffs", {}).get((base, c.commit))
+                cut = (
+                    diff is not None and len(diff) > SHOWN_MAX
+                )  # git gave more than is shown (the child keeps SHOWN_MAX + 1 characters)
+                if cut:  # the child's cut can end inside a hidden id ("H-123"), which the mask does not match (six digits), and the mask can shorten the text so that ``t`` would still show that end; the longest such piece is ``HB-00000``, 8 characters (:data:`~autoresearch.pings.HIDDEN_ID`), so mask the text first and drop its last 8
+                    diff = self.masked(diff)[:-8]
                 marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(a for a in audits if a.target == r.id)}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}{self.report_tables(r)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
                 out.append(
                     f"<article><h3>{t(c.id) if row['status'] == 'under_evaluation' else self.link(c.id)}{'' if c.problem == record.problem else ', on ' + self.link(c.problem)}</h3>"
@@ -1968,7 +1968,7 @@ class Console:
                     f"<p>Audits of this candidate: {self.audit_outcome(a for a in audits if a.target == c.id)}</p>"
                     f"{marks or '<p>No report names this candidate yet.</p>'}"
                     f"<details><summary>Code change from the problem's baseline commit to this commit</summary><p>The change is between the problem's baseline commit and this commit of the student's branch. The lab has not checked it, and it can include code merged from main after the baseline.</p>"
-                    f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff or 'no difference') + '</pre>' + (f'<p>The change is longer than shown; the whole of it is <code>git diff {base[:12]} {c.commit[:12]}</code> in the lab&#x27;s project clone.</p>' if len(diff) > SHOWN_MAX else '')}</details></article>"
+                    f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff if diff or cut else 'no difference') + ('…' if cut else '') + '</pre>' + (f'<p>The change is longer than shown; the whole of it is <code>git diff {base[:12]} {c.commit[:12]}</code> in the lab&#x27;s project clone.</p>' if cut else '')}</details></article>"
                 )  # fmt: skip
         out.append("<h2>Configurations, newest first</h2>")
         for c, table in zip(configurations, tables, strict=True):
