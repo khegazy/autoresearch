@@ -1663,8 +1663,9 @@ class Submission:
         a move, and an approach whose note was written after a move, are not counted: :meth:`owed_notes` owes those.
         The Stop gate asks for the first entry. If every note is written but the student is not leaving (no ``handoff`` marker: ``serve`` died between
         the last note and its marker), the last of those approaches outside a problem left by a move is owed again, as it was before D-286: ``write_handoff`` for it rewrites the
-        note and writes the marker. ``write_handoff`` reads this list before it writes, and leaves the marker unwritten only while a note for
-        another problem than the one it writes is in it.
+        note and writes the marker. ``write_handoff`` reads this list before it writes, and writes no marker while a note for another
+        problem than the one it writes is owed (in this list, or after a move: :meth:`owed_notes`), and none after the note that settles a move that keeps the
+        session (the student keeps it).
 
         Two known limits (D-286, no code change). (1) A student that is leaving is not asked (the Stop gate, ``LabView.stop``, asks only a student that is not leaving),
         so an approach that ends between the ``handoff`` marker and the replacement gets no note from anyone: a successor does not inherit an ended approach. (2) The crash
@@ -4279,7 +4280,7 @@ class Submission:
         """Return the problems whose ``problem_finished`` request the professor has not decided yet (D-286): the one rule of "a finish is being decided".
 
         While it is open the lab holds the objection window of a ``proposed`` note of the problem (``FlowTools.expire_windows``), and its student may rest
-        (``LabView.stop``): the note cannot move until the professor decides.
+        (``LabView.stop``): the lab does not move the note by itself until the professor decides.
         """
         return finished_problems(self.approvals(), None)
 

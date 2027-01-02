@@ -633,3 +633,22 @@ def test_a_student_that_keeps_its_session_is_never_told_that_the_lab_replaces_it
     last = lab.call(lab.agent, "write_handoff", approach="A-003", **NOTE)
     assert last["session"] == "you keep this session: a problem you left waited on P-002 when you moved there" and "next" not in last, last  # fmt: skip
     assert not lab.sub.leaving(STUDENT)
+
+
+def test_a_note_written_before_a_move_is_not_owed_again_after_it(tmp_path):  # fmt: skip
+    """D-286: A-001 (P-001) and A-003 (P-003) have ended; the student writes A-001's note, which asks for A-003's and writes no marker, and the postdoc then proposes a move. The move owes A-003's note only: the gate does not ask for A-001 again, which would rewrite ``HO-P-001`` over what a peer wrote."""
+    lab = moving(tmp_path)
+    third, body = lab.sub.find(Approach, "A-001")
+    write_record(lab.notebook, third.model_copy(update={"id": "A-003", "problem": "P-003", "status": "abandoned"}), body)  # fmt: skip  # as a stop leaves it (D-283)
+    write_record(lab.notebook, lab.sub.find(Problem, "P-001")[0].model_copy(update={"id": "P-003", "waits_on": []}))  # fmt: skip
+    lab.sub.ready.add("P-003")
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-003", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
+    first = lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
+    assert "A-003 (P-003)" in first["next"] and lab.sub.notes_written(STUDENT) == {"A-001"}  # fmt: skip
+    assert propose(lab)["ok"] and answer(lab)["ok"]
+    [move] = list_records(lab.notebook, Move)
+    assert move.notes_due == ["A-003"], move
+    gate = lab.view.stop(lab.agent)
+    assert "A-003" in gate["reason"] and "A-001" not in gate["reason"], gate
+    last = lab.call(lab.agent, "write_handoff", approach="A-003", **NOTE)
+    assert "next" not in last and lab.sub.leaving(STUDENT)

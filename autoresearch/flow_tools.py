@@ -3611,10 +3611,10 @@ class FlowTools:
             else []
         )
         # What the accept settles for the handoff note (:meth:`write_handoff`): a note is due for each approach of the student on a problem it
-        # leaves, unless one was written after an earlier move (a student that moved back and away again writes no second note for old work),
+        # leaves, unless one was written after an earlier move (a student that moved back and away again writes no second note for old work) or before this one (``notes_written``),
         # and its session is kept if one of those problems waits on the new one now (owner, Q-PLAN-10 (c)): read here, once, so a wait set or
         # cleared after the student agreed changes nothing.
-        noted = sub.noted(move.student)
+        noted = sub.noted(move.student) | sub.notes_written(move.student)  # a note written after an earlier move, or before this one (a student with two ended approaches writes one and is asked for the other): never owed again  # fmt: skip
         ended = {a for a, _ in approach_ends(list_records(sub.notebook, Report), read_decisions(sub.decisions.path))}  # fmt: skip
         due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and (x.status != "abandoned" or x.id in ended) and x.id not in noted]  # fmt: skip
         keeps = any(move.to_problem in {w.problem for w in sub.find(Problem, p)[0].waits_on} for p in left)  # fmt: skip
