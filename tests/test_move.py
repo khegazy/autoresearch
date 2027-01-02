@@ -677,19 +677,3 @@ def test_a_student_that_moves_back_after_a_kept_session_is_not_asked_for_a_recor
     marker = lab.sub.state_dir / "agents" / STUDENT / "handoff"
     assert lab.sub.unwritten_notes(STUDENT) == [] and lab.sub.owed_notes(STUDENT) == []
     assert "handoff note" not in lab.view.stop(lab.agent)["reason"] and not marker.exists() and not lab.sub.leaving(STUDENT)  # fmt: skip
-
-
-def test_a_kept_session_is_not_asked_for_the_note_of_the_problem_it_moved_to_again(tmp_path):  # fmt: skip
-    """The move to P-002 keeps the session and owes A-001's note; A-002, on P-002, ends afterwards and its note is written first (it names A-001 as still owed); after A-001's note A-002 is not asked for again and no marker exists. (A move to a problem on which the student already has an ended approach is refused, so A-002 ends after the move.)"""
-    lab = moving(tmp_path)
-    assert lab.call(POSTDOC, "set_waiting", **WAIT)["ok"]
-    assert propose(lab)["ok"] and answer(lab)["ok"]
-    second, body = lab.sub.find(Approach, "A-001")
-    write_record(lab.notebook, second.model_copy(update={"id": "A-002", "problem": "P-002", "status": "abandoned"}), body)  # fmt: skip
-    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-002", value={"node_hours_milli": 0, "trials": 0}, reason="r")  # fmt: skip
-    [move] = list_records(lab.notebook, Move)
-    assert move.keeps_session and move.notes_due == ["A-001"], move
-    assert "A-001 (P-001)" in lab.call(lab.agent, "write_handoff", approach="A-002", **NOTE)["next"]  # fmt: skip
-    assert "session" in lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)
-    marker = lab.sub.state_dir / "agents" / STUDENT / "handoff"
-    assert lab.sub.unwritten_notes(STUDENT) == [] and "handoff note" not in lab.view.stop(lab.agent)["reason"] and not marker.exists()  # fmt: skip

@@ -6127,13 +6127,15 @@ quiet moment instead.
   replaced. A first version wrote the list before the marker and, to repair a stop in between, asked a student with
   all notes recorded and no marker for its last ended approach again. The eighth review found that a student whose
   move kept its session is in that same state on purpose: after it moved back it was asked for a note it had written,
-  and was replaced. That rule is removed, and a recorded note is never asked for again. A note owed after a move
-  counts as well when the lab decides whether a note is the last: before, a note for another problem could bring the
-  replacement while the note of the problem the student had left was not written (older than this entry; the fourth
-  review found it). A move can now be proposed between two notes, since the first note no longer makes the student
-  leave; such a move asks only for the notes the lab has not recorded (the seventh review found that it asked for a
-  written note again). The task column of the agents' view reads the same rule and says "done; its handoff note is
-  written" for an approach whose note is recorded while another is owed.
+  and was replaced. That rule is removed, and a recorded note is not asked for again at an approach's end (a note owed
+  after a move is asked for until the move's record is rewritten, so a stop of the lab manager between the record and
+  that rewrite asks for it once more). A note owed after a move counts as well when the lab decides whether a note is
+  the last: before, a note for another problem could bring the replacement while the note of the problem the student
+  had left was not written (older than this entry; the fourth review found it). A move can now be proposed between two
+  notes, since the first note no longer makes the student leave; such a move asks only for the notes the lab has not
+  recorded (the seventh review found that it asked for a written note again). The task column of the agents' view
+  reads the same rule and says "done; its handoff note is written" for an approach whose note is recorded while
+  another is owed.
 - **Three console texts.** (1) A report's `tables` were not shown at all on "Needs you", so the professor marked a
   report without its numbers. They are shown there and in a candidate's block, as indented JSON with the placeholders
   filled by the same rule as the claim and the summary, under a line that says the record holds them as typed; the
