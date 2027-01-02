@@ -9,6 +9,7 @@ this module and only read from, apart from the messages some tests send: ``relea
 
 from __future__ import annotations
 
+import html
 import re
 import sys
 from datetime import UTC, datetime
@@ -272,7 +273,7 @@ def test_the_standins_approach_page_and_leaderboard_do_not_change_when_the_hidde
     monkeypatch.setattr(rread, "CHILD", [sys.executable, "-I", str(FAKES / "crafted_child.py"), str(rread.ROOT)])  # fmt: skip
     lab = make_lab(tmp_path / "lab", clock=Clock(datetime(2026, 12, 15, 10, 30, tzinfo=UTC)), evaluation={"verdict_release_minutes": 60})  # fmt: skip
     nominate(lab)
-    lab.write_report("RP-002", candidates=[CANDIDATE], claim="CLAIM-OF-RP-002 {{C-P-001-01:full}}", summary="SUMMARY-OF-RP-002")  # fmt: skip
+    lab.write_report("RP-002", candidates=[CANDIDATE], claim="CLAIM-OF-RP-002 {{C-P-001-01:full}}", summary="SUMMARY-OF-RP-002", tables={"cells": {"x": "{{C-P-001-01:full}}"}})  # fmt: skip
     standin = rig_for(tmp_path, lab, "stand_in")
 
     def pages():
@@ -283,6 +284,9 @@ def test_the_standins_approach_page_and_leaderboard_do_not_change_when_the_hidde
     assert (
         "CLAIM-OF-RP-002 {{C-P-001-01:full}}" in made[0]
     )  # a placeholder of an unreleased candidate stays as typed
+    assert '"x": "{{C-P-001-01:full}} (verdict not released yet)"' in html.unescape(
+        made[0]
+    )  # so does one in the report's tables, with its note
     advance(lab, scores(challenger=RATIO, base=BASE), settle=False)
     assert pages() == made  # the runs ended, none scored
     advance(lab, scores(challenger=RATIO, base=BASE))

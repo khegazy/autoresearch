@@ -1820,6 +1820,11 @@ class FlowTools:
         (``approach_stop``, or ``refinement_reversal``), which needs no report (D-283). It is also refused, ended or not, while a candidate of the caller is under hidden
         evaluation (:meth:`~autoresearch.lab_view.LabView.evaluating`): the lab wakes the student when the verdict is released. All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
+        One note is owed for each problem on which an approach of the caller has ended (:meth:`~autoresearch.submission.Submission.unwritten_notes`, also the Stop
+        gate's, D-286). While a note for another problem is still owed (``rest``, read before this note is written), the answer's ``next`` names it and no marker is written; the marker comes with the last note. An approach that ends after the last note (after the marker) gets no note: the student is leaving and is not asked again (known limit, D-286).
+        The writes go in this order: (1) the note, (2) with the last note, the ``handoff`` marker, (3) the caller's own record of it (:meth:`~autoresearch.submission.Submission.notes_written`: the note is shared by the
+        problem's students, so only the lab's per-student file says what this student wrote: the ids of the caller's approaches on the problem that had ended when it was written), (4) the rewrite of the move that owed the note, if any. Where a note leaves more notes owed, or settles a move that keeps the session, no marker is written, and the order is the note, the record, the move's rewrite. A crash after (1) leaves the note
+        written and not recorded: the gate asks for it again and the repeat rewrites the note, and with it any text a peer on the same problem wrote into ``HO-<problem>`` since. A crash after (2) leaves a student that is leaving, and it is replaced; its record is incomplete and is never read again for a replaced student. So "every note recorded and no marker" is no crash state: it is the state of a student whose move kept its session.
         From phase 3 the note is refused while a proposal to move waits for the caller's answer (:meth:`answer_move`). A student that left the
         approach's problem by an accepted move owes this note once (:meth:`~autoresearch.submission.Submission.owed_notes`; a second one is
         refused), and if that move keeps its session (``move.keeps_session``, set at the accept: the problem waited on the one moved to) the
@@ -1828,7 +1833,8 @@ class FlowTools:
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
         decisions = read_decisions(sub.decisions.path)
-        ended = approach.id in {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
+        ends = {a for a, _ in approach_ends(list_records(sub.notebook, Report), decisions)}  # every report: a report of the approach's earlier student can end it too; ``mine`` checked the owner  # fmt: skip
+        ended = approach.id in ends
         evaluating = self.view.evaluating(student=agent.lab_id)  # the student's, not the approach's: the Stop gate lets an ended approach rest while a candidate of the student is judged (D-283)  # fmt: skip
         if not ended or evaluating:
             why = f"your candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so write it after the release. " if evaluating else ""  # fmt: skip
@@ -1852,25 +1858,32 @@ class FlowTools:
             size := sum(len(item) for items in fields.values() for item in items)
         ) > limit:  # characters of the note, not of its encoding
             raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
+        due = [sub.find(Approach, x)[0] for m in sub.owed_notes(agent.lab_id) for x in m.notes_due] + [x for x, _ in sub.unwritten_notes(agent.lab_id)]  # fmt: skip
+        rest = list({x.id: x for x in due if x.problem != approach.problem}.values())  # read before this note is written: the notes still owed for other problems, after a move (``owed_notes``) or at an approach's end (``unwritten_notes``, D-286); none means this is the last, and the marker, with it the replacement, comes now  # fmt: skip
+        then = {"next": f"write the handoff note for {', '.join(f'{x.id} ({x.problem})' for x in rest)} too; " + ("you keep this session after the last note" if any(m.keeps_session for m in sub.owed_notes(agent.lab_id)) else "the lab replaces you after the last note")} if rest else {}  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
+        covered = [a.id for a in list_records(sub.notebook, Approach) if a.student == agent.lab_id and a.problem == approach.problem and a.id in ends]  # this note covers every approach of the caller that has ended on the problem by now; one that ends later is owed its own  # fmt: skip
         # One note settles the owed approaches on its problem. No marker while another problem's note is owed, and none at all for the one
         # exception to a fresh agent at every approach end (owner, Q-PLAN-10 (c); R5-30): no marker, so no replacement.
         if moved is not None:
             done = [x for x in moved.notes_due if sub.find(Approach, x)[0].problem == approach.problem]  # fmt: skip
             settled = moved.model_copy(update={"notes_due": [x for x in moved.notes_due if x not in done], "noted": [*moved.noted, *done]})  # fmt: skip
             if settled.notes_due or moved.keeps_session:
+                sub.notes_written(agent.lab_id, add=covered)
                 self.rewrite(settled)
-                return {"handoff": record.id, "path": record_path(record), **({"next": f"write the handoff note for {', '.join(settled.notes_due)} too"} if settled.notes_due else {"session": f"you keep this session: {approach.problem} waited on {moved.to_problem} when you moved there"})}  # fmt: skip
+                return {"handoff": record.id, "path": record_path(record), **then, **({} if settled.notes_due else {"session": f"you keep this session: a problem you left waited on {moved.to_problem} when you moved there"})}  # fmt: skip
         # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
-        marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        write_durable(marker, record_path(record))
-        if (
-            moved is not None
-        ):  # after the marker: a crash in between leaves a student that is replaced, never one that keeps its session unasked
+        if not rest:
+            marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            write_durable(marker, record_path(record))
+        sub.notes_written(
+            agent.lab_id, add=covered
+        )  # after the marker: a crash between them leaves a student that is leaving and is replaced; a crash before the marker leaves the note unrecorded, so the gate asks for it again
+        if moved is not None:
             self.rewrite(settled)
-        return {"handoff": record.id, "path": record_path(record)}
+        return {"handoff": record.id, "path": record_path(record), **then}  # fmt: skip
 
     def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
         """Agree to an approach or object to it (the reason is required); the window of ``objection_turns`` turns is closed by :meth:`step`."""
@@ -1938,7 +1951,8 @@ class FlowTools:
     def expire_windows(self) -> None:
         """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2).
 
-        A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its request is closed first, and its student is told (``request.replied``, as ``agree_approach`` tells it): no new approach starts on it, and no ``method_disagreement`` is raised.
+        A ``proposed`` note of a finished problem (``Submission.closed_problems``, D-279) is abandoned at once, with an amendment saying so; its student is told first (``request.replied``, as ``agree_approach`` tells it), then its request is closed, then the note is rewritten: no new approach starts on it, and no ``method_disagreement`` is raised.
+        While a ``problem_finished`` request of the note's problem is still open (``Submission.deciding_problems``), the window is held (D-286): the lab does not let it expire, so the note does not become ``student_choice_stands`` by itself, and no disagreement is written, while the professor decides. At every expiry the student is told (``request.replied`` from ``lab_manager``), since the hold may have let it rest. The postdoc can still agree to the note (``agree_approach`` refuses only a problem already finished), and should not while its own finish request is open. A rejection or a send back ends the hold, and the window then expires as usual.
         """
         proposed = [
             a
@@ -1953,17 +1967,21 @@ class FlowTools:
             if e["event"] == "approach.proposed"
         }
         finished = self.sub.closed_problems()
+        deciding = self.sub.deciding_problems()
         for approach in proposed:
             if approach.problem in finished:
                 note = Amendment(at=utc_now(), text=f"{approach.problem} was finished before {approach.id} was agreed, so it is abandoned", reason="the problem was finished")  # fmt: skip
+                # The student is told first in both branches, then the request is closed, then the note is rewritten: a crash repeats the news (and closes nothing twice: ``close_request`` skips a closed request) and never loses it, for the student may be resting (``LabView.stop``) and nothing else wakes it.
+                emit(self.sub.events, "request.replied", approach.id, f"{approach.id} is abandoned: {approach.problem} was finished before it was agreed; ask the postdoc for work on another problem", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip
                 self.close_request(approach.student, "approach_note", "approach", approach.id)  # before the rewrite, as in close_replaced: a crash between them leaves a note that is still proposed, which the next pass abandons  # fmt: skip
                 self.rewrite(approach.model_copy(update={"status": "abandoned", "amendments": [*approach.amendments, note]}))  # fmt: skip
-                emit(self.sub.events, "request.replied", approach.id, f"{approach.id} is abandoned: {approach.problem} was finished before it was agreed; ask the postdoc for work on another problem", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip
             elif (
-                approach.id in since
+                approach.problem not in deciding
+                and approach.id in since
                 and self.view.postdoc_turns(since[approach.id])
                 >= self.sub.lab.communication.objection_turns
             ):
+                emit(self.sub.events, "request.replied", approach.id, f"the objection window on {approach.id} has ended; your choice stands, so you can start work on it", data={"agent": approach.student, "by": "lab_manager"})  # fmt: skip  # before the status change, so a crash repeats the news and never loses it: the student may be resting (``LabView.stop``) and nothing else wakes it. The cost: if the rewrite keeps failing (the record cannot be written, the notebook commit fails), the news is emitted again at every step and wakes the student anew each time
                 self.rewrite(
                     approach.model_copy(update={"status": "student_choice_stands"})
                 )
@@ -3138,7 +3156,7 @@ class FlowTools:
         the audit of the report, or of a released gap-flagged candidate it names, is written (:func:`unaudited`). A failed audit does not block; the
         event is then urgent (``data.audit_failed``). It is refused with ``review_failed``, ``review_pending`` or ``unreviewed`` until every trial commit of the report is
         covered by a passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``), or with a report
-        that names no trial and no candidate (``unreviewed``), an acceptance is refused too. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused.
+        that names no trial and no candidate (``unreviewed``), an acceptance is refused too, except a closing report (``stage`` ``close``) of an approach that, in the lab's records, never ran a trial (a trial cancelled or rejected before it started does not count, :meth:`~autoresearch.submission.Submission.cancelled_unstarted`) and has no candidate: it claims no result, so it needs no review, and the approach it ends can end (D-286). The report's own lists do not decide this; a closing report that names nothing while the approach ran a trial is refused with ``unreviewed``. Such an acceptance takes the verdict ``bad`` and no ``affects_others`` (``invalid`` otherwise). A closing report that names a trial is held to the review as any report is. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused.
 
         From phase 3, ``affects_others`` (an acceptance only; Plan L516) is stored in the report and files a request for a live meeting with the professor
         (:meth:`~autoresearch.meetings.Meetings.request_professor_meeting`, ``result_review``, the lab writing the six sections) before the mark is written, so a request
@@ -3177,9 +3195,22 @@ class FlowTools:
                 )
             # every commit the report rests on, the trials' and the candidates', is covered by a passed review, not the report's own review alone
             # (spec Sec. 5.5.3, item 2); a stored ``Candidate.review`` is not trusted
-            if not (commits := [sub.runs[t].commit for t in report.trial_ids] + [known[c].commit for c in report.candidates]):  # fmt: skip
-                raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate")  # fmt: skip
-            sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
+            commits = [sub.runs[t].commit for t in report.trial_ids] + [known[c].commit for c in report.candidates]  # fmt: skip
+            if commits:
+                sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
+            else:
+                # The report names nothing. Only a closing report of an approach that never ran a trial and has no candidate, by the lab's records and not the
+                # report's lists, claims no result and needs no review (D-286). A trial that was started counts, whatever its result, and so does (fail closed)
+                # one that failed at an unknown point and one with no state yet (a crash between ``create_run`` and its first ``move``, as ``record_state`` guards with ``t in self.last``); a trial rejected, or cancelled with no recorded start (:meth:`~autoresearch.submission.Submission.cancelled_unstarted`), is not counted: it has no score, so no result escapes review. A trial cancelled while queued may still have run for a moment: its job script starts the step if it has not yet seen the ``cancel`` file (it looks every 30 s), and ``apply_files`` ignores a cancelled trial, so no ``started_at`` is recorded; this window is a known limit.
+                ran = [t for t in sub.approach_trials(report.approach, frozenset({"agent"})) if t not in sub.last or (sub.state(t) != "rejected" and not sub.cancelled_unstarted(t))] + [c.id for c in self.trials.candidates() if c.approach == report.approach]  # fmt: skip
+                if report.stage != "close" or ran:
+                    flying = [t for t in ran if t in sub.last and sub.state(t) in IN_FLIGHT]  # a trial that has not ended may still be cancelled before it starts, so it is told apart from one that ran  # fmt: skip
+                    done = [x for x in ran if x not in flying]
+                    why = (f"; {report.approach} has {done[0]}, so the report must name a trial or candidate of the approach, so that its code is reviewed" if done else "") + (f"; {flying[0]} has not ended: if it runs, the report must name a trial that ran, and the student can send a closing report again only after it ended or was cancelled" if flying else "")  # fmt: skip
+                    raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate" + (why if report.stage == "close" else ""))  # fmt: skip
+                # no result to call good or to bring to a meeting; ``bad`` puts the approach on the console's revisit list
+                if a.verdict != "bad" or a.affects_others:
+                    raise Refusal("invalid", f"{report.id} is a closing report of an approach that ran no trial, so it claims no result: accept it with the verdict bad and without affects_others, or return it")  # fmt: skip
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
         if a.affects_others:
@@ -3581,10 +3612,10 @@ class FlowTools:
             else []
         )
         # What the accept settles for the handoff note (:meth:`write_handoff`): a note is due for each approach of the student on a problem it
-        # leaves, unless one was written after an earlier move (a student that moved back and away again writes no second note for old work),
+        # leaves, unless one was written after an earlier move (a student that moved back and away again writes no second note for old work) or before this one (``notes_written``),
         # and its session is kept if one of those problems waits on the new one now (owner, Q-PLAN-10 (c)): read here, once, so a wait set or
         # cleared after the student agreed changes nothing.
-        noted = sub.noted(move.student)
+        noted = sub.noted(move.student) | sub.notes_written(move.student)  # a note written after an earlier move, or before this one (a student with two ended approaches writes one and is asked for the other): never owed again  # fmt: skip
         ended = {a for a, _ in approach_ends(list_records(sub.notebook, Report), read_decisions(sub.decisions.path))}  # fmt: skip
         due = [x.id for x in list_records(sub.notebook, Approach) if x.student == move.student and x.problem in left and (x.status != "abandoned" or x.id in ended) and x.id not in noted]  # fmt: skip
         keeps = any(move.to_problem in {w.problem for w in sub.find(Problem, p)[0].waits_on} for p in left)  # fmt: skip

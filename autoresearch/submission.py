@@ -38,6 +38,7 @@ scored trial, and the scoring of hidden kinds (a candidate's private evaluator a
 from __future__ import annotations
 
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import json
@@ -53,7 +54,7 @@ import subprocess
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from datetime import time as day_time
 from decimal import Decimal
@@ -95,6 +96,7 @@ from autoresearch.records import (
     Assignment,
     Candidate,
     Commit,
+    Decision,
     Finding,
     IdeaCard,
     Meeting,
@@ -149,6 +151,9 @@ if (
     from autoresearch.pulls import Pulls
 
 logger = logging.getLogger(__name__)
+warn_once = functools.cache(
+    logger.warning
+)  # the same message, with the same arguments, is logged once per process
 
 # podman-run's memory flags as one word: ``--memory``, ``--memory-swap``, ``--memory-reservation``,
 # ``--memory-swappiness``, ``--kernel-memory`` (``--flag=x`` or ``--flag`` then ``x``) and ``-m``
@@ -1612,12 +1617,67 @@ class Submission:
         return gone
 
     def owed_notes(self, student: str) -> list[Move]:
-        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, oldest first: the one rule of "a moved student owes its note".
+        """Return the accepted moves of ``student`` whose handoff note for the problem left is still due, oldest first (in the order of the move files, ``moves/MV-<n>.md``; each move's ``notes_due`` lists its approaches in the order of their files, problem first and then id): the one rule of "a moved student owes its note".
 
         While one is owed the Stop gate blocks the student, its next step is refused (:meth:`refuse_if_leaving`), the postdoc can propose no
         further move, and ``write_handoff`` for an approach of ``notes_due`` settles the note of that approach's problem.
         """
         return [m for m in list_records(self.notebook, Move) if m.student == student and m.status == "accepted" and m.notes_due]  # fmt: skip
+
+    def notes_written(self, student: str, add: Collection[str] = ()) -> set[str]:
+        """Return the approaches whose handoff note ``student`` has written, from the lab's own file ``state/agents/<student>/notes_written`` (a JSON list of approach ids); with ``add``, first record those approaches (the approaches of the student on one problem that had ended when its note was written; the one writer, ``FlowTools.write_handoff``). An approach that ends later is owed its own note while the student is not leaving (no ``handoff`` marker yet).
+
+        The note itself (``HO-<problem>``) is shared by the problem's students, and whoever writes next overwrites it, so it cannot say what *this* student wrote.
+        A missing file means nothing is written. A file that cannot be read or is not a list of ids is treated the same, so the student is asked for its notes
+        again (never skipped, never an error in the Stop gate), and a warning is logged once per file and error type in a process (:data:`warn_once`).
+        """
+        path = self.state_dir / "agents" / student / "notes_written"
+        try:
+            data = json.loads(path.read_text())
+            if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+                raise TypeError("not a list of approach ids")
+            found = set(data)
+        except FileNotFoundError:
+            found = set()
+        except (OSError, ValueError, TypeError) as err:
+            warn_once(
+                "%s is unreadable (%s): %s is asked for its handoff notes again",
+                path,
+                type(
+                    err
+                ).__name__,  # text, not the exception: the same damaged file gives the same arguments, so it is logged once
+                student,
+            )
+            found = set()
+        if add:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_durable(path, json.dumps(sorted(found | set(add))))
+            found.update(add)
+        return found
+
+    def unwritten_notes(self, student: str) -> list[tuple[Approach, Decision]]:
+        """Return ``(approach, ending decision)`` for each ended approach of ``student`` that no note of it has covered yet, in the order of their files (problem, then approach id, as text; ``list_records`` reads in path order, ``problems/<problem>/approaches/<id>.md``): the one rule of "a note is owed for each problem on which an approach ended" (D-286).
+
+        The ends are :func:`~autoresearch.records.approach_ends` over all reports (``a.student`` is the ownership test: a replaced student's
+        ended approaches stay its own and are never its successor's). An approach is settled once a note of the student covered it (:meth:`notes_written`, the lab's own record, not the shared note): one note covers every approach of the student that had ended on its problem when it was written, so two ends on one problem owe one note, as before, and an end after the note is owed again while the student is not leaving. A problem left by
+        a move, and an approach whose note was written after a move, are not counted: :meth:`owed_notes` owes those.
+        The Stop gate asks for the first entry. ``write_handoff`` reads this list before it writes, and writes no marker while a note for another
+        problem than the one it writes is owed (in this list, or after a move: :meth:`owed_notes`), and none after the note that settles a move that keeps the
+        session (the student keeps it). It writes the note, then the marker, then the record (:meth:`notes_written`), so a note that is recorded has its marker where one is due: "every note recorded and no marker" is the state of a student whose move kept its session, not of a crash.
+
+        A known limit (D-286, no code change): a student that is leaving is not asked (the Stop gate, ``LabView.stop``, asks only a student that is not leaving),
+        so an approach that ends between the ``handoff`` marker and the replacement gets no note from anyone: a successor does not inherit an ended approach.
+        """
+        left, noted = self.left_problems(student), self.noted(student)
+        ends = approach_ends(
+            list_records(self.notebook, Report), read_decisions(self.decisions.path)
+        )
+        mine = [
+            a for a in list_records(self.notebook, Approach) if a.student == student
+        ]
+        done = self.notes_written(student)
+        owed = [(a, d) for a in mine if a.problem not in left and a.id not in noted for x, d in ends if x == a.id]  # fmt: skip
+        return [(a, d) for a, d in owed if a.id not in done]
 
     def noted(self, student: str) -> set[str]:
         """Return the approaches of ``student`` whose handoff note was written after a move (``move.noted``): never owed again, and no reason to rest."""
@@ -4212,6 +4272,14 @@ class Submission:
         way go on to their end: their shares, trials, reports and candidates are not touched.
         """
         return finished_problems(self.approvals())
+
+    def deciding_problems(self) -> set[str]:
+        """Return the problems whose ``problem_finished`` request the professor has not decided yet (D-286): the one rule of "a finish is being decided".
+
+        While it is open the lab holds the objection window of a ``proposed`` note of the problem (``FlowTools.expire_windows``), and its student may rest
+        (``LabView.stop``): the lab does not move the note by itself until the professor decides.
+        """
+        return finished_problems(self.approvals(), None)
 
     def open_problems(self, methods: dict[str, PlantedMethod] | None) -> None:
         """From phase 2, give each open problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).

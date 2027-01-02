@@ -136,15 +136,72 @@ def test_status_names_the_console_command_only_when_a_console_runs(two):
     )
 
 
-def test_an_unexpected_error_is_an_answer_not_a_crash(two, monkeypatch):
+PRIVATE_PATH = "/home/secret/private/methods/planted.yaml"  # a path and a file name that only the log and the owner's command line may hold
+
+
+def validation_error():
+    """A pydantic ``ValidationError`` (a ``ValueError``) that quotes its input, as one of a state file does."""
+    with pytest.raises(ValueError, match="SECRET-CONTENT") as caught:
+        PauseRecord.model_validate_json('{"SECRET-CONTENT": not json')
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(f"{PRIVATE_PATH}: denied"),
+        RuntimeError(f"{PRIVATE_PATH} changed"),
+        SessionStartError(f"{PRIVATE_PATH}: no container"),
+        "validation",
+        TypeError(f"a bug at {PRIVATE_PATH}"),
+    ],
+    ids=[
+        "OSError",
+        "RuntimeError",
+        "SessionStartError",
+        "ValidationError",
+        "unexpected",
+    ],
+)
+def test_an_error_that_is_not_a_sentence_is_answered_with_one_fixed_reason_and_the_text_goes_to_the_log_and_detail(two, monkeypatch, caplog, error):  # fmt: skip
+    """D-286: the professor may be a stand-in agent; the answer names only the error type, ``detail`` (owner's command line) and the log hold the text."""
+    error = validation_error() if error == "validation" else error
+
     def boom(*a, **k):
-        raise TypeError("a bug")
+        raise error
 
     monkeypatch.setattr(two.control, "status", boom)
     answer = two.control.command("status", {})
-    assert (
-        answer["ok"] is False and "internal error: TypeError: a bug" in answer["reason"]
-    )
+    kind = type(error).__name__
+    assert answer == {"ok": False, "reason": f"the command failed ({kind}); the lab manager's log has the error", "detail": f"{kind}: {error}"}  # fmt: skip
+    assert "SECRET-CONTENT" not in answer["reason"] and "planted.yaml" not in answer["reason"]  # fmt: skip
+    (logged,) = [r for r in caplog.records if "command status failed" in r.getMessage()]  # fmt: skip
+    assert answer["detail"] in logged.getMessage()
+    assert (logged.exc_info is not None) == isinstance(
+        error, TypeError
+    )  # a traceback only for the unexpected one
+
+
+@pytest.mark.parametrize("error", [ValueError("a sentence of the lab"), KeyError("a key of the lab")])  # fmt: skip
+def test_a_sentence_the_lab_wrote_is_the_reason_as_it_is_and_has_no_detail(two, monkeypatch, caplog, error):  # fmt: skip
+    def boom(*a, **k):
+        raise error
+
+    monkeypatch.setattr(two.control, "status", boom)
+    assert two.control.command("status", {}) == {"ok": False, "reason": error.args[0]}
+    assert not [r for r in caplog.records if r.levelname != "DEBUG" and "command status" in r.getMessage()]  # fmt: skip
+
+
+@pytest.mark.parametrize("error", [KeyError(), ValueError()])
+def test_an_error_with_no_argument_is_no_sentence(two, monkeypatch, error):
+    """``KeyError()`` has no ``args[0]`` to show; the second rule answers it."""
+
+    def boom(*a, **k):
+        raise error
+
+    monkeypatch.setattr(two.control, "status", boom)
+    kind = type(error).__name__
+    assert two.control.command("status", {}) == {"ok": False, "reason": f"the command failed ({kind}); the lab manager's log has the error", "detail": f"{kind}: "}  # fmt: skip
 
 
 def test_reload_is_the_function_serve_gave(two):
@@ -244,9 +301,10 @@ def test_a_failing_agent_does_not_keep_the_others_running(lab, two, monkeypatch)
     answer = two.control.command("pause", {})
     assert (
         answer["ok"] is False
-        and "1 of 2 agents paused" in answer["reason"]
-        and "podman is stuck" in answer["reason"]
-    )
+        and "podman is stuck" not in answer["reason"]
+        and "1 of 2 agents paused" in answer["detail"]
+        and "podman is stuck" in answer["detail"]
+    )  # the wrapped error is not a sentence (D-286): the owner's command line has the text in ``detail``
     assert states(two)[S1][0] == "paused" and states(two)[POSTDOC][0] == "running"
     assert (
         read_pause(two.sessions.state) is not None
@@ -689,7 +747,7 @@ def unreadable_record(two, how):
     "how", ["no folder", "no file yet", "a corrupt successor", "the record itself"]
 )
 def test_replace_of_an_agent_without_a_readable_record_says_no_agent_and_one_that_needs_an_unreadable_record_gets_one_fixed_sentence(two, caplog, how):  # fmt: skip
-    """D-285: ``ResumeRecordError`` is ``"<path>: <error>"`` and the error may quote the file; the answer of a command holds neither.
+    """D-285: ``ResumeRecordError`` is ``"<path>: <error>"`` and the error may quote the file; the answer's ``reason`` holds neither (D-286: the one sentence of every error that is not a sentence).
 
     An agent that is not among the readable records (no folder, no ``resume.json`` yet, its own record corrupt) is refused as ``pause``
     and ``stop`` refuse it, before any record is read, with no warning. Only a record that exists and is needed (the successor's) gives the fixed sentence.
@@ -698,12 +756,52 @@ def test_replace_of_an_agent_without_a_readable_record_says_no_agent_and_one_tha
     answer = two.control.command(name, args)
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and f"command {name}" in r.getMessage()]  # fmt: skip
     if how == "a corrupt successor":
-        assert answer == {"ok": False, "reason": "a session record cannot be read; the lab manager's log has the file and the error"}  # fmt: skip
+        assert answer["ok"] is False and answer["reason"] == "the command failed (ResumeRecordError); the lab manager's log has the error"  # fmt: skip
+        assert "SECRET-CONTENT" not in answer["reason"] and "resume.json" not in answer["reason"]  # fmt: skip
         assert (
             len(warnings) == 1 and "resume.json" in warnings[0].getMessage()
-        )  # the path is in the log, once
+        )  # the path is in the log, once, and in ``detail``
+        assert answer["detail"].startswith("ResumeRecordError: ") and "resume.json" in answer["detail"]  # fmt: skip
     else:
         assert answer == {"ok": False, "reason": f"no agent {args['agent']!r}"} and not warnings  # fmt: skip
+
+
+def test_a_replace_whose_start_fails_with_a_path_in_its_error_is_answered_without_the_path(two, monkeypatch, caplog):  # fmt: skip
+    """D-286: the check of the private token file is a ``ValueError`` that names the file; ``command`` shows a ``ValueError`` as it is, so ``replace`` makes it an error that it does not show."""
+
+    def refuse(agent, **kwargs):
+        raise ValueError(f"{PRIVATE_PATH} is not private")
+
+    monkeypatch.setattr(two.sessions, "start", refuse)
+    answer = two.control.command("replace", {"agent": S1})
+    assert answer["ok"] is False and PRIVATE_PATH not in answer["reason"] and answer["reason"] == "the command failed (RuntimeError); the lab manager's log has the error"  # fmt: skip
+    assert answer["detail"] == f"RuntimeError: student1-g2 could not be started: {PRIVATE_PATH} is not private"  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["not a record", pytest.param("an error of the file system", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of mode 0"))])  # fmt: skip
+def test_the_owners_resume_of_one_agent_while_the_pause_file_cannot_be_read_says_nothing_of_the_file(two, how):  # fmt: skip
+    """D-286: an unreadable ``state/pause.json`` is a pause (:meth:`Control.held_by_pause`), so the agent stays queued and held; the answer holds no path and no quoted input."""
+    two.control.pause(S1)
+    pause_file = two.sessions.state / "pause.json"
+    pause_file.write_text('{"SECRET-CONTENT": not json')
+    if how != "not a record":
+        pause_file.chmod(
+            0o000
+        )  # a real read error of a file (PermissionError), not a folder, so that the lab-wide resume can remove it
+    try:
+        answer = two.control.command("resume", {"agent": S1})
+        assert answer["ok"] is True and "SECRET-CONTENT" not in json.dumps(answer) and str(two.sessions.state) not in json.dumps(answer)  # fmt: skip
+        assert answer["reason"] == "started nobody; held: state/pause.json cannot be read; the lab-wide resume removes it"  # fmt: skip
+        assert states(two)[S1][0] == "paused" and [a for _, a in two.control.queue] == [S1]  # fmt: skip
+        assert (
+            len(two.events("lab.io_stalled")) == 1
+        )  # the owner is told once, by the rule that holds the start
+        assert (
+            two.control.command("resume", {})["ok"] is True and not pause_file.exists()
+        )  # as the answer says
+    finally:
+        if pause_file.exists():
+            pause_file.chmod(0o644)  # so that pytest can clean up
 
 
 def test_a_successor_that_waits_for_memory_is_queued(lab, two, monkeypatch):
@@ -727,7 +825,7 @@ def test_a_proxy_that_cannot_add_the_socket_leaves_a_successor_that_the_cold_sta
 
     monkeypatch.setattr(two.control, "add_agent", refuse)
     answer = two.control.command("replace", {"agent": S1})
-    assert answer["ok"] is False and "no agent socket" in answer["reason"]
+    assert answer["ok"] is False and "no agent socket" not in answer["reason"] and "no agent socket" in answer["detail"]  # fmt: skip
     assert (
         states(two)["student1-g2"] == ("stopped", "created")
         and state_of(two, S1).state == "replaced"
@@ -2826,7 +2924,7 @@ def test_a_replace_whose_socket_fails_is_refused_pings_the_owner_and_can_be_retr
 
     monkeypatch.setattr(two.control, "add_agent", add_agent)
     answer = two.control.command("replace", {"agent": S1})
-    assert answer["ok"] is False and "run replace student1-g1 again" in answer["reason"]
+    assert answer["ok"] is False and "mode 0700" not in answer["reason"] and "run replace student1-g1 again" in answer["detail"]  # fmt: skip
     assert states(two)["student1-g2"] == ("stopped", "created")
     (event,) = two.events("agent.died")
     assert event["subject"] == "student1-g2" and event["severity"] == "urgent"

@@ -432,6 +432,36 @@ def test_the_example_files_load_through_the_real_models(tmp_path):
     check_config_repos(private, lab.paths.site_file)
 
 
+@pytest.mark.parametrize("inside", ["private", "site"])
+def test_a_configuration_folder_inside_another_repository_is_refused_as_not_a_repository(
+    tmp_path, inside
+):
+    """``git`` must not answer for the repository above: each folder must be the top of its own repository."""
+    outer = tmp_path / "outer"
+    (outer / "folder").mkdir(parents=True)
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / ".gitignore").write_text("backups/\nstate/\nsecrets/\nlogin_node.txt\n")
+    (outer / "folder" / ".gitignore").write_text((own / ".gitignore").read_text())
+    for repo in (outer, own):
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["add", "-A"],
+            ["commit", "-qm", "c", "--allow-empty"],
+        ):
+            subprocess.run(
+                ["git", "-C", repo, *args],
+                check=True,
+                env={**os.environ, **GIT_IDENTITY},
+            )
+    private, site = (
+        (outer / "folder", own) if inside == "private" else (own, outer / "folder")
+    )
+    sentence = "must be the top folder of its own git repository, whose .gitignore lists" if inside == "private" else "git status failed in .*, which must be the top folder of its own git repository"  # fmt: skip
+    with pytest.raises(ValueError, match=sentence):
+        check_config_repos(private, site / "perlmutter.yaml")
+
+
 def test_the_hooks_and_role_folders_default_to_the_public_repository(lab):
     lab.write_config()
     _edit(lab, lambda d: [d["paths"].pop(key) for key in ("hooks_dir", "role_dir")])
@@ -1353,6 +1383,18 @@ def test_a_command_to_a_lab_that_is_not_running_says_so(lab):
     assert "no lab manager runs" in str(error.value.code)
 
 
+@pytest.mark.parametrize("answer", [{"ok": False, "reason": "a sentence"}, {"ok": False, "reason": "the command failed (OSError); the lab manager's log has the error", "detail": "OSError: /x/y: denied"}])  # fmt: skip
+def test_the_command_line_prints_the_detail_of_an_error_when_the_answer_has_one(monkeypatch, tmp_path, capsys, answer):  # fmt: skip
+    """D-286: the owner at the command line keeps the full text; the console never shows it."""
+    monkeypatch.setattr(
+        lab_manager, "send_command", lambda private, command, args: answer
+    )
+    with pytest.raises(SystemExit) as error:
+        lab_manager.main(["pause", str(tmp_path)])
+    assert error.value.code == 1
+    assert capsys.readouterr().out.splitlines() == [answer["reason"], *([answer["detail"]] if "detail" in answer else [])]  # fmt: skip
+
+
 def test_a_command_sent_while_serve_starts_waits_for_its_socket_then_says_why(
     tmp_path, monkeypatch
 ):
@@ -1442,7 +1484,9 @@ def test_a_replace_whose_socket_cannot_be_made_is_refused_and_serve_keeps_runnin
         parents=True, mode=0o700
     )  # a folder where the socket file goes: bind fails
     answer = send("replace", agent="student1-g1")
-    assert answer["ok"] is False and "run replace student1-g1 again" in answer["reason"]
+    assert (
+        answer["ok"] is False and "run replace student1-g1 again" in answer["detail"]
+    )  # the reason is the fixed sentence (D-286)
     assert send("status")["ok"] is True  # serve runs on
     with proxy_client(
         lab, "postdoc"

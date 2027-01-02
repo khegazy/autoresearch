@@ -226,6 +226,20 @@ def test_the_names_are_those_of_the_file_lines_that_git_reads_not_those_of_the_h
         scoring.patch_files(diff, tmp_path, "evaluator")
 
 
+def test_patch_files_in_a_folder_inside_a_work_tree_still_returns_every_changed_path(
+    tmp_path,
+):
+    """Without the ceiling git would find ``tree`` and skip the paths outside ``tree/stage`` (the folder ``git apply`` runs in)."""
+    repository(tmp_path / "tree", {"x": "x\n"})
+    (stage := tmp_path / "tree" / "stage").mkdir()
+    diff = tmp_path / "p.diff"
+    diff.write_text(patch_text(**{"helper.py": PUBLIC_HELPER, "ev.py": "x\n"}))
+    assert scoring.patch_files(diff, stage, "evaluator") == [
+        "evaluator/helper.py",
+        "evaluator/ev.py",
+    ]
+
+
 def test_a_scope_that_is_one_file_allows_that_file_only(tmp_path):
     diff = tmp_path / "p.diff"
     diff.write_text(patch_text(**{"ev.py": "x\n"}))

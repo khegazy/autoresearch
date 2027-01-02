@@ -1314,6 +1314,14 @@ _RECORDS: dict[
 ] = {}  # path -> (record, body) of a record file that has not changed (:func:`read_record`)
 
 
+def validation_text(error: ValidationError) -> str:
+    """Return ``loc: msg`` for each error of a pydantic ``ValidationError``, joined by ``"; "``: the text a page or a command may show, without the values pydantic quotes (the lab's own validators can name an id, a verdict or a kind).
+
+    ``str(error)`` quotes each field's ``input_value``, which can be the content of a file the reader may not see (R-VIEW), and pydantic's error has no args.
+    """
+    return "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'record'}: {e['msg']}" for e in error.errors())  # fmt: skip
+
+
 def read_record(root: Path, relative: str) -> tuple[Record, str]:
     """Read and validate a markdown record (spec Sec. 3.3).
 
@@ -1332,12 +1340,15 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
     Raises
     ------
     ValueError
-        If the file has no frontmatter, names an unknown ``kind``, has an unknown or
+        If the file is not valid UTF-8, has no frontmatter, names an unknown ``kind``, has an unknown or
         invalid field, or its ``id`` is not in its path.
     """
 
     def parse() -> tuple[Record, str]:
-        text = (root / relative).read_text(encoding="utf-8")
+        try:  # ``UnicodeDecodeError`` is a ``ValueError`` whose text quotes a byte and a position, which a page would show as if the lab had written it
+            text = (root / relative).read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"{relative}: it is not valid UTF-8") from error
         head, found, body = text.removeprefix("---\n").partition("\n---\n")
         if not text.startswith("---\n") or not found:
             raise ValueError(f"{relative}: no frontmatter between --- lines")
@@ -1347,10 +1358,10 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
             raise ValueError(f"{relative}: its frontmatter is not YAML ({type(error).__name__})") from error  # fmt: skip
         if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
             raise ValueError(f"{relative}: unknown record kind")
-        try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair
+        try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair (and not ``str(error)``, which quotes the file's values)
             record = KINDS[fields["kind"]].model_validate(fields)
         except ValidationError as error:
-            raise ValueError(f"{relative}: {error}") from error
+            raise ValueError(f"{relative}: {validation_text(error)}") from error
         # The id is a whole path part: A-001 is not in .../A-0012.md.
         name = path_name(type(record), record.id)
         if not re.search(rf"(?:^|[/_]){re.escape(name)}[/_.]", relative):
@@ -1706,12 +1717,14 @@ def approach_ends(
 
 def finished_problems(
     pairs: Iterable[tuple["ApprovalRequest", Decision | None]],
+    decision: str | None = "approve",
 ) -> set[str]:
-    """Return the targets of the ``problem_finished`` requests of ``pairs`` (request, decision or ``None``) whose decision is ``approve`` (D-280).
+    """Return the targets of the ``problem_finished`` requests of ``pairs`` (request, decision or ``None``) whose decision is ``decision`` (D-280).
 
-    The one rule of "finished": ``Submission.closed_problems`` explains it, and the graduation report counts with it.
+    The default, ``approve``, is the one rule of "finished": ``Submission.closed_problems`` explains it, and the graduation report counts with it.
+    ``None`` selects the requests still open, which ``FlowTools.expire_windows`` reads to hold the window of a note whose problem may be finished.
     """
-    return {r.subject.target for r, d in pairs if r.subject.type == "problem_finished" and d is not None and d.value == "approve"}  # fmt: skip
+    return {r.subject.target for r, d in pairs if r.subject.type == "problem_finished" and (d.value if d else None) == decision}  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------

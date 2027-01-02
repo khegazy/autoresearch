@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from types import SimpleNamespace
 
 import pytest
 from autoresearch import checkers as checkers_module
@@ -21,7 +22,9 @@ from autoresearch.records import (
     Review,
     RunResult,
     append_decision,
+    approach_ends,
     list_records,
+    read_decisions,
     write_record,
     write_state_json,
 )
@@ -43,10 +46,12 @@ REPORT = {"problem": "P-001", "approach": "A-001", "stage": "screen", "proposed_
 
 
 @pytest.fixture
-def rv(make_rig, monkeypatch):  # noqa: F811
+def rv(make_rig, monkeypatch, request):  # noqa: F811
     """A phase 2 rig with helpers: ``commit`` (a commit on A-001's published branch), ``scored`` (a scored agent trial at a commit), ``pending``
     (the reviewers that have not submitted) and ``review`` (play the one pending reviewer to a verdict). Review times count up by 5 s."""
-    rig = make_rig()
+    rig = make_rig(
+        phase=getattr(request, "param", 2)
+    )  # ``indirect`` parametrization picks another phase
     ticks = itertools.count(1_800_000_000, 5)
     monkeypatch.setattr(checkers_module, "utc_now", lambda: utc_now(next(ticks)))
     rig.student, rig.mirror = rig.p.agent, rig.p.root / "mirror.git"
@@ -280,6 +285,135 @@ def test_record_verdict_fails_closed_without_trials_or_checkers(rv):
     assert refused["code"] == "not_offered", refused
     other = rv.call(postdoc, "record_verdict", report=made["report"], accept=False, reason="no")  # fmt: skip
     assert other["ok"]  # returning is never refused
+
+
+def close_report(rv, trials=(), stage="close"):
+    """Cancel the rig's own trial (a closing report waits for every trial to end), submit a report of A-001 of ``stage`` naming ``trials`` (none by default) as the student, write its audit, and return the ``record_verdict`` arguments that accept it."""
+    if rv.sub.state(rv.trial) != "cancelled":
+        rv.sub.cancel_trial(rv.student, CancelTrial(trial=rv.trial))
+    made = rv.call(rv.student, "submit_report", **{**REPORT, "stage": stage, "trial_ids": list(trials)})  # fmt: skip
+    audited(rv, made["report"])
+    return {"report": made["report"], "accept": True, "verdict": "bad"}
+
+
+def test_a_closing_report_that_names_no_trial_and_no_candidate_is_accepted_and_the_professors_approval_ends_the_approach(rv):  # fmt: skip
+    """D-286: the approach was given up before a trial ran, so the report claims no result and no code needs a review. Then the end of D-283: the Stop gate asks for the handoff note, and the student is replaced."""
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(rv)
+    assert rv.call(postdoc, "record_verdict", **accept)["ok"]
+    assert "A-001" not in {a for a, _ in approach_ends(list_records(rv.p.notebook, Report), read_decisions(rv.sub.decisions.path))}  # fmt: skip  # the postdoc's mark ends nothing
+    append_decision(rv.sub.decisions, kind="mark", by="professor", target=accept["report"], value="approved_by_professor", record_sha256="a" * 64)  # fmt: skip
+    gate = rv.hook(rv.student, "stop")["reason"]  # the gate asks for the note
+    assert "A-001" in gate
+    note = {"approach": "A-001", "learned": ["l"], "next_ideas": ["n"], "traps_in_code": ["t"], "open_items": ["o"]}  # fmt: skip
+    assert rv.call(rv.student, "write_handoff", **note)["ok"]
+    assert rv.student.lab_id in rv.view.finished_students() and rv.hook(rv.student, "stop")["decision"] == "allow"  # fmt: skip
+    assert "replaced" in rv.p.flow.close_replaced(rv.student.lab_id, "student1-g2")
+
+
+def test_a_report_that_is_not_a_closing_report_and_names_no_trial_is_still_refused(rv):  # fmt: skip
+    postdoc = make_agent("postdoc", "postdoc")
+    for stage in ("screen", "full", "ablation"):
+        refused = rv.call(postdoc, "record_verdict", **close_report(rv, stage=stage))
+        assert refused["code"] == "unreviewed" and "no trial" in refused["reason"], (stage, refused)  # fmt: skip
+
+
+def test_a_closing_report_that_names_nothing_after_a_trial_ran_is_refused(rv):  # fmt: skip
+    """D-286: the exemption rests on the lab's records of the approach, not on the lists the student wrote in the report."""
+    postdoc = make_agent("postdoc", "postdoc")
+    trial = rv.scored(rv.head)
+    accept = close_report(rv)  # a trial ran, and the report names none
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "must name a trial or candidate of the approach" in refused["reason"] and "has not ended" not in refused["reason"], refused  # fmt: skip
+
+
+def test_a_closing_report_that_names_nothing_is_refused_while_the_approach_has_a_candidate(rv):  # fmt: skip
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(
+        rv
+    )  # the rig's one trial was cancelled before it started: no trial ran
+    write_state_json(rv.p.tools.candidate_dir / "P-001" / "C-P-001-01.json", Candidate(id="C-P-001-01", problem="P-001", number=1, nominated_at=utc_now(), level=0.05, commit="e" * 40, approach="A-001", trials=[], best_trials=[], review="passed", challenger_runs=[], best_runs=[]))  # fmt: skip
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and "C-P-001-01" in refused["reason"], refused  # fmt: skip
+
+
+def test_a_closing_report_of_an_approach_that_ran_no_trial_is_accepted_only_with_the_verdict_bad(rv):  # fmt: skip
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(rv)
+    assert rv.sub.state(rv.trial) == "cancelled" and not rv.sub.results.get(rv.trial)  # the only trial never started  # fmt: skip
+    refused = rv.call(postdoc, "record_verdict", **{**accept, "verdict": "good"})
+    assert refused["code"] == "invalid" and "verdict bad" in refused["reason"], refused
+    assert rv.call(postdoc, "record_verdict", **accept)["ok"]
+
+
+@pytest.mark.parametrize(
+    ("how", "ran"),
+    [("cancelled_after_start", True), ("failed", True), ("rejected", False)],
+)
+def test_a_trial_counts_as_run_unless_it_was_rejected_or_cancelled_before_it_started(rv, how, ran):  # fmt: skip
+    """D-286: the lab's records decide; a started trial counts whatever its result, a rejected one does not (the cancelled-unstarted case is the rig's own trial, in the test above)."""
+    postdoc = make_agent("postdoc", "postdoc")
+    if how == "rejected":
+        trial = rv.scored(rv.head, state="pending")
+        if rv.sub.state(trial) != "pending":
+            rv.sub.move([trial], "pending")
+        rv.sub.move([trial], "rejected")
+    else:
+        trial = rv.scored(rv.head, state="running")
+        if how == "failed":
+            rv.sub.move([trial], "failed", failure="nonzero_exit")
+        else:
+            rv.sub.cancel_trial(rv.student, CancelTrial(trial=trial))
+    assert rv.sub.state(trial) == {"rejected": "rejected", "failed": "failed", "cancelled_after_start": "cancelled"}[how]  # fmt: skip
+    refused = rv.call(postdoc, "record_verdict", **close_report(rv))
+    if ran:
+        assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"], refused  # fmt: skip
+    else:
+        assert refused["ok"], refused
+
+
+@pytest.mark.parametrize("ended_first", [False, True])
+def test_a_trial_submitted_after_a_closing_report_is_named_in_the_refusal_with_what_the_student_must_do_first(rv, ended_first):  # fmt: skip
+    """The closing report was sent with no trial in flight; a trial in flight now, even after an ended one, has not ended: if it runs the report must name it, and the report can be sent again only after it ended or was cancelled."""
+    postdoc = make_agent("postdoc", "postdoc")
+    ended = rv.scored(rv.head) if ended_first else None
+    accept = close_report(rv)
+    running = rv.scored(rv.head, state="running")
+    reason = rv.call(postdoc, "record_verdict", **accept)["reason"]
+    assert f"{running} has not ended: if it runs, the report must name a trial that ran" in reason and "after it ended or was cancelled" in reason, reason  # fmt: skip
+    assert (f"A-001 has {ended}, so the report must name a trial or candidate of the approach" in reason) == ended_first, reason  # fmt: skip
+
+
+def test_a_trial_with_no_state_yet_counts_as_run_and_the_postdoc_is_refused_not_given_an_error(rv):  # fmt: skip
+    """A crash between ``create_run`` and the first ``move`` leaves a run record with no ``trial.state`` event: fail closed."""
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(rv)
+    trial = rv.scored(rv.head)
+    del rv.sub.last[trial]
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and f"A-001 has {trial}" in refused["reason"] and "has not ended" not in refused["reason"], refused  # fmt: skip
+
+
+@pytest.mark.parametrize("rv", [3], indirect=True)
+def test_the_exempted_acceptance_takes_no_affects_others_and_no_verdict_but_bad_and_writes_nothing_before(rv):  # fmt: skip
+    """D-286: a closing report of an approach that ran no trial claims no result to call good or to bring to a professor's meeting."""
+    postdoc = make_agent("postdoc", "postdoc")
+    rv.p.flow.meetings = SimpleNamespace(request_for_result=lambda *a: pytest.fail("a meeting was requested"))  # fmt: skip
+    accept = close_report(rv)
+    before = len(read_decisions(rv.sub.decisions.path))
+    for fields in ({"affects_others": ["it changes what the others do"]}, {"verdict": "good"}, {"verdict": "refine"}):  # fmt: skip
+        refused = rv.call(postdoc, "record_verdict", **{**accept, **fields})
+        assert refused["code"] == "invalid" and "verdict bad and without affects_others" in refused["reason"], (fields, refused)  # fmt: skip
+    assert len(read_decisions(rv.sub.decisions.path)) == before and not rv.events("report.accepted_by_postdoc")  # fmt: skip
+    assert rv.call(postdoc, "record_verdict", **accept)["ok"]
+
+
+def test_a_closing_report_that_names_a_trial_still_needs_the_review_of_its_commit(rv):  # fmt: skip
+    postdoc = make_agent("postdoc", "postdoc")
+    accept = close_report(rv, [rv.scored(rv.head)])
+    assert rv.call(postdoc, "record_verdict", **accept)["code"] == "review_pending"
+    rv.review("fail")
+    assert rv.call(postdoc, "record_verdict", **accept)["code"] == "review_failed"
 
 
 # ----------------------------------------------------------------------------- failed ranges

@@ -748,22 +748,27 @@ def run_compose(
     items,
     env=None,
     child_command=None,
-    timeout=None,
+    timeout=rread.READ_TIMEOUT_S,
 ):
-    """Run the ``compose`` child (the real one, or ``child_command``) on ``items`` (``(trial, commit, overrides)``) with the lab's deadline; return the child after it ended."""
+    """Run the ``compose`` child (the real one, or ``child_command``) on ``items`` (``(trial, commit, overrides)``) and return it after it ended.
+
+    The default deadline is the product's own upper cap, not its formula for the number of items. A test of two items (a fresh Python child, the
+    Hydra import and two compositions) took up to 5.4 s here with four workers on two cores, and once under heavier load it passed the 11 s that the
+    formula gives for two items (D-286); a cap of 30 s sits far above both and far below a hung child's unbounded wait. A test about the deadline
+    itself passes the formula.
+    """
     monkeypatch.setattr(rread, "CHILD", child_command or REAL)
     (repo.parent / "work").mkdir(
         exist_ok=True
     )  # the caller's folder: the child writes the YAML there
-    deadline = timeout or min(
-        rread.READ_TIMEOUT_S, rread.COMPOSE_BASE_S + rread.COMPOSE_ITEM_S * len(items)
-    )  # the lab's, as ``config_findings`` computes it
     child = rread.Child(
         {"op": "compose", "repo": str(repo), "work": str(repo.parent / "work"), "keys": KEYS, "items": [{"trial": t, "commit": c, "config": CONFIG, "overrides": o} for t, c, o in items]},
-        deadline, env=env,
+        timeout, env=env,
     )  # fmt: skip
     child.wait()
-    assert child.returncode == 0, child.stderr
+    assert child.returncode == 0, (
+        f"timed out: {child.timed_out}; standard error: {child.stderr}"
+    )
     return child
 
 
@@ -1030,7 +1035,10 @@ def test_compose_answers_for_every_trial_of_a_large_report_before_its_deadline(
     deadline must grow with the number of items, or the last trials of an honest report always get ``config_unread``."""
     repo, _ = conf_repo(tmp_path)
     shas = [commit_files(repo, {"conf/optim/adamw.yaml": f"lr: 0.001\nweight_decay: {i}.0\n"}) for i in range(100)]  # fmt: skip
-    child = run_compose(monkeypatch, repo, [(f"T-{i}", s, []) for i, s in enumerate(shas)])  # fmt: skip
+    formula = min(
+        rread.READ_TIMEOUT_S, rread.COMPOSE_BASE_S + rread.COMPOSE_ITEM_S * len(shas)
+    )  # the lab's deadline, as ``config_findings`` computes it
+    child = run_compose(monkeypatch, repo, [(f"T-{i}", s, []) for i, s in enumerate(shas)], timeout=formula)  # fmt: skip
     assert [line["values"]["optim.weight_decay"] for line in child.lines] == [
         float(i) for i in range(100)
     ]

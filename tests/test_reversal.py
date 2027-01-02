@@ -17,11 +17,13 @@ from autoresearch.records import (
     Approach,
     Candidate,
     Finding,
+    Handoff,
     Problem,
     Report,
     Response,
     append_decision,
     find_record,
+    list_records,
     read_decisions,
     record_sha256,
     write_record,
@@ -803,6 +805,207 @@ def test_a_normal_replacement_hands_on_the_live_approach_and_the_successor_is_no
     assert (owner("A-003"), owner("A-001")) == ("student1-g2", "student1-g1")
     first = stop_gate(lab, "student1-g2")
     assert first == {"decision": "block", "reason": STUDENT_BLOCK}, first
+
+
+def two_problems(lab, how):
+    """Give student1-g1 an approach on P-002 (A-002, taken over from student2-g1) and end it and A-001, on P-001, by ``how``: two stops, or a rejecting mark on A-001 and a stop of A-002 (D-286)."""
+    lab.flow.rewrite(find_record(lab.notebook, Approach, "A-002")[0].model_copy(update={"student": "student1-g1"}))  # fmt: skip
+    if how == "marks":
+        reject_result(lab)
+    else:
+        lab.flow.tag_work("professor", "approach_stop", "A-001", "first")
+    lab.flow.tag_work("professor", "approach_stop", "A-002", "second")
+
+
+def notes(lab):
+    """Return ``{problem: (student, approach)}`` as the problems' handoff notes name them."""
+    return {h.problem: (h.student, h.approach) for h in list_records(lab.notebook, Handoff)}  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["stops", "marks"])
+def test_two_ended_approaches_on_two_problems_owe_two_notes_asked_for_one_after_the_other(tmp_path, how):  # fmt: skip
+    """D-286: the gate asks for the first note; after it the student is not leaving and is asked for the second; the marker and the replacement come with the second. The first version asked for one note only."""
+    lab = world(tmp_path)
+    two_problems(lab, how)
+    student, ended = make_agent("student1-g1"), "; no closing report is needed"
+    asked = stop_gate(lab)
+    assert (
+        asked["decision"] == "block"
+        and "Write the handoff note for A-001" in asked["reason"]
+    )
+    first = lab.flow.write_handoff(student, handoff_note("A-001"))
+    assert first["handoff"] == "HO-P-001" and "A-002 (P-002)" in first["next"]
+    assert not lab.sub.leaving("student1-g1") and "student1-g1" not in lab.view.finished_students()  # fmt: skip
+    assert stop_gate(lab) == {"decision": "block", "reason": "Write the handoff note for A-002: call write_handoff" + ended + "."}  # fmt: skip
+    task = {a["approach"]: a["task"] for a in lab.view.student_view("student1-g1")["approaches"]}  # the column follows the one rule: A-001's note is recorded, A-002's is still owed  # fmt: skip
+    assert task["A-001"] == "done; its handoff note is written" and task["A-002"] == "writing the handoff note", task  # fmt: skip
+    last = lab.flow.write_handoff(student, handoff_note("A-002"))
+    assert last["handoff"] == "HO-P-002" and "next" not in last
+    assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+    assert notes(lab) == {"P-001": ("student1-g1", "A-001"), "P-002": ("student1-g1", "A-002")}  # fmt: skip
+    again = lab.flow.write_handoff(student, handoff_note("A-002"))  # a call after the marker is not refused: it rewrites the note and the marker, as before D-286  # fmt: skip
+    assert again == last and lab.sub.leaving("student1-g1") and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+    planted(lab, "A-003", "student1-g1", 7, state="running", batch="B-000009")  # an approach that ends after the marker, with a trial in flight: no note is asked for it (known limit, D-286)  # fmt: skip
+    append_decision(lab.decisions, kind="approach_stop", by="professor", target="A-003", value={"node_hours_milli": 0, "trials": 0}, reason="late")  # fmt: skip
+    shown = {
+        a["approach"]: a["task"]
+        for a in lab.view.student_view("student1-g1")["approaches"]
+    }
+    assert "student1-g1" not in lab.view.finished_students() and shown["A-003"] == "done; waiting to be replaced", shown  # fmt: skip
+    assert asked["reason"] == "Write the handoff note for A-001 on P-001 (you owe notes on 2 problems, one after the other): call write_handoff" + ("" if how == "marks" else ended) + "."  # fmt: skip
+
+
+@pytest.mark.parametrize("problems", [1, 2])
+def test_a_crash_before_the_marker_leaves_an_unrecorded_note_asked_for_again_and_a_crash_after_it_a_leaving_student(tmp_path, monkeypatch, problems):  # fmt: skip
+    """D-286: ``write_handoff`` writes the note, then the marker, then the record. A crash at the marker leaves the note unrecorded, so the gate asks for it again and the repeat writes the marker and the record; a crash at the record leaves the marker, so the student is leaving and is replaced."""
+    lab = world(tmp_path)
+    student = make_agent("student1-g1")
+    if problems == 2:
+        two_problems(lab, "stops")
+        lab.flow.write_handoff(student, handoff_note("A-001"))
+    else:
+        lab.flow.tag_work("professor", "approach_stop", "A-001", "first")
+    last = "A-002" if problems == 2 else "A-001"
+
+    def dies(*args, **kwargs):
+        raise OSError("serve died")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            "autoresearch.flow_tools.write_durable", dies
+        )  # the marker's write
+        with pytest.raises(OSError, match="serve died"):
+            lab.flow.write_handoff(student, handoff_note(last))
+    assert len(notes(lab)) == problems and not lab.sub.leaving("student1-g1")  # the note is written, unrecorded, and there is no marker  # fmt: skip
+    assert last not in lab.sub.notes_written("student1-g1") and [a.id for a, _ in lab.sub.unwritten_notes("student1-g1")] == [last]  # fmt: skip
+    assert f"Write the handoff note for {last}" in stop_gate(lab)["reason"] and "student1-g1" not in lab.view.finished_students()  # fmt: skip
+    assert "next" not in lab.flow.write_handoff(student, handoff_note(last))
+    assert last in lab.sub.notes_written("student1-g1") and lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+
+
+def test_a_crash_after_the_marker_leaves_a_leaving_student_that_is_replaced(tmp_path, monkeypatch):  # fmt: skip
+    lab = world(tmp_path)
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "first")
+
+    real = lab.sub.notes_written
+
+    def dies(student, add=()):
+        if add:
+            raise OSError("serve died")
+        return real(student)
+
+    monkeypatch.setattr(
+        lab.sub, "notes_written", dies
+    )  # the record (the call with ``add``) is written after the marker
+    with pytest.raises(OSError, match="serve died"):
+        lab.flow.write_handoff(make_agent("student1-g1"), handoff_note("A-001"))
+    assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+
+
+def test_an_approach_that_ends_after_the_note_of_its_problem_is_owed_its_own_note_while_another_note_is_still_owed(tmp_path):  # fmt: skip
+    """A note covers the approaches that had ended on its problem when it was written (``Submission.notes_written``), so a later end there is not hidden while another note is owed."""
+    lab = world(tmp_path)
+    two_problems(lab, "stops")
+    student = make_agent("student1-g1")
+    lab.flow.write_handoff(
+        student, handoff_note("A-001")
+    )  # P-001 is noted, P-002 is owed
+    lab.flow.tag_work(
+        "professor", "refinement_reversal", "A-003", "wrong"
+    )  # A-003, on P-001, ends now
+    assert (
+        "Write the handoff note for A-003" in stop_gate(lab)["reason"]
+    )  # the gate asks for A-003 (P-001) and A-002 (P-002) in the order of their files
+    first = lab.flow.write_handoff(student, handoff_note("A-003"))
+    assert "A-002 (P-002)" in first["next"] and not lab.sub.leaving("student1-g1")
+    assert "Write the handoff note for A-002" in stop_gate(lab)["reason"]
+    assert "next" not in lab.flow.write_handoff(student, handoff_note("A-002"))
+    assert lab.sub.leaving("student1-g1") and notes(lab)["P-001"] == ("student1-g1", "A-003")  # fmt: skip
+
+
+def test_a_peer_rewriting_the_problems_note_does_not_make_the_students_first_note_owed_again(tmp_path):  # fmt: skip
+    """The note ``HO-P-001`` is shared by the problem's students: what this student has written is the lab's own file (``Submission.notes_written``), not the note's ``student``."""
+    lab = world(tmp_path)
+    two_problems(lab, "stops")
+    student = make_agent("student1-g1")
+    lab.flow.write_handoff(student, handoff_note("A-001"))
+    write_record(lab.notebook, Handoff(id="HO-P-001", originator="student2-g1", created_at=utc_now(), student="student2-g1", approach="A-004", problem="P-001", learned=["the peer's"]))  # fmt: skip
+    assert (
+        "Write the handoff note for A-002" in stop_gate(lab)["reason"]
+    )  # the first note is not asked for again
+    assert (
+        lab.flow.write_handoff(student, handoff_note("A-002"))["handoff"] == "HO-P-002"
+    )
+    assert find_record(lab.notebook, Handoff, "HO-P-001")[0].learned == ["the peer's"]  # the peer's note is not overwritten  # fmt: skip
+    assert lab.sub.leaving("student1-g1") and "student1-g1" in lab.view.finished_students() and stop_gate(lab)["decision"] == "allow"  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "not json", "not a list of ids", "an object", "a string"]
+)
+def test_a_missing_or_malformed_record_of_the_written_notes_asks_for_the_note_again_and_raises_nothing(tmp_path, caplog, damage):  # fmt: skip
+    lab = world(tmp_path)
+    two_problems(lab, "stops")
+    lab.flow.write_handoff(make_agent("student1-g1"), handoff_note("A-001"))
+    written = lab.sub.state_dir / "agents" / "student1-g1" / "notes_written"
+    if damage == "missing":
+        written.unlink(missing_ok=True)
+    else:
+        written.parent.mkdir(parents=True, exist_ok=True)
+        written.write_text(
+            {
+                "not json": "{oops",
+                "not a list of ids": "[1, 2]",
+                "an object": '{"A-000001": 1}',
+                "a string": '"A-000001"',
+            }[damage]
+        )
+    assert (
+        "Write the handoff note for A-001" in stop_gate(lab)["reason"]
+    )  # asked again, never skipped
+    assert (damage == "missing") == ("unreadable" not in caplog.text)  # a warning for a damaged file, none for a missing one  # fmt: skip
+    lab.flow.write_handoff(
+        make_agent("student1-g1"), handoff_note("A-001")
+    )  # the repeat rewrites the file
+    assert written.read_text() == '["A-001"]' and "Write the handoff note for A-002" in stop_gate(lab)["reason"]  # the file is the lab's: a JSON list of approach ids  # fmt: skip
+
+
+def test_a_damaged_record_of_the_written_notes_logs_one_warning_however_often_it_is_read(tmp_path, caplog):  # fmt: skip
+    """``warn_once`` is a module-level cache keyed on its arguments: the path is unique to this test, and the same damaged file gives the same arguments."""
+    lab = world(tmp_path)
+    written = lab.sub.state_dir / "agents" / "student1-g1" / "notes_written"
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("{oops")
+    for _ in range(3):
+        assert lab.sub.notes_written("student1-g1") == set()
+    assert caplog.text.count("is unreadable") == 1
+
+
+def test_while_a_candidate_is_under_evaluation_neither_note_is_asked_for_and_after_the_verdict_both_are(tmp_path):  # fmt: skip
+    lab = world(tmp_path)
+    two_problems(lab, "stops")
+    write_state_json(lab.tools.candidate_dir / "P-001" / "C-P-001-01.json", Candidate(id="C-P-001-01", problem="P-001", number=1, nominated_at=NOW, level=0.05, commit="e" * 40, approach="A-001", trials=[lab.t["a1"]], best_trials=[], review="passed", challenger_runs=[], best_runs=[], verdict="accepted", rounded_full_score=-1.5, evaluated_at=NOW))  # fmt: skip
+    assert stop_gate(lab) == {"decision": "allow", "reason": ""}
+    for ident in ("A-001", "A-002"):
+        with pytest.raises(Refusal, match="under hidden evaluation"):
+            lab.flow.write_handoff(make_agent("student1-g1"), handoff_note(ident))
+    assert not notes(lab) and not lab.sub.leaving("student1-g1")
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target="C-P-001-01", value={"verdict": "accepted", "rounded_full_score": -1.5})  # the verdict is released  # fmt: skip
+    assert "Write the handoff note for A-001" in stop_gate(lab)["reason"]
+    lab.flow.write_handoff(make_agent("student1-g1"), handoff_note("A-001"))
+    assert "Write the handoff note for A-002" in stop_gate(lab)["reason"]
+    lab.flow.write_handoff(make_agent("student1-g1"), handoff_note("A-002"))
+    assert "student1-g1" in lab.view.finished_students() and len(notes(lab)) == 2  # fmt: skip
+
+
+def test_one_ended_approach_and_two_on_one_problem_owe_one_note_and_the_marker_comes_with_it(tmp_path):  # fmt: skip
+    """The single-approach path is unchanged (no ``next``), and two ended approaches of one problem settle with one note: asking for both would ask again for the first, whose note the second overwrites."""
+    lab = world(tmp_path)
+    lab.flow.tag_work("professor", "approach_stop", "A-001", "first")
+    lab.flow.tag_work("professor", "refinement_reversal", "A-003", "second")
+    assert "A-001" in stop_gate(lab)["reason"] and "owe notes" not in stop_gate(lab)["reason"]  # fmt: skip
+    assert lab.flow.write_handoff(make_agent("student1-g1"), handoff_note("A-003")) == {"handoff": "HO-P-001", "path": "problems/P-001/handoff.md"}  # fmt: skip
+    assert lab.sub.leaving("student1-g1") and stop_gate(lab)["decision"] == "allow"
 
 
 @pytest.mark.parametrize(

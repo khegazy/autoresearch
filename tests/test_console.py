@@ -1108,10 +1108,34 @@ def test_the_digest_page_marks_read_and_disowns_items(rig):
     assert rig.act("/digest_read", digest="D-2026-12-14").status_code == 200
     assert rig.decisions("digest_read")[0].target == "D-2026-12-14"
     assert (
+        "(marked read by professor at " in rig.get("/digest").text
+    )  # D-286: the page says it after a reload
+    assert (
         rig.act("/disown", item="A-001").status_code == 404
     )  # not made from his words
     assert rig.act("/disown", item="A-002").status_code == 200
     assert rig.decisions("originator_disowned")[0].target == "A-002" and "A-002" not in rig.get("/digest").text  # fmt: skip
+
+
+def test_a_digest_marked_read_says_so_and_only_a_decision_that_names_it_marks_it(rig):
+    """D-286: the POST answers ``<id> marked read``; a later ``/digest`` shows, beside that digest only, the writer and time of the newest decision naming it; one that names a memo marks no digest."""
+    for ident in ("D-2026-12-14", "D-2026-12-15"):
+        write_record(rig.lab.notebook, Digest(id=ident, originator="lab_manager", created_at=NOW, period={"start": NOW, "end": NOW}, facts={}), f"Body of {ident}.\n")  # fmt: skip
+    append_decision(
+        rig.lab.decisions, kind="digest_read", by="stand_in", target="N-0001"
+    )  # as ``/memo_read`` writes it for a memo
+    assert "marked read by" not in rig.get("/digest").text
+    append_decision(
+        rig.lab.decisions, kind="digest_read", by="stand_in", target="D-2026-12-14"
+    )  # older than the professor's below
+    answer = rig.act("/digest_read", digest="D-2026-12-14")
+    assert answer.status_code == 200 and "D-2026-12-14 marked read" in answer.text
+    sections = dict(re.findall(r"<h2>(D-[0-9-]+)</h2>(.*?)(?=<h2>|$)", rig.get("/digest").text, re.DOTALL))  # fmt: skip
+    assert re.search(r"\(marked read by professor at [0-9T:Z-]+\)", sections["D-2026-12-14"]) and "stand_in" not in sections["D-2026-12-14"]  # fmt: skip
+    assert (
+        "marked read by" not in sections["D-2026-12-15"]
+        and 'value="mark read"' in sections["D-2026-12-14"]
+    )  # the other digest is unmarked; the button stays
 
 
 def candidate(lab, number=1, released=None):
@@ -1455,6 +1479,72 @@ def test_a_reload_that_refuses_puts_lab_yaml_back(tmp_path):
         == "test settings of stand_in not applied: restored"
     )
     assert "rule.md" not in git("ls-files")
+
+
+def git_out(rig, *args):
+    return subprocess.run(["git", "-C", rig.lab.private, *args], capture_output=True, text=True, check=True).stdout  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "kind", ["a sentence (ValueError)", "detail (any other error)"]
+)
+def test_a_refused_reload_shows_the_standin_neither_the_private_repositorys_path_nor_the_names_of_its_files(tmp_path, caplog, kind):  # fmt: skip
+    """D-286: ``check_config_repos`` names the private repository and the first lines of ``git status``; a file of planted methods would give itself away."""
+    rig = settings_rig(tmp_path)
+    (rig.lab.private / "methods").mkdir()
+    (rig.lab.private / "methods" / "planted.yaml").write_text("x: 1\n")
+    text = f"{rig.lab.private} has uncommitted changes; commit them before the lab starts:\n{git_out(rig, 'status', '--porcelain', '--untracked-files=all', '--', 'methods')}"  # fmt: skip
+    rig.control.reload_answer = {"ok": False, "reason": text} if kind.startswith("a sentence") else {"ok": False, "reason": "the command failed (RuntimeError); the lab manager's log has the error", "detail": f"RuntimeError: {text}"}  # fmt: skip
+    got = rig.act("/settings", **{"acceptance.delta": "0.2"})
+    assert got.status_code == 409 and "not applied: the lab manager refused the new settings; its log has why" in got.text  # fmt: skip
+    assert "planted.yaml" not in got.text and str(rig.lab.private) not in got.text and "methods" not in got.text  # fmt: skip
+    if kind.startswith(
+        "a sentence"
+    ):  # the console logs the text of a ``ValueError``; ``Control.command`` logged any other error (the fake control does not)
+        assert "planted.yaml" in caplog.text and str(rig.lab.private) in caplog.text
+    assert (
+        git_out(rig, "status", "--porcelain", "--", "lab.yaml") == ""
+    )  # the files are put back, as before
+
+
+def test_a_lab_yaml_that_does_not_parse_shows_the_standin_no_quoted_line(
+    tmp_path, caplog
+):
+    """D-286: ruamel's error quotes the line of the file, and here the file holds a key twice."""
+    rig = settings_rig(tmp_path)
+    file = rig.lab.private / "lab.yaml"
+    file.write_text(file.read_text() + "SECRET-LINE: 1\nSECRET-LINE: 2\n")
+    owner_commit(rig, "a key twice")
+    got = rig.act("/settings", **{"acceptance.delta": "0.2"})
+    assert got.status_code == 409 and "not applied: the lab manager refused the new settings; its log has why" in got.text  # fmt: skip
+    assert "SECRET-LINE" not in got.text and "SECRET-LINE" in caplog.text
+    assert rig.control.commands == []
+
+
+def test_a_page_that_lists_a_record_that_fails_to_load_shows_its_field_and_not_its_values(
+    tmp_path,
+):
+    """D-286: ``read_record``'s error reaches ``Console.handle`` as a ``ValueError``; it must not quote the file."""
+    rig = standin_rig(tmp_path)
+    folder = rig.lab.sub.notebook / "questions"
+    folder.mkdir(exist_ok=True)
+    (folder / "Q-0099.md").write_text("---\nid: Q-0099\nkind: question\noriginator: postdoc\ncreated_at: '2026-12-14T10:00:00Z'\ntext: t\nsurprise: MARKER-SECRET\n---\n")  # fmt: skip
+    got = rig.get("/needs")
+    assert got.status_code == 400 and "surprise" in got.text and "MARKER-SECRET" not in got.text  # fmt: skip
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_no_page_shows_the_detail_of_a_refused_command(tmp_path, who):
+    """D-286: ``detail`` is for the owner's command line; the buttons of both consoles show ``reason`` only."""
+    rig = Rig(tmp_path, who)
+    assert rig.login().status_code == 303
+    rig.control.command = lambda name, args: {"ok": False, "reason": "the command failed (OSError); the lab manager's log has the error", "detail": "OSError: /secret/private/secrets/token: denied"}  # fmt: skip
+    for path, fields in (
+        ("/agent", {"agent": "student1-g1", "button": "resume"}),
+        ("/away", {"button": "off"}),
+    ):
+        got = rig.act(path, **fields)
+        assert got.status_code == 409 and "the command failed (OSError)" in got.text and "/secret/" not in got.text and "denied" not in got.text  # fmt: skip
 
 
 # ----------------------------------------------------------------------------- relay

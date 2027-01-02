@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 import yaml
+from autoresearch.console import SETTINGS_REFUSED
 
 from test_console import lab_yaml, owner_commit, settings_rig
 
@@ -28,13 +29,13 @@ def test_a_float_the_form_writes_reads_back_as_a_float_with_pyyaml(tmp_path, key
 
 
 def test_a_duplicate_key_the_lab_accepts_is_not_an_internal_error(tmp_path):
-    """PyYAML (the lab's loader) takes the last of two equal keys; ruamel raises DuplicateKeyError, a YAMLError, which ``handle`` turns into a 500."""
+    """PyYAML (the lab's loader) takes the last of two equal keys; ruamel raises DuplicateKeyError, a YAMLError, which ``handle`` turned into a 500. The form answers its one fixed refusal and quotes no line of the file (D-286)."""
     rig = settings_rig(tmp_path)
     text = (rig.lab.private / "lab.yaml").read_text()
     _rewrite(rig, text + "packing:\n  wait_minutes: 0\n")
     assert yaml.safe_load((rig.lab.private / "lab.yaml").read_text())["packing"] == {"wait_minutes": 0}  # fmt: skip
     got = rig.act("/settings", **{"acceptance.delta": "0.2"})
-    assert got.status_code == 409 and "fixed by hand" in got.text, got.text
+    assert got.status_code == 409 and SETTINGS_REFUSED in got.text and "packing" not in got.text, got.text  # fmt: skip
 
 
 def test_the_round_trip_does_not_change_ruamels_null_for_the_whole_process(tmp_path):

@@ -345,7 +345,7 @@ def check_config_repos(private: Path, site_file: Path) -> None:
     Raises
     ------
     ValueError
-        Naming the folder that is not ignored or is a link, or the repository with changes.
+        Naming the folder that is not ignored or is a link, the folder that is not the top of a git repository, or the repository with changes.
     """
     for name in ("backups/x", "state/x", "secrets/x", "login_node.txt"):
         if (
@@ -356,7 +356,7 @@ def check_config_repos(private: Path, site_file: Path) -> None:
             lab_git(private, "check-ignore", "-q", "--", name)
         except RuntimeError as error:
             raise ValueError(
-                f"{private} must be a git repository whose .gitignore lists {name.split('/')[0]}; "
+                f"{private} must be the top folder of its own git repository, whose .gitignore lists {name.split('/')[0]}; "
                 f"refusing to start ({error})"
             ) from error
         # A file committed before the ignore rule stays tracked, and check-ignore does not see it.
@@ -365,7 +365,11 @@ def check_config_repos(private: Path, site_file: Path) -> None:
     for repo in (private, site_file.parent):
         # `start` writes login_node.txt as soon as serve holds the lock, which is just before
         # this check; its temporary file (write_durable) is not an edit of the configuration.
-        if changes := lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*"):  # fmt: skip
+        try:
+            changes = lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*")  # fmt: skip
+        except RuntimeError as error:  # a failure of this call that ``lab_git`` raises as ``RuntimeError``: git's own (for example a folder that is no repository's top, as ``lab_git`` does not look above it) or ``lab_git``'s refusal of a path with a colon; the text in brackets is the reason
+            raise ValueError(f"git status failed in {repo}, which must be the top folder of its own git repository; refusing to start ({error})") from error  # fmt: skip
+        if changes:
             raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip
 
 
@@ -1191,7 +1195,7 @@ async def serve(
         rehearsal = (
             lab.lab_manager.agent_command is not None
         )  # the owner is told in the one event of every start
-        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} agent{'s' * (len(problems) != 1)} could not be resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else "") + (": " + ", ".join(sorted(problems)) if problems else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} agent{'s' * (len(problems) != 1)} could not be resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else "") + ((("; not resumed: " if rehearsal else ": ") + ", ".join(sorted(problems))) if problems else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.
@@ -1393,7 +1397,7 @@ CONTROL_WAIT_S = 300.0  # longer than a start of serve up to its control socket 
 
 
 def send_command(private: Path, command: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Send one command to the running lab manager's ``control.sock`` and return its ``{"ok", "reason"}`` answer.
+    """Send one command to the running lab manager's ``control.sock`` and return its ``{"ok", "reason"}`` answer (with ``"detail"`` for an error that is not a sentence, :meth:`~autoresearch.control.Control.command`).
 
     The socket is found from the lock record (``state/serve.lock``), which names the sockets
     folder. ``serve`` opens it at step 10 of its start, after its servers, so a command sent just after ``start``
@@ -1923,6 +1927,10 @@ def main(argv: list[str] | None = None) -> None:
         except (LockHeld, httpx.HTTPError) as error:
             sys.exit(f"autoresearch {args.command}: {error}")
         print(answer["reason"])
+        if (
+            "detail" in answer
+        ):  # the error's full text: the owner reads it here, the console never shows it (``Control.command``)
+            print(answer["detail"])
         if (
             args.command == "boundary-test"
             and answer["ok"]

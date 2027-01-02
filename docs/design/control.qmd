@@ -39,6 +39,18 @@ Every command answers `{"ok": bool, "reason": str}`. A refusal is `ok: false` wi
 an HTTP error. A command that names an argument it does not accept, an agent that does not exist,
 or a state the agent is not in, is refused with a reason that says which.
 
+One rule decides what a refusal may say, because the professor may be a stand-in agent that must not see hidden
+material (R-VIEW). A refusal the lab wrote as a sentence for a person (a `ValueError` or `KeyError`, but not a pydantic
+`ValidationError`, which quotes its input) is the `reason` as it is. Every other error (a `RuntimeError`, which includes
+`SessionStartError` and `ResumeRecordError`, an `OSError`, a `ValidationError`, or a bug) may hold a path, a line of a
+file or the output of podman or git. Its `reason` is then the fixed sentence "the command failed (<error type>); the
+lab manager's log has the error", and the answer has a third key, `detail`, with the full text, which is also logged once.
+The command line prints `detail` after `reason`; the console never shows it. A command whose start fails with a
+`ValueError` or `OSError` that names a path (`replace`) re-raises it as a `RuntimeError` that holds the text, so that it falls
+under this rule. A record that cannot be loaded is a `ValueError` that names the field and what is wrong with it, without the
+values pydantic quotes (the lab's own checks can name an id, a verdict or a kind; `records.validation_text`, which the console's own error page uses too). A `resume <agent>` while
+`state/pause.json` cannot be read keeps the agent held and says so in a sentence without the path.
+
 | Command | Does |
 | --- | --- |
 | `pause [agent] [--hold-queue]` | Ends the container of the agent, or of every agent, and records `paused` with the reason `owner_pause`. With no agent it writes `state/pause.json` first, so a crash half-way still shows a paused lab. `--hold-queue` also keeps trials from being submitted (package 9b reads `queue_held`); with an agent it is refused. |

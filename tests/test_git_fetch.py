@@ -555,6 +555,46 @@ def test_lab_git_adds_env_to_its_fresh_environment_and_inherits_none(
     assert out == "[tok][][C]"
 
 
+def test_lab_git_never_looks_for_a_repository_above_its_folder(tmp_path):
+    """A folder with no repository inside another repository is refused, plain or through a link; a repository, a bare one and a caller's own ``env`` still work."""
+    outer = tmp_path / "real"
+    inner = outer / "repo"  # a repository inside a repository
+    for folder in (outer / "empty", inner):
+        folder.mkdir(parents=True)
+    git(outer, "init", "-q", "-b", "main")
+    lab_git(inner, "init", "-q")
+    (tmp_path / "link").symlink_to(outer)
+    bare = tmp_path / "bare.git"
+    lab_git(tmp_path, "init", "-q", "--bare", bare.name)
+    assert git(outer / "empty", "rev-parse", "--show-toplevel") == str(
+        outer
+    )  # control: plain git answers from the outer repository
+    for empty in (outer / "empty", tmp_path / "link" / "empty"):
+        with pytest.raises(RuntimeError, match="not a git repository"):
+            lab_git(empty, "rev-parse", "--show-toplevel")
+    assert lab_git(tmp_path / "link" / "repo", "rev-parse", "--show-toplevel") == str(
+        inner
+    )
+    assert lab_git(bare, "rev-parse", "--is-bare-repository") == "true"
+    colon = (
+        tmp_path / "a:b" / "repo"
+    )  # a colon splits the ceiling list: git would ignore the pieces and climb
+    colon.mkdir(parents=True)
+    git(colon.parent, "init", "-q", "-b", "main")
+    with pytest.raises(RuntimeError, match="colon"):
+        lab_git(colon, "rev-parse", "--show-toplevel")
+    assert lab_git(
+        colon, "rev-parse", "--show-toplevel", env={"GIT_CEILING_DIRECTORIES": ""}
+    ) == str(colon.parent)  # the caller's own ceiling is not refused
+    climbing = lab_git(
+        outer / "empty",
+        "rev-parse",
+        "--show-toplevel",
+        env={"GIT_CEILING_DIRECTORIES": str(tmp_path)},
+    )
+    assert climbing == str(outer)  # a caller's ``env`` is laid over the ceiling
+
+
 # ------------------------------------------------------------------------------ bounded reads (D-285)
 
 

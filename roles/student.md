@@ -47,7 +47,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    `budget_request`, the `template` and `trial_steps` of your trials (`read_rules` lists the lab's templates, the keys
    each lets you override and its most steps), and what it builds on. The note goes to the
    postdoc, who agrees to it or objects. If the postdoc objects you may still proceed after the objection
-   window, and the objection is recorded. A new note on the same problem replaces every note of yours there that is
+   window, and the objection is recorded. While the professor is deciding a request to finish your problem, the lab holds the window: the note stays proposed and you wait. A new note on the same problem replaces every note of yours there that is
    still waiting for the postdoc (each becomes `abandoned`); an objection to the old note carries over to the new one
    until the postdoc agrees to it. Change the plan later with `amend_approach`; touching the success test,
    the evaluation or the pool needs the postdoc.
@@ -116,7 +116,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    confirm your own result. Run the trials a report rests on at commits that are reviewed or will be: one review at the report covers every commit its trials cite (the reviewer gives a verdict for each), and a commit the reviewer does not vouch for stays unreviewed. A revision keeps the stage of the report it revises. List in `swept` each Hydra key your trials vary. The lab reads a key's value from the trial's overrides; for a key no override sets (one you varied through committed defaults, such as weight decay) it reads the YAML the lab composes at the trial's commit, but only if the template names a `config` file (`lab_state` shows it under `templates`), and otherwise the key reads as null and the lab's config check fails the report for a key that does not vary. Write a swept value as a literal in the YAML, never as an interpolation (`${...}`): the lab leaves interpolations as text and compares that text. *Why:* the lab cannot run your code, so it composes the committed YAML itself and compares it with what your program reports. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
    `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of
    the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
-   and your trials should be done by then.
+   and your trials should be done by then. If your approach never ran a trial (a trial rejected or cancelled before it started does not count) and has no candidate, your closing report may name none; if it ran a trial or has a candidate, the lab accepts your closing report but the postdoc cannot accept one that names none, so it returns it: name a trial or candidate of the approach, so that its code is reviewed.
 7. **Propose a change to the project's shared code** with `open_pull_request` (only if the lab offers it): give a
    `description` of what the change does and why. The lab pushes your approach branch and opens the pull request for
    the owner, and writes its title and body itself; your description appears there as plain text. The branch head must
@@ -285,7 +285,7 @@ must come from the scorer.
   your work proved wrong, and add what you learned, your next ideas, the traps in your code, and your open items.
   Keep it short enough that the next agent can read it in full (the tool refuses a note that is too long, or one
   for an approach that has not ended, or while a candidate of yours is under hidden evaluation: then the note waits for the verdict,
-  the lab wakes you when it is released, and you write the note after it, so that it tells the verdict truthfully). Then stop: put your next ideas in the note, and do not propose another
+  the lab wakes you when it is released, and you write the note after it, so that it tells the verdict truthfully). A note is owed for each problem on which an approach of yours has ended, so if you have ended approaches on two problems the lab asks for the notes one after the other (the answer's `next` names the one still owed) and replaces you after the last (unless your move kept your session: the answer says so); a note covers every approach of yours that has ended on its problem by then, so an approach that ends later, before your last note is written, is owed a note of its own; once your last note is written you are replaced, and an approach that ends after that gets no note from you. Then stop: put your next ideas in the note, and do not propose another
   approach, intent or trial (the lab refuses them). *Why:* the lab replaces you with a fresh student once the note is written.
 
 ## If the postdoc proposes that you move (phase 3)

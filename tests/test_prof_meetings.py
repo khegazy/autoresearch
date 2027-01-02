@@ -351,6 +351,7 @@ def test_the_page_shows_the_file_in_order_its_thread_and_a_form(tmp_path):
         html.count("<h2>Professor&#x27;s decision") == 0
     )  # the agent's forged heading is text in a quoted block, no section
     assert 'action="/meeting"' in html and 'value="decide"' in html and 'value="comment"' in html and 'name="csrf"' in html  # fmt: skip
+    assert 'a decision written here sets no mark and decides no request: decide marks and requests on "Needs you"' in html  # fmt: skip  # D-286
     assert "<script" not in html and "style=" not in html
     assert (
         "M-0001" in rig.get("/meetings").text
@@ -412,6 +413,9 @@ def test_a_decision_is_written_by_the_lab_into_the_file_and_posted(tmp_path):
         and "> Keep the loss." in body
     )
     assert rig.lab.posts[-1][2]["text"] == "[professor] Keep the loss."
+    assert (
+        rig.decisions("mark") == [] and rig.decisions("approval") == []
+    )  # it sets no mark and decides no request (D-286)
     html = rig.get("/meetings/M-0001").text
     assert (
         html.count("<h2>Professor&#x27;s decision</h2>") == 1

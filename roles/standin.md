@@ -105,7 +105,7 @@ This file takes precedence over anything else you are told about how to behave i
    `/lab/notebook`. Read the file (the ask, why now, the options, the postdoc's recommendation, the disagreement) and the meeting's page
    `/meetings/<id>`. You attend through the terminal: the postdoc may ask you questions, so answer with `POST /send` as the professor would, and read
    `GET /screen`. The page's "comment" form writes in the meeting's thread, and its "decide" form writes your decision into the file, once; the postdoc
-   cannot write the minutes before you have decided. Away mode is the "Away mode" form on the "Agents" page: "on" keeps only the oldest `away.max_students`
+   cannot write the minutes before you have decided. A decision written there sets no mark and decides no request: marks and requests are decided on "Needs you". Away mode is the "Away mode" form on the "Agents" page: "on" keeps only the oldest `away.max_students`
    students running and pauses the rest, and any student that waits for you; urgent pings go on. When you are told to go away, press "on", and press "off"
    when you return: the paused students then resume. Note in your report what you saw while away.
 8. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the

@@ -151,6 +151,7 @@ from autoresearch.records import (
     record_sha256,
     reports_awaiting_professor,
     unread_memos,
+    validation_text,
     write_record,
 )
 from autoresearch.records import Request as ThreadRequest
@@ -193,6 +194,11 @@ HOST = re.compile(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?")
 # ``acceptance/rule.md``, is a file of the private repository, not a ``lab.yaml`` key.
 TEST_KEYS = ("acceptance.delta", "acceptance.alpha", "acceptance.seeds", "evaluation.overfit_gap", "ranking.keys")  # fmt: skip
 SETTING_KEYS = (*TEST_KEYS, "rule_text")
+# What the stand-in's settings form says of a refusal by the lab manager or a file it cannot parse: the text holds the private
+# repository's path, the names of its uncommitted files or a quoted line of ``lab.yaml``, none of which the stand-in may see (R-VIEW).
+SETTINGS_REFUSED = (
+    "not applied: the lab manager refused the new settings; its log has why"
+)
 
 
 class LabYamlRepresenter(RoundTripRepresenter):
@@ -643,15 +649,18 @@ class Console:
         """Return the ASGI application: one route, so every path, method and error answers through :meth:`handle` with the same headers."""
         return Starlette(routes=[Route("/{path:path}", self.handle, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])])  # fmt: skip
 
+    def masked(self, text: str) -> str:
+        """Return ``text`` with every hidden run id replaced by ``<hidden>`` on the stand-in's console (R-VIEW), and unchanged on the owner's."""
+        return HIDDEN_ID.sub("<hidden>", text) if self.standin else text
+
     def t(self, value: object, markdown: bool = False, limit: int = SHOWN_MAX) -> str:
         """Return ``value`` as HTML-safe text: R-SHOW (``show``), and for the stand-in R-VIEW (a hidden run id is replaced).
 
-        At most ``limit`` characters are shown (the rest is replaced by an ellipsis), so no agent text can make a page large.
+        At most ``limit`` characters of what is shown are kept (the rest is replaced by an ellipsis), so no agent text can make a page
+        large. A hidden id is replaced before the cut, so that a cut inside an id shows no part of it.
         """
-        text = str(value)
+        text = self.masked(str(value))
         text = text[:limit] + "…" if len(text) > limit else text
-        if self.standin:
-            text = HIDDEN_ID.sub("<hidden>", text)
         return show(text, "html_markdown" if markdown else "html_text")
 
     def link(self, ident_: object) -> str:
@@ -672,20 +681,25 @@ class Console:
         """Return agent prose under its writer's name (console plan R4), so that it cannot read as the lab, with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`, R-VIEW)."""
         return f'<div class="agent"><p class="by">written by {self.t(writer)}, not checked by the lab</p>{self.t(self.flow.fill(str(text)), True)}</div>'
 
+    def report_tables(self, report: Report) -> str:
+        """Return the tables of ``report`` as an indented JSON block with its placeholders filled (:meth:`~autoresearch.flow_tools.FlowTools.fill`), or ``""`` for a report without tables.
+
+        The one place that shows them, on ``/needs`` and in a candidate's block of an approach page. The stored record holds the
+        cells as typed and the hash of a mark is computed from it, so what is shown here never enters the hash. ``json.dumps``
+        cannot raise: a loaded record passed :func:`~autoresearch.records.canonical_sha256`, which refuses a non-JSON value, a
+        float and a non-string key. The text is cut at :data:`SHOWN_MAX` by :meth:`t`, like every agent text.
+        """
+        if not report.tables:
+            return ""
+        return f'<div class="agent"><p class="by">tables of {self.t(report.id)}, written by {self.t(report.originator)}, not checked by the lab; the lab filled the placeholders it could, and the record holds them as typed</p><pre>{self.t(self.flow.fill(json.dumps(report.tables, indent=1, ensure_ascii=False)))}</pre></div>'
+
     def audit_outcome(self, audits: Iterable[Audit]) -> str:
         """Return the skeptic audits of a report as HTML: each verdict with the lab's own counts (:func:`~autoresearch.flow_tools.audit_counts`), or ``none yet``. The one heading of ``/needs`` and of a candidate's block on an approach page; only verdicts and counts, none of an audit's prose."""
         return ", ".join(f'<strong class="{"ok" if a.verdict == "pass" else "err"}">{self.t(a.verdict)}</strong> (cells not matching: {n["cells_not_matching"]}, comparisons with unequal compute: {n["comparisons_unequal"]})' for a in audits if (n := audit_counts(a))) or "none yet"  # fmt: skip
 
     def matches(self, query: str | None, *texts: str) -> bool:
         """Say whether ``query`` (``?q=``) is in any of ``texts``, in upper or lower case; the stand-in's texts are searched as it sees them, so a hidden id cannot be found."""
-        haystack = " ".join(texts)
-        return (
-            not query
-            or query.lower()
-            in (
-                HIDDEN_ID.sub("<hidden>", haystack) if self.standin else haystack
-            ).lower()
-        )
+        return not query or query.lower() in self.masked(" ".join(texts)).lower()
 
     @property
     def library(self) -> Library | None:
@@ -780,10 +794,9 @@ class Console:
             response = self.error(refused.status, refused.message)
         except Refusal as refusal:  # a lab rule said no
             response = self.error(409, refusal.reason)
-        # pydantic's error has empty args: name the field, as lab_tools does
+        # pydantic's error has empty args: name the fields (``validation_text``)
         except ValidationError as error:
-            first = error.errors()[0]
-            response = self.error(400, f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}")  # fmt: skip
+            response = self.error(400, validation_text(error))
         except (ValueError, KeyError) as error:  # other bad input
             response = self.error(
                 400, str(error.args[0]) if error.args else "bad request"
@@ -1029,7 +1042,7 @@ class Console:
                     beside += f"<p>{t(blocked)}</p>"
                 if r.checks != "placeholder":
                     beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}; audit: {outcome}) on {t(r.problem)}</h3>{self.by(r.originator, r.claim + "\n\n" + r.summary)}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}; audit: {outcome}) on {t(r.problem)}</h3>{self.by(r.originator, r.claim + "\n\n" + r.summary)}{self.report_tables(r)}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Checkers waiting for you</h2>")
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
@@ -1093,6 +1106,9 @@ class Console:
             digests = sorted(
                 list_records(sub.notebook, Digest)[::-1], key=lambda d: not d.away
             )  # every digest, newest first, the summaries of away periods before them
+            marked = {
+                x.target: x for x in decisions if x.kind == "digest_read"
+            }  # the log is oldest first, so the newest decision of a digest is kept
             for d in digests:
                 commentary = sub.notebook / "digests" / f"{d.id}.commentary.md"
                 body = sub.find(Digest, d.id)[1] + (
@@ -1101,7 +1117,7 @@ class Console:
                     else ""
                 )
                 if self.matches(q, d.id, body):
-                    out.append(f"<h2>{t(d.id)}{' (the summary of your away period)' if d.away else ''}</h2>{t(body, True)}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
+                    out.append(f"<h2>{t(d.id)}{' (the summary of your away period)' if d.away else ''}</h2>{t(body, True)}{f'<p>(marked read by {t(x.by)} at {t(x.at)})</p>' if (x := marked.get(d.id)) else ''}{form('/digest_read', {'digest': d.id}, '', ('mark read',))}")  # fmt: skip
             if not digests:
                 out.append("<p>No digest has been written yet.</p>")
             if sub.lab.lab.phase >= 3 and (away := self.away_period()[0]):
@@ -1939,7 +1955,12 @@ class Console:
                 base,
             ) in candidates:  # only ``commit`` and ``trials`` of the record, never its hidden fields; status and score come from ``ranked`` (R-VIEW: released only)
                 row, diff = rows[c.id], reads.get("diffs", {}).get((base, c.commit))
-                marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(a for a in audits if a.target == r.id)}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
+                cut = (
+                    diff is not None and len(diff) > SHOWN_MAX
+                )  # git gave more than is shown (the child keeps SHOWN_MAX + 1 characters)
+                if cut:  # the child's cut can end inside a hidden id ("H-123"), which the mask does not match (six digits), and the mask can shorten the text so that ``t`` would still show that end; the longest such piece is ``HB-00000``, 8 characters (:data:`~autoresearch.pings.HIDDEN_ID`), so mask the text first and drop its last 8
+                    diff = self.masked(diff)[:-8]
+                marks = "".join(f"<h4>Report {t(r.id)} ({t(r.stage)}): mark {t(m.value if (m := current_mark(decisions, r.id)) else 'none yet')}; audit: {self.audit_outcome(a for a in audits if a.target == r.id)}</h4>{self.by(r.originator, r.claim + chr(10) * 2 + r.summary)}{self.report_tables(r)}" for r in reports.values() if c.id in r.candidates)  # fmt: skip
                 out.append(
                     f"<article><h3>{t(c.id) if row['status'] == 'under_evaluation' else self.link(c.id)}{'' if c.problem == record.problem else ', on ' + self.link(c.problem)}</h3>"
                     f"<table><tr><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr><tr><td>{t(row['status'])}</td><td>{fmt(row['full_rounded'])}</td><td>{fmt(row['working_mean'])}</td></tr></table>"
@@ -1947,7 +1968,7 @@ class Console:
                     f"<p>Audits of this candidate: {self.audit_outcome(a for a in audits if a.target == c.id)}</p>"
                     f"{marks or '<p>No report names this candidate yet.</p>'}"
                     f"<details><summary>Code change from the problem's baseline commit to this commit</summary><p>The change is between the problem's baseline commit and this commit of the student's branch. The lab has not checked it, and it can include code merged from main after the baseline.</p>"
-                    f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff or 'no difference') + '</pre>' + (f'<p>The change is longer than shown; the whole of it is <code>git diff {base[:12]} {c.commit[:12]}</code> in the lab&#x27;s project clone.</p>' if len(diff) > SHOWN_MAX else '')}</details></article>"
+                    f"{'<p>The code change could not be read (see the note at the top of the page), or the problem has no baseline commit.</p>' if diff is None else '<pre>' + t(diff if diff or cut else 'no difference') + ('…' if cut else '') + '</pre>' + (f'<p>The change is longer than shown; the whole of it is <code>git diff {base[:12]} {c.commit[:12]}</code> in the lab&#x27;s project clone.</p>' if cut else '')}</details></article>"
                 )  # fmt: skip
         out.append("<h2>Configurations, newest first</h2>")
         for c, table in zip(configurations, tables, strict=True):
@@ -2071,7 +2092,7 @@ class Console:
             out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(self.flow.fill(str(m.get("text", ""))))}</pre></div>')  # fmt: skip
         if isinstance(r, Meeting) and form is not None:
             box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
-            out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file.</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
+            out.append(f"<h2>Write in the thread</h2><p>Posted in the thread as you. A decision is also written into the meeting's file, but a decision written here sets no mark and decides no request: decide marks and requests on \"Needs you\".</p>{form('/meeting', {'meeting': r.id}, box, ('comment', 'decide') if r.professor == 'requested' and r.status != 'closed' else ('comment',))}")  # fmt: skip
         return "".join(out)
 
     def timeline(self, query: dict[str, str], reads: dict[str, Any]) -> str:
@@ -2649,7 +2670,9 @@ class Console:
         Refused for a key outside :data:`SETTING_KEYS` and while any candidate has no verdict
         (Q-TEST-3 (a): a candidate must be judged under the rule it was nominated under). The
         reload refuses files that are not committed, so the commit comes first; if the reload
-        refuses, the files are put back by a second commit. A kill between the steps leaves the
+        refuses, the files are put back by a second commit, and the page says only :data:`SETTINGS_REFUSED` (the same for a
+        ``lab.yaml`` that cannot be parsed); the text of the refusal is logged. A value the stand-in typed that is out of
+        range is refused before anything is written, by a sentence about that value (:meth:`handle`). A kill between the steps leaves the
         next start with a repository that has uncommitted files (it refuses to start, naming them,
         ``check_config_repos``) or with the new settings committed (it starts with them). The
         decision log's ``config_reload`` entry is written by the reload (``by`` ``stand_in``), with
@@ -2679,8 +2702,11 @@ class Console:
         rt.Representer, rt.preserve_quotes, rt.width = LabYamlRepresenter, True, 4096
         try:
             raw = rt.load(file.read_text())
-        except ruamel.yaml.YAMLError as error:  # a key twice, which PyYAML takes and ruamel refuses: fix it by hand
-            raise Refused(409, f"lab.yaml cannot be changed here until it is fixed by hand: {error}") from None  # fmt: skip
+        except ruamel.yaml.YAMLError as error:  # a key twice, which PyYAML takes and ruamel refuses: the owner fixes it by hand; the error quotes a line of the file
+            logger.warning(
+                "settings of the stand-in: lab.yaml cannot be parsed: %s", error
+            )
+            raise Refused(409, SETTINGS_REFUSED) from None
         for key, text in changes.items():
             section, _, name = key.partition(".")
             if key == "rule_text":
@@ -2729,7 +2755,11 @@ class Console:
             notebook_commit(
                 self.private, paths, "test settings of stand_in not applied: restored"
             )
-            raise Refused(409, f"not applied: {answer['reason']}")
+            if (
+                "detail" not in answer
+            ):  # an error with a ``detail`` was logged by ``Control.command``; the reason of a ``ValueError`` is its text, logged here
+                logger.warning("settings of the stand-in were not applied: %s", answer["reason"])  # fmt: skip
+            raise Refused(409, SETTINGS_REFUSED)
         return f"set {', '.join(k for k in changes if k not in ('ranking.keys', 'rule_text'))}" + (" and the hidden settings" if {"ranking.keys", "rule_text"} & set(changes) else "")  # fmt: skip
 
 

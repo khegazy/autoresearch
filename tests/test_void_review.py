@@ -90,14 +90,18 @@ def test_a_review_the_lab_ended_as_not_finished_is_not_a_failed_review_and_has_n
 def test_the_reason_must_say_something_and_may_not_name_a_hidden_run(rv, void):
     rv.nominate(rv.head)
     rv.review("fail")
-    for reason, text in (
-        ("   ", "reason"),
-        ("[lab] it was fine", "reason"),
-        ("see run H-000123", "hidden run"),
-        ("x" * 1001, "reason"),
+    for (
+        reason,
+        key,
+        text,
+    ) in (  # pydantic's error is not a sentence (D-286): its text is in ``detail``; a ``ValueError`` of the lab is the ``reason``
+        ("   ", "reason", "reason"),
+        ("[lab] it was fine", "detail", "reason"),
+        ("see run H-000123", "reason", "hidden run"),
+        ("x" * 1001, "detail", "reason"),
     ):
         got = void("RV-001", reason)
-        assert not got["ok"] and text in got["reason"], got
+        assert not got["ok"] and text in got[key], got
     assert find_record(rv.p.notebook, Review, "RV-001")[0].voided is None
     assert rv.events("review.voided") == [] and read_decisions(rv.sub.decisions.path)[-1].kind != "review_voided"  # nothing was written  # fmt: skip
 

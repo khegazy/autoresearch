@@ -242,6 +242,80 @@ def test_a_note_on_an_open_problem_still_follows_the_normal_window(tmp_path):
     assert (
         find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"
     )
+    assert told(lab, note) == [{"agent": lab.agent.lab_id, "by": "lab_manager"}]  # the student is told once, with no finish request  # fmt: skip
+    lab.flow.step()
+    assert len(told(lab, note)) == 1
+
+
+def held_note(lab, objected: bool) -> tuple[str, str]:
+    """Propose a note, let the postdoc object if ``objected``, open a finish request of P-001 and run the step after the two postdoc turns of the window; return the note and the request ids."""
+    note = lab.call(lab.agent, "write_approach_note", **APPROACH)["approach"]
+    if objected:
+        assert lab.call(POSTDOC, "agree_approach", approach=note, decision="object", reason="r")["ok"]  # fmt: skip
+    request = finish_problem(lab, decision=None)
+    for _ in range(2):
+        lab.route(POSTDOC, "GET", "/lab/v1/hooks/stop")
+    lab.flow.step()
+    return note, request
+
+
+def told(lab, note: str) -> list[dict]:
+    """Return the ``data`` of the ``request.replied`` events the lab manager addressed about ``note``: what wakes its student."""
+    return [e["data"] for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied" and e["subject"] == note and e["data"]["by"] == "lab_manager"]  # fmt: skip
+
+
+def disagreements(lab) -> int:
+    """Count the ``method_disagreement`` decisions and ``method.disagreement`` events."""
+    return len(decisions(lab, "method_disagreement")) + len([e for e in read_jsonl(lab.sub.events.path) if e["event"] == "method.disagreement"])  # fmt: skip
+
+
+@pytest.mark.parametrize("objected", [False, True])
+def test_an_open_finish_request_holds_the_window_of_a_proposed_note_and_an_approval_abandons_it(tmp_path, objected):  # fmt: skip
+    """D-286: past its two postdoc turns the note stays proposed, with no disagreement written, while the request is open; the approval then abandons it."""
+    lab = make_phase1(tmp_path)
+    note, request = held_note(lab, objected)
+    assert find_record(lab.notebook, Approach, note)[0].status == "proposed" and disagreements(lab) == 0  # fmt: skip
+    lab.flow.step()  # held again at every step
+    assert find_record(lab.notebook, Approach, note)[0].status == "proposed"
+    approve(lab, request)
+    lab.flow.step()
+    assert find_record(lab.notebook, Approach, note)[0].status == "abandoned" and disagreements(lab) == 0  # fmt: skip
+
+
+@pytest.mark.parametrize("value", ["reject", "send_back"])
+@pytest.mark.parametrize("objected", [False, True])
+def test_after_a_rejection_or_send_back_the_held_window_expires_as_before(tmp_path, objected, value):  # fmt: skip
+    """D-286: the hold ends with the decision; at the next step the note stands, and a disagreement is written only if the postdoc objected."""
+    lab = make_phase1(tmp_path)
+    note, request = held_note(lab, objected)
+    assert find_record(lab.notebook, Approach, note)[0].status == "proposed"  # held while the request is open  # fmt: skip
+    approve(lab, request, value)
+    lab.flow.step()
+    assert find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"  # fmt: skip
+    assert len(decisions(lab, "method_disagreement")) == objected and disagreements(lab) == 2 * objected  # fmt: skip
+
+
+def test_a_student_whose_note_is_held_may_rest_and_is_held_no_more_after_a_rejection(
+    tmp_path,
+):
+    """D-286: the postdoc objected and the window is held, so the student cannot act; the Stop gate must not block it 8 times and let it go over and over. Its approach A-001 is given to a peer first, so that no ended approach of the student asks it for a handoff note."""
+    lab = make_phase1(tmp_path)
+    lab.flow.rewrite(find_record(lab.notebook, Approach, "A-001")[0].model_copy(update={"student": PEER.lab_id}))  # fmt: skip
+    note, request = held_note(lab, objected=True)
+    stops = [
+        lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"]
+        for _ in range(10)
+    ]
+    assert stops == ["allow"] * 10 and not [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.stop_gate_exhausted"]  # fmt: skip
+    approve(lab, request, "reject")
+    lab.flow.step()
+    assert (
+        find_record(lab.notebook, Approach, note)[0].status == "student_choice_stands"
+    )
+    assert told(lab, note) == [{"agent": lab.agent.lab_id, "by": "lab_manager"}]  # the expiry wakes the resting student, once  # fmt: skip
+    lab.flow.step()
+    assert len(told(lab, note)) == 1
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "block"  # not held any more: it goes on with its approach  # fmt: skip
 
 
 @pytest.mark.parametrize("who", ["professor", "stand_in"])
