@@ -350,6 +350,17 @@ def test_a_record_that_fails_to_load_names_its_field_and_never_quotes_its_values
     )
 
 
+def test_a_record_that_is_not_utf8_names_its_file_and_quotes_no_byte(nb):
+    """D-286: ``UnicodeDecodeError`` is a ``ValueError`` whose text holds a byte and a position; pages and commands show the error of ``read_record`` as the lab's own."""
+    (nb / "questions").mkdir()
+    (nb / "questions" / "Q-0001.md").write_bytes(b"---\nid: Q-0001\n---\n\xff\xfe")
+    with pytest.raises(
+        ValueError, match=r"questions/Q-0001\.md: it is not valid UTF-8"
+    ) as caught:
+        read_record(nb, "questions/Q-0001.md")
+    assert "0xff" not in str(caught.value) and "position" not in str(caught.value)
+
+
 def test_write_record_rejects_a_record_made_invalid_after_construction(nb):
     record = make("question")
     with pytest.raises(ValidationError):

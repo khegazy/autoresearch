@@ -9,9 +9,11 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from autoresearch import console, rread
+from autoresearch.git_fetch import lab_git
 from autoresearch.records import (
     Alert,
     Approach,
@@ -350,6 +352,21 @@ def test_an_oversized_diff_is_cut_at_the_text_cap_and_says_so(
     code = rig_for(tmp_path, monkeypatch, lab=lab).get("/experiments/A-001").text.split("<details>")[1]  # fmt: skip
     assert "TAIL-MARK" not in code and "BBBB" in code and "…</pre>" in code
     assert f"<code>git diff {base[:12]} {commit[:12]}</code>" in code and "longer than shown" in code  # fmt: skip
+
+
+@pytest.mark.parametrize("shown_of_id", [2, 5, 7])
+def test_a_hidden_run_id_across_the_cut_of_a_code_change_shows_the_standin_no_part_of_it(tmp_path, monkeypatch, shown_of_id):  # fmt: skip
+    """The ``diff`` child keeps ``SHOWN_MAX + 1`` characters; when that ends inside ``H-000001`` (too few digits for the mask), the console drops the last 8 characters of the masked text, so no part of the id is shown."""
+    hidden = "H-000001"
+    tail = f"{hidden}\nTAIL-MARK\n"  # two lines, so that the probe's header is as long as the real one's
+    probe, base, commit = git_lab(tmp_path / "probe", change=tail)
+    header = lab_git(Path(probe.root, "project"), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", base, commit, "--").index(hidden)  # fmt: skip  # as ``rread.diff`` asks for it
+    pad = (
+        console.SHOWN_MAX + 1 - shown_of_id - header
+    )  # the child's text ends after ``shown_of_id`` characters of the id
+    lab, _, _ = git_lab(tmp_path / "lab", change="B" * pad + tail)
+    code = rig_for(tmp_path, monkeypatch, "stand_in", lab=lab).get("/experiments/A-001").text.split("<details>")[1].split("<pre>")[1].split("</pre>")[0]  # fmt: skip
+    assert "BBBB" in code and "H" not in code and code.endswith("…")
 
 
 def test_no_time_left_for_the_diffs_is_a_note_and_not_an_error_page(tmp_path, monkeypatch):  # fmt: skip
