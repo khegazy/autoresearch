@@ -6121,16 +6121,19 @@ quiet moment instead.
   ended on the note's problem when the note was written, which are the ones the note can tell of. Two ended approaches
   on one problem are so covered by one note, and an approach that ends on that problem after the note, while the
   student is not yet leaving, is owed a note of its own; a first version recorded the problem and would have missed
-  it, which the second review found. The order of the writes is the note, the list, the marker. A lab manager that
-  dies between the last note and the marker leaves a student with all notes recorded that is not leaving; for that
-  case the last ended approach is owed again, the repeated `write_handoff` rewrites the note and writes the marker,
-  and the student is replaced as before this entry. A note owed after a move counts as well when the lab decides
-  whether a note is the last: before, a note for another problem could bring the replacement while the note of the
-  problem the student had left was not written (older than this entry; the fourth review found it). A move can now be
-  proposed between two notes, since the first note no longer makes the student leave; such a move asks only for the
-  notes the lab has not recorded (the seventh review found that it asked for a written note again). The task column of
-  the agents' view reads the same rule and says "done; its handoff note is written" for an approach whose note is
-  recorded while another is owed.
+  it, which the second review found. The order of the writes is the note, then with the last note the marker, then the
+  list. A lab manager that dies after the note leaves a note that is not recorded, so it is asked for again and the
+  repeated `write_handoff` rewrites it; one that dies after the marker leaves a student that is leaving and is
+  replaced. A first version wrote the list before the marker and, to repair a stop in between, asked a student with
+  all notes recorded and no marker for its last ended approach again. The eighth review found that a student whose
+  move kept its session is in that same state on purpose: after it moved back it was asked for a note it had written,
+  and was replaced. That rule is removed, and a recorded note is never asked for again. A note owed after a move
+  counts as well when the lab decides whether a note is the last: before, a note for another problem could bring the
+  replacement while the note of the problem the student had left was not written (older than this entry; the fourth
+  review found it). A move can now be proposed between two notes, since the first note no longer makes the student
+  leave; such a move asks only for the notes the lab has not recorded (the seventh review found that it asked for a
+  written note again). The task column of the agents' view reads the same rule and says "done; its handoff note is
+  written" for an approach whose note is recorded while another is owed.
 - **Three console texts.** (1) A report's `tables` were not shown at all on "Needs you", so the professor marked a
   report without its numbers. They are shown there and in a candidate's block, as indented JSON with the placeholders
   filled by the same rule as the claim and the summary, under a line that says the record holds them as typed; the
@@ -6172,28 +6175,29 @@ quiet moment instead.
   so a stop of the lab manager in between loses it; this is older than this entry. An approach that ends after the
   student's last note, in the time before the lab replaces the student, gets no note: a student that is leaving is not
   asked again, because holding its replacement until it answers could leave a slot that is never replaced; this held
-  before this entry, and the third review found it. After a stop of the lab manager between the last note and the
-  marker, the note asked for again is that of the last ended approach in the order of the notebook's files (by
-  problem, then by id), which need not be the one written last, and the repeated `write_handoff` overwrites the
-  problem's note, also one a peer wrote since. A closing report that names some of the approach's trials is reviewed
-  for the commits of those only, as before. A student can still submit a trial after the postdoc accepted its closing
-  report and before the professor's mark, so an approach can end with a trial that no review covered and no report
-  cites; this held before for closing reports that name trials, and it is on the list for later. A trial cancelled
-  while it waited can have run for up to about 30 seconds without the lab knowing: the job reads the cancel file at
-  the start of a step and then every 30 seconds, and a cancelled trial's files are no longer read; and a trial counts
-  as started by the start time in its result file, which the lab writes just after the state, so a stop of the lab
-  manager between the two has the same effect. Such a trial counts as not run, so the closing report of its approach
-  can be accepted without a review of that code; it has no score, so no result escapes a review. Two refusals lost
-  guidance on the console that the lab itself had written, because they are raised as errors that can also carry
-  foreign text: "run replace again" when the proxy cannot open a successor's socket, and the count of a lab-wide pause
-  or stop that failed for some agents. The command line, the log and the `agent.died` event still have them. The first
-  prompt of a successor names only the last note its predecessor wrote, not every note. The warning for a damaged
-  `notes_written` file is written once per file and kind of error in each run of the lab manager. A student that was
-  moved and has another ended approach now owes that approach's note before its marker, which is one more note than
-  before. The report tables are shown as JSON text, not as a drawn table. `lab_git` still keeps all of git's output in
-  memory for its callers other than the console's code change. The rule "no test setting changes while a candidate has
-  no verdict" still exists in three places (the reload, the settings form, the agents' view); merging them needs a
-  change of the reload's signature and is on the list for later.
+  before this entry, and the third review found it. After a stop of the lab manager between a note and its marker or
+  its record, the repeated `write_handoff` overwrites the problem's note, also one a peer wrote since. A student that
+  is not leaving can still call `write_handoff` unasked for an approach whose note is recorded: the note is rewritten
+  and, when no other note is owed, the marker is written and the student is replaced, as before this entry. A closing
+  report that names some of the approach's trials is reviewed for the commits of those only, as before. A student can
+  still submit a trial after the postdoc accepted its closing report and before the professor's mark, so an approach
+  can end with a trial that no review covered and no report cites; this held before for closing reports that name
+  trials, and it is on the list for later. A trial cancelled while it waited can have run for up to about 30 seconds
+  without the lab knowing: the job reads the cancel file at the start of a step and then every 30 seconds, and a
+  cancelled trial's files are no longer read; and a trial counts as started by the start time in its result file,
+  which the lab writes just after the state, so a stop of the lab manager between the two has the same effect. Such a
+  trial counts as not run, so the closing report of its approach can be accepted without a review of that code; it has
+  no score, so no result escapes a review. Two refusals lost guidance on the console that the lab itself had written,
+  because they are raised as errors that can also carry foreign text: "run replace again" when the proxy cannot open a
+  successor's socket, and the count of a lab-wide pause or stop that failed for some agents. The command line, the log
+  and the `agent.died` event still have them. The first prompt of a successor names only the last note its predecessor
+  wrote, not every note. The warning for a damaged `notes_written` file is written once per file and kind of error in
+  each run of the lab manager. A student that was moved and has another ended approach now owes that approach's note
+  before its marker, which is one more note than before. The report tables are shown as JSON text, not as a drawn
+  table. `lab_git` still keeps all of git's output in memory for its callers other than the console's code change. The
+  rule "no test setting changes while a candidate has no verdict" still exists in three places (the reload, the
+  settings form, the agents' view); merging them needs a change of the reload's signature and is on the list for
+  later.
 - **Reverse if:** the owner wants the site file to live inside a larger repository (then the ceiling needs an
   exception for that folder), wants a student replaced after its first note, or wants the error text of a failed
   command on the console when no stand-in holds the professor's seat.
